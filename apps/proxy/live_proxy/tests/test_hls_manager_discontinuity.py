@@ -508,6 +508,31 @@ class HLSPlaylistWindowPruneTests(SimpleTestCase):
         self.assertEqual([e["seq"] for e in mgr._window], [1, 2, 3])
         self.assertEqual(mgr._disc_sequence, 0)
 
+    def test_prune_survives_head_missing_after_expiry_pop(self):
+        """
+        Dropping an entry near TTL expiry exposes the next one as the head.
+        If that entry is already gone from Redis it has no score, and the
+        prune used to raise KeyError and end the segmenter loop.
+        """
+        import time
+
+        mgr = self._manager()
+        now = time.time()
+        mgr._window = [
+            {"seq": 1, "dur": 4.0, "disc": False},
+            {"seq": 2, "dur": 4.0, "disc": True},
+            {"seq": 3, "dur": 4.0, "disc": False},
+        ]
+        # 1 is about to expire, 2 is already gone, 3 is fresh.
+        mgr.segment_buffer.surviving_chunk_scores.return_value = {
+            1: now - 98,
+            3: now - 5,
+        }
+        changed = mgr._prune_playlist_window()
+        self.assertTrue(changed)
+        self.assertEqual([e["seq"] for e in mgr._window], [3])
+        self.assertEqual(mgr._disc_sequence, 1)
+
     def test_write_playlist_state_preserves_last_segment_ts(self):
         import json
 

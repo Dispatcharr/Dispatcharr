@@ -396,10 +396,14 @@ class HLSOutputManager:
         # Omit leading chunks within one segment of TTL expiry; keep a sole entry.
         now = time.time()
         while len(self._window) > 1:
-            written_at = scores[self._window[0]["seq"]]
-            remaining = self.segment_buffer.chunk_ttl - (now - written_at)
-            if remaining >= self.segment_duration:
-                break
+            # Popping moves the head, and the new head can already be gone
+            # from Redis (expired or never written), so it has no score.
+            # It cannot be served, so drop it like the entries above.
+            written_at = scores.get(self._window[0]["seq"])
+            if written_at is not None:
+                remaining = self.segment_buffer.chunk_ttl - (now - written_at)
+                if remaining >= self.segment_duration:
+                    break
             if self._window.pop(0).get("disc"):
                 self._disc_sequence += 1
 
