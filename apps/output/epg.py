@@ -389,7 +389,10 @@ def generate_epg(request, profile_name=None, user=None):
                                 if str(custom_data["episode"]).isdigit()
                                 else 0
                             )
-                            program_xml.append(f'    <episode-num system="xmltv_ns">{season}.{episode}.</episode-num>')
+                            # xmltv_ns counts from zero, so a season or episode 0 (a special) has no value
+                            # to write; the onscreen number above already carries it.
+                            if season >= 0 and episode >= 0:
+                                program_xml.append(f'    <episode-num system="xmltv_ns">{season}.{episode}.</episode-num>')
 
                         if "language" in custom_data:
                             program_xml.append(f'    <language>{html.escape(custom_data["language"])}</language>')
