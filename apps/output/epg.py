@@ -38,6 +38,14 @@ _EPG_PROGRAM_YIELD_BATCH_SIZE = 1000
 _EPG_PROGRAM_DB_CHUNK_SIZE = 20000
 
 
+def _xmltv_ns_number(value):
+    """xmltv_ns counts from zero, so season or episode 0 (a special) has no value: leave it blank."""
+    text = str(value)
+    if not text.isdigit():
+        return "0"
+    return str(int(text) - 1) if int(text) > 0 else ""
+
+
 def _epg_export_teardown():
     from core.utils import spawn_memory_trim
 
@@ -370,17 +378,10 @@ def generate_epg(request, profile_name=None, user=None):
 
                         # Add season and episode numbers in xmltv_ns format if available
                         if "season" in custom_data and "episode" in custom_data:
-                            season = (
-                                int(custom_data["season"]) - 1
-                                if str(custom_data["season"]).isdigit()
-                                else 0
-                            )
-                            episode = (
-                                int(custom_data["episode"]) - 1
-                                if str(custom_data["episode"]).isdigit()
-                                else 0
-                            )
-                            program_xml.append(f'    <episode-num system="xmltv_ns">{season}.{episode}.</episode-num>')
+                            season = _xmltv_ns_number(custom_data["season"])
+                            episode = _xmltv_ns_number(custom_data["episode"])
+                            if season or episode:
+                                program_xml.append(f'    <episode-num system="xmltv_ns">{season}.{episode}.</episode-num>')
 
                         if "language" in custom_data:
                             program_xml.append(f'    <language>{html.escape(custom_data["language"])}</language>')
