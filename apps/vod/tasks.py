@@ -12,7 +12,7 @@ from .models import (
     VODCategory, Series, Movie, Episode, VODLogo,
     M3USeriesRelation, M3UMovieRelation, M3UEpisodeRelation, M3UVODCategoryRelation
 )
-from .utils import category_language
+from .utils import category_language, clean_external_id
 from datetime import datetime
 import logging
 import json
@@ -557,6 +557,8 @@ def process_movie_batch(account, batch, categories, relations, scan_start_time=N
                 tmdb_id = None
             if imdb_id == '' or imdb_id == 0 or imdb_id == '0':
                 imdb_id = None
+            tmdb_id = clean_external_id(Movie, 'tmdb_id', tmdb_id)
+            imdb_id = clean_external_id(Movie, 'imdb_id', imdb_id)
 
             # The category's language is part of movie identity. A stream we
             # already have a relation for stays pinned to its current movie's
@@ -935,6 +937,8 @@ def process_series_batch(account, batch, categories, relations, scan_start_time=
                 tmdb_id = None
             if imdb_id == '' or imdb_id == 0 or imdb_id == '0':
                 imdb_id = None
+            tmdb_id = clean_external_id(Series, 'tmdb_id', tmdb_id)
+            imdb_id = clean_external_id(Series, 'imdb_id', imdb_id)
 
             # The category's language is part of series identity. A series we
             # already have a relation for stays pinned to its current series'
@@ -1668,8 +1672,8 @@ def batch_process_episodes(account, series, episodes_data, scan_start_time=None,
             duration_secs = normalize_duration_secs(
                 info.get('duration_secs') if info else None
             )
-            tmdb_id = info.get('tmdb_id') if info else None
-            imdb_id = info.get('imdb_id') if info else None
+            tmdb_id = clean_external_id(Episode, 'tmdb_id', info.get('tmdb_id')) if info else None
+            imdb_id = clean_external_id(Episode, 'imdb_id', info.get('imdb_id')) if info else None
 
             # Prepare custom properties
             custom_props = {}
@@ -3426,8 +3430,10 @@ def refresh_movie_advanced_data(m3u_movie_relation_id, force_refresh=False):
                     except Exception:
                         pass
                 # Handle TMDB/IMDB ID updates with duplicate key protection
-                tmdb_id_to_set = info.get('tmdb_id') if info.get('tmdb_id') and info.get('tmdb_id') != movie.tmdb_id else None
-                imdb_id_to_set = info.get('imdb_id') if info.get('imdb_id') and info.get('imdb_id') != movie.imdb_id else None
+                info_tmdb_id = clean_external_id(Movie, 'tmdb_id', info.get('tmdb_id'))
+                info_imdb_id = clean_external_id(Movie, 'imdb_id', info.get('imdb_id'))
+                tmdb_id_to_set = info_tmdb_id if info_tmdb_id and info_tmdb_id != movie.tmdb_id else None
+                imdb_id_to_set = info_imdb_id if info_imdb_id and info_imdb_id != movie.imdb_id else None
 
                 logger.debug(f"Movie {movie.id} current IDs: tmdb_id={movie.tmdb_id}, imdb_id={movie.imdb_id}")
                 logger.debug(f"IDs to set: tmdb_id={tmdb_id_to_set}, imdb_id={imdb_id_to_set}")

@@ -1,5 +1,8 @@
 """Shared helpers for the VOD app."""
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 _VOD_MOVIES_ENABLED = "vod_movies_enabled"
 _VOD_SERIES_ENABLED = "vod_series_enabled"
@@ -95,3 +98,24 @@ def parse_category_filter_value(value, valid_types):
         if suffix in valid_types:
             return name, suffix
     return value, None
+
+
+def clean_external_id(model, field_name, value):
+    """Return a provider's TMDB or IMDb id, or None when the column cannot hold it.
+
+    Some providers put other data in these fields (an image URL in the TMDB id,
+    for example). One value longer than the column makes PostgreSQL reject the
+    whole batch with ``value too long for type character varying``. An id that
+    cannot be stored is not usable for matching anyway, so it is dropped with a
+    warning and the item is handled as if the provider sent no id.
+    """
+    if value is None:
+        return None
+    max_length = model._meta.get_field(field_name).max_length
+    if max_length and len(str(value)) > max_length:
+        logger.warning(
+            "%s %s is longer than %s characters, ignoring it: %.60s...",
+            model.__name__, field_name, max_length, value,
+        )
+        return None
+    return value
