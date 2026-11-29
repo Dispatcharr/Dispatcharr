@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Startup no longer fails on a shared Redis that limits which keys the Dispatcharr user may delete.** In modular mode the startup cleanup now skips keys it is not allowed to delete and logs how many it left, instead of exiting before the container starts. (Related to #1996)
 - **Plugin capability approval is required when changing repositories.** When an enabled plugin is adopted from another repository or an unmanaged installation, updates that request new capabilities now prompt for approval before the updated plugin runs.
 - **Plugin task triggers appear without refreshing the page.** Newly started actions show their recorded trigger immediately when available instead of temporarily showing `unknown`.
 - **The user modal no longer appears behind the TV Guide filter bar.** - Thanks [@subzero79](https://github.com/subzero79)

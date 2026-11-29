@@ -16,7 +16,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from redis.exceptions import ConnectionError, TimeoutError
+from redis.exceptions import ConnectionError, NoPermissionError, TimeoutError
 
 from core.redis_connection import RedisUrlError, client_from_env
 
@@ -29,9 +29,16 @@ _CELERY_KEY_PREFIXES = ('celery', '_kombu', 'unacked')
 
 
 def _flush_non_celery_keys(client):
-    """Delete all Redis keys except those belonging to Celery."""
+    """Delete all Redis keys except those belonging to Celery.
+
+    A Redis user restricted to certain key patterns is refused the whole DEL
+    when one key in the batch is outside them. Retry such a batch as separate
+    DELs, one per key, and leave the keys this user may not delete, so startup
+    still goes on.
+    """
     cursor = '0'
     deleted = 0
+    skipped = 0
     while True:
         cursor, keys = client.scan(cursor=cursor, count=500)
         to_delete = [
@@ -39,10 +46,26 @@ def _flush_non_celery_keys(client):
             if not k.decode('utf-8', errors='replace').startswith(_CELERY_KEY_PREFIXES)
         ]
         if to_delete:
-            deleted += client.delete(*to_delete)
+            try:
+                deleted += client.delete(*to_delete)
+            except NoPermissionError:
+                pipe = client.pipeline(transaction=False)
+                for key in to_delete:
+                    pipe.delete(key)
+                for result in pipe.execute(raise_on_error=False):
+                    if isinstance(result, NoPermissionError):
+                        skipped += 1
+                    elif isinstance(result, Exception):
+                        raise result
+                    else:
+                        deleted += result
         if cursor == 0:
             break
     logger.info(f"Modular mode: selectively cleared {deleted} non-Celery Redis key(s)")
+    if skipped:
+        logger.warning(
+            f"Modular mode: left {skipped} Redis key(s) in place because this Redis user may not delete them"
+        )
 
 
 def wait_for_redis(max_retries=30, retry_interval=2):
