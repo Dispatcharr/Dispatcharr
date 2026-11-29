@@ -17,6 +17,7 @@ from channels.layers import get_channel_layer
 from django.core.validators import URLValidator
 from django.core.exceptions import ValidationError
 import gc
+from uuid import UUID
 
 _REDIS_TLS_HINT = " (TLS is enabled — verify certificate paths and that Redis is configured for TLS)"
 
@@ -947,6 +948,13 @@ def log_system_event(event_type, channel_id=None, channel_name=None, **details):
     """
     from core.models import SystemEvent, CoreSettings
     from django.db import close_old_connections
+
+    # A stream preview runs under a "<stream hash>.p<n>" worker id, not a channel UUID, and has no channel to log
+    if channel_id is not None:
+        try:
+            UUID(str(channel_id))
+        except ValueError:
+            return
 
     try:
         # Create the event

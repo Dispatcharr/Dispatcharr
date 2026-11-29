@@ -585,7 +585,7 @@ def get_alternate_streams(
         # Get channel object
         channel = get_stream_object(channel_id)
         if isinstance(channel, Stream):
-            logger.error(f"Stream is not a channel")
+            logger.debug("Stream is not a channel")
             return []
 
         redis_client = RedisClient.get_client()

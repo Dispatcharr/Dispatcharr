@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
+CHANNEL_ID = "11111111-2222-3333-4444-555555555555"
+
 
 class LogSystemEventDispatchTests(SimpleTestCase):
     @patch("django.db.close_old_connections")
@@ -19,11 +21,11 @@ class LogSystemEventDispatchTests(SimpleTestCase):
         from core.utils import log_system_event
 
         with patch("core.utils._is_gevent_monkey_patched", return_value=True):
-            log_system_event("channel_start", channel_id="abc", channel_name="Test")
+            log_system_event("channel_start", channel_id=CHANNEL_ID, channel_name="Test")
 
         mock_dispatch.assert_called_once_with(
             "channel_start",
-            channel_id="abc",
+            channel_id=CHANNEL_ID,
             channel_name="Test",
         )
         mock_close.assert_called_once()

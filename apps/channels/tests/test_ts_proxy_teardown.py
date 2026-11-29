@@ -117,6 +117,18 @@ class ChannelTeardownAvailabilityTests(TestCase):
 
     @patch("apps.proxy.live_proxy.services.channel_service.ConfigHelper.channel_shutdown_delay")
     @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
+    def test_cancel_pending_shutdown_accepts_a_stream_preview_worker_id(self, mock_get_instance, mock_delay):
+        mock_delay.return_value = 30
+        redis = MagicMock()
+        redis.exists.return_value = True
+        redis.get.return_value = None
+        redis.hget.return_value = ChannelState.ACTIVE.encode()
+        mock_get_instance.return_value = _mock_proxy_server(redis)
+
+        self.assertTrue(ChannelService.cancel_pending_shutdown("a" * 64 + ".p74"))
+
+    @patch("apps.proxy.live_proxy.services.channel_service.ConfigHelper.channel_shutdown_delay")
+    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
     def test_shutdown_pending_expired_after_delay(self, mock_get_instance, mock_delay):
         mock_delay.return_value = 5
         redis = MagicMock()

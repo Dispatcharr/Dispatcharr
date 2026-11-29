@@ -7,6 +7,7 @@ import logging
 import time
 import json
 import gevent
+from uuid import UUID
 from django.db import close_old_connections
 from apps.channels.models import Channel, Stream
 from ..server import ProxyServer
@@ -156,7 +157,10 @@ class ChannelService:
             ):
                 from apps.channels.models import Channel
 
-                channel = Channel.objects.filter(uuid=channel_id).first()
+                try:
+                    channel = Channel.objects.filter(uuid=UUID(str(channel_id))).first()
+                except ValueError:
+                    channel = None  # a stream preview worker id has no channel
                 if channel and not proxy_server.redis_client.get(
                     f"channel_stream:{channel.id}"
                 ):

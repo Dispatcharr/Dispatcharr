@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Stream previews can be re-opened during the channel shutdown delay.** Re-opening a stream preview before its channel has shut down no longer ends in a 503, and a preview no longer logs an invalid UUID error for each system event it would have recorded. Previews are not recorded in the system event history. The `Stream is not a channel` message for a preview is now a debug line. (Fixes #1960)
 - **Plugin capability approval is required when changing repositories.** When an enabled plugin is adopted from another repository or an unmanaged installation, updates that request new capabilities now prompt for approval before the updated plugin runs.
 - **Plugin task triggers appear without refreshing the page.** Newly started actions show their recorded trigger immediately when available instead of temporarily showing `unknown`.
 - **The user modal no longer appears behind the TV Guide filter bar.** - Thanks [@subzero79](https://github.com/subzero79)
