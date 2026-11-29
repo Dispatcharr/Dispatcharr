@@ -269,7 +269,12 @@ def lookup_epg_by_tvg_id(tvg_id):
     """Exact tvg_id lookup without loading the full EPG catalog into memory."""
     if not tvg_id:
         return None
-    values_row = _active_epg_lookup_queryset().filter(tvg_id__iexact=tvg_id.strip()).first()
+    values_row = (
+        _active_epg_lookup_queryset()
+        .filter(tvg_id__iexact=tvg_id.strip())
+        .order_by('-epg_source__priority', 'id')
+        .first()
+    )
     return _row_from_epg_values(values_row) if values_row else None
 
 
