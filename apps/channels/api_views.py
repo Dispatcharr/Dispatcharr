@@ -3458,7 +3458,7 @@ class GetChannelStreamStatsAPIView(APIView):
 
 
 class UpdateChannelMembershipAPIView(APIView):
-    permission_classes = [Authenticated]
+    permission_classes = [IsStandardUser]
 
     def patch(self, request, profile_id, channel_id):
         """Enable or disable a channel for a specific group"""
@@ -3782,7 +3782,7 @@ class RecordingViewSet(viewsets.ModelViewSet):
         is still running (or the MKV is not yet produced), it is redirected to
         the HLS playlist endpoint.
         """
-        if not network_access_allowed(request, "STREAMS"):
+        if not network_access_allowed(request, "STREAMS", request.user):
             return JsonResponse({"error": "Forbidden"}, status=403)
         recording, denied = self._playable_recording(request, pk)
         if denied is not None:
@@ -3875,7 +3875,7 @@ class RecordingViewSet(viewsets.ModelViewSet):
         to route through this endpoint so authentication and path isolation are
         preserved.
         """
-        if not network_access_allowed(request, "STREAMS"):
+        if not network_access_allowed(request, "STREAMS", request.user):
             return JsonResponse({"error": "Forbidden"}, status=403)
         recording, denied = self._playable_recording(request, pk)
         if denied is not None:

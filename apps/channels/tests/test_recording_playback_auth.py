@@ -1,10 +1,13 @@
 """Tests for DVR recording playback authentication (file/hls endpoints)."""
 import shutil
+import tempfile
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -253,6 +256,63 @@ class RecordingPlaybackAuthTests(TestCase):
             {"token": token},
         )
         self.assertEqual(response.status_code, 404)
+
+
+@override_settings(ALLOWED_HOSTS=["testserver"])
+class RecordingPlaybackNetworkTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            username="network_restricted_viewer",
+            user_level=user_model.UserLevel.STANDARD,
+            custom_properties={"allowed_networks": {"STREAMS": "10.99.99.0/24"}},
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.storage = tempfile.TemporaryDirectory()
+        self.addCleanup(self.storage.cleanup)
+        # Production recordings live under /data; use a temporary file for this
+        # network check without changing the storage path validation tests.
+        resolver = patch("apps.channels.api_views._resolve_recording_storage_path", side_effect=lambda path: path)
+        resolver.start()
+        self.addCleanup(resolver.stop)
+        path = Path(self.storage.name)
+        file_path = path / "recording.mkv"
+        file_path.write_bytes(b"recording")
+        (path / "index.m3u8").write_text("#EXTM3U\n", encoding="utf-8")
+        channel = Channel.objects.create(channel_number=43, name="Network restricted channel")
+        now = timezone.now() - timedelta(hours=2)
+        self.recording = Recording.objects.create(
+            channel=channel,
+            start_time=now,
+            end_time=now + timedelta(hours=1),
+            custom_properties={"status": "completed", "file_path": str(file_path), "_hls_dir": str(path)},
+        )
+
+    @patch("dispatcharr.utils.CoreSettings.get_network_access_settings", return_value={})
+    def test_file_and_hls_enforce_user_stream_networks(self, _mock_settings):
+        paths = (
+            f"/api/channels/recordings/{self.recording.id}/file/",
+            f"/api/channels/recordings/{self.recording.id}/hls/index.m3u8",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 403)
+
+        self.user.custom_properties["allowed_networks"]["STREAMS"] = "127.0.0.0/8"
+        self.user.save(update_fields=["custom_properties"])
+        responses = []
+        for path in paths:
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                responses.append(response)
+                self.assertEqual(response.status_code, 200)
+                if path.endswith("/file/"):
+                    self.assertEqual(b"".join(response.streaming_content), b"recording")
+                else:
+                    self.assertIn(b"#EXTM3U", response.content)
+        for response in responses:
+            response.close()
 
 
 class RecordingAuthQuerySuffixTests(TestCase):

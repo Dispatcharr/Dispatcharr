@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Channel profile edits require Standard access or higher.** Streamers can no longer change membership in an assigned profile. Reported by [@PiratesIRC](https://github.com/PiratesIRC).
+- **Recording playback respects per-user STREAMS network restrictions.** File and HLS requests now apply the viewer’s allowed networks. Reported by [@PiratesIRC](https://github.com/PiratesIRC).
 - **Logo deletion and recording artwork validation are safer.** Local logo deletion is confined to the logos directory. Recording poster URL checks now match the image proxy's network policy: LAN artwork remains supported, while loopback, link-local, and other unsafe destinations are blocked, including through redirects. Reported by [@PiratesIRC](https://github.com/PiratesIRC).
 - **M3U and EPG provider details are protected in API responses, refresh updates, and VOD proxy errors.** Non-admin API responses no longer include credential-bearing connection and profile fields. Refresh updates retain status and progress but omit detailed messages for non-admins, and VOD proxy errors no longer expose provider URLs. Reported by [@PiratesIRC](https://github.com/PiratesIRC).
 - **Schedules Direct credential fingerprints are now keyed.** Fingerprints used for authentication lockouts and cached tokens are protected with the application secret rather than a plain hash. Existing lockouts are upgraded without retrying rejected credentials; cached tokens are refreshed as needed. Reported by [@PiratesIRC](https://github.com/PiratesIRC).
