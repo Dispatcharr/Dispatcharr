@@ -27,7 +27,7 @@ from ..redis_keys import RedisKeys
 from ..constants import ChannelState, StreamType, ChannelMetadataField
 from ..config_helper import ConfigHelper
 from ..url_utils import get_alternate_streams, get_stream_info_for_switch, get_stream_object
-from ..utils import resolve_channel_display_name
+from ..utils import expand_random_user_agent, resolve_channel_display_name
 
 logger = get_logger()
 
@@ -913,9 +913,10 @@ class StreamManager:
                 else:
                     profile_channel_name = channel.name
                     profile_tvg_id = channel.tvg_id
+                attempt_user_agent = expand_random_user_agent(self.user_agent)
                 self.transcode_cmd = stream_profile.build_command(
                     self.url,
-                    self.user_agent,
+                    attempt_user_agent,
                     channel.id,
                     channel_name=profile_channel_name,
                     tvg_id=profile_tvg_id,
@@ -939,7 +940,7 @@ class StreamManager:
                 # For UDP streams, remove any user_agent parameters from the command
                 if hasattr(self, 'stream_type') and self.stream_type == StreamType.UDP:
                     # Filter out any arguments that contain the user_agent value or related headers
-                    self.transcode_cmd = [arg for arg in self.transcode_cmd if self.user_agent not in arg and 'user-agent' not in arg.lower() and 'user_agent' not in arg.lower()]
+                    self.transcode_cmd = [arg for arg in self.transcode_cmd if attempt_user_agent not in arg and 'user-agent' not in arg.lower() and 'user_agent' not in arg.lower()]
                     logger.debug(f"Removed user_agent parameters from UDP stream command for channel: {self.channel_id}")
             finally:
                 # Release the pool slot before posix_spawn or before returning on profile errors.
@@ -2211,7 +2212,7 @@ class StreamManager:
             # Create and start the HTTP stream reader
             self.http_reader = HTTPStreamReader(
                 url=self.url,
-                user_agent=self.user_agent,
+                user_agent=expand_random_user_agent(self.user_agent),
                 chunk_size=self.chunk_size
             )
 

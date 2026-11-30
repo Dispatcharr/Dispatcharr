@@ -38,9 +38,10 @@ vi.mock('@mantine/core', () => ({
       </div>
     ) : null,
   Space: () => <div />,
-  TextInput: ({ label, error, ...rest }) => (
+  TextInput: ({ label, error, description, ...rest }) => (
     <div>
       <label>{label}</label>
+      {description && <div>{description}</div>}
       <input data-testid={`input-${label}`} aria-label={label} {...rest} />
       {error && <span data-testid={`error-${label}`}>{error}</span>}
     </div>
@@ -67,6 +68,13 @@ describe('UserAgent', () => {
     vi.mocked(UserAgentUtils.addUserAgent).mockResolvedValue({});
     vi.mocked(UserAgentUtils.updateUserAgent).mockResolvedValue({});
     vi.mocked(UserAgentUtils.getResolver).mockReturnValue(undefined);
+  });
+
+  it('explains the random placeholder', () => {
+    render(<UserAgent isOpen onClose={vi.fn()} />);
+    expect(screen.getByText(/Optionally use/)).toBeInTheDocument();
+    expect(screen.getByText('{rand}').tagName).toBe('STRONG');
+    expect(screen.getByLabelText('User-Agent').tagName).toBe('INPUT');
   });
 
   // ── Visibility ───────────────────────────────────────────────────────────────

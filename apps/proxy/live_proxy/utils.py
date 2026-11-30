@@ -1,9 +1,17 @@
 import logging
 import re
+import secrets
 from urllib.parse import urlparse
 import inspect
 
 logger = logging.getLogger("live_proxy")
+
+
+def expand_random_user_agent(user_agent):
+    """Expand all placeholders with one fresh value per upstream attempt."""
+    if user_agent and '{rand}' in user_agent:
+        return user_agent.replace('{rand}', secrets.token_hex(8))
+    return user_agent
 
 
 def resolve_channel_display_name(channel_id, channel_name=None, redis_client=None):
