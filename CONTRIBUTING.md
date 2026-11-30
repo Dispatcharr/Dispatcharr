@@ -10,6 +10,7 @@ Thank you for your interest in contributing. Dispatcharr is a complex, productio
 - [Project Overview](#project-overview)
 - [Setting Up the Development Environment](#setting-up-the-development-environment)
 - [Code Standards](#code-standards)
+- [Testing Your Changes](#testing-your-changes)
 - [Writing Tests](#writing-tests)
 - [Submitting a Pull Request](#submitting-a-pull-request)
 - [On AI-Assisted Code](#on-ai-assisted-code)
@@ -141,9 +142,20 @@ Copy the relevant `docker-compose.*.yml` as a reference for required environment
 
 ---
 
-## Writing Tests
+## Testing Your Changes
 
-Untested code is significantly less likely to be merged.
+**Submit tested PRs.** Verify that the change actually works in its intended environment and fixes the reported problem or delivers the feature. Adding tests for coverage or passing an existing test suite is not a substitute for testing the change itself.
+
+- Exercise the real use cases, relevant edge cases, and failure paths. Add meaningful automated tests with representative input for the affected integration or workflow, not just tests of an isolated helper or mocked response.
+- When a change depends on an external provider, account, client, device, or service, test it with the relevant integration and realistic data. For example, a provider-to-client fix should be verified with the provider and client involved, not just a hand-written fixture.
+- In the PR description, state exactly what you tested, the accounts, clients, or services used where relevant, the results, and any failures or scenarios you could not test. Do not claim an end-to-end fix based only on unit tests.
+- If you cannot access an integration needed to validate the change, do not submit the PR. Leave the issue for someone who can test it in the required environment.
+
+We will likely close untested PRs without further follow-up.
+
+---
+
+## Writing Tests
 
 ### Backend
 
@@ -192,12 +204,14 @@ Before opening your PR, verify each of the following yourself:
 
 ### PR Description
 
+Generally, do not add your own changelog entry. Maintainers will handle changelog updates when preparing the PR for merge.
+
 A good PR description answers:
 
 1. **What** does this change do?
 2. **Why** is this change needed? (link to the issue)
 3. **How** does it work? Describe any non-obvious technical decisions.
-4. **How was it tested?** What did you run to verify this works?
+4. **How was it tested?** What workflows, edge cases, and relevant integrations did you verify? Include results and anything you could not test.
 
 One-line PR descriptions like _"fixed bug"_ or _"added feature"_ will be closed and asked to resubmit.
 
