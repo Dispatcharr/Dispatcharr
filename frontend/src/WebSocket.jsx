@@ -744,7 +744,7 @@ export const WebsocketProvider = ({ children }) => {
                 updateEPG({
                   ...epg,
                   status: parsedEvent.data.status || 'success',
-                  last_message: parsedEvent.data.message || epg.last_message,
+                  last_message: parsedEvent.data.message ?? '',
                   ...(parsedEvent.data.updated_at && {
                     updated_at: parsedEvent.data.updated_at,
                   }),
