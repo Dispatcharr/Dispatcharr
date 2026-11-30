@@ -411,8 +411,8 @@ class OutputEPGXMLEscapingTest(OutputEndpointTestMixin, TestCase):
         self.assertLess(content.find('<title>First</title>'), content.find('<title>Second</title>'))
         self.assertLess(content.find('<title>Second</title>'), content.find('<title>Third</title>'))
 
-    def test_schedules_direct_dates_are_written_in_xmltv_form(self):
-        """Dashed dates from Schedules Direct come out as YYYYMMDD, year-only dates are left alone."""
+    def test_dashed_dates_are_written_in_xmltv_form(self):
+        """Dashed dates come out as YYYYMMDD, year-only dates are left alone."""
         from django.utils import timezone
 
         epg_source = EPGSource.objects.create(name="SD EPG", source_type="xmltv")

@@ -38,7 +38,7 @@ _ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 
 
 def _xmltv_date(value):
-    """Schedules Direct stores YYYY-MM-DD; XMLTV clients only parse YYYYMMDD."""
+    """Convert a dashed ISO date to the compact XMLTV date format."""
     match = _ISO_DATE_RE.match(str(value).strip())
     return "".join(match.groups()) if match else value
 
