@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **M3U and XMLTV refreshes send explicit Accept headers.** URL fetches advertise the playlist and EPG media types Dispatcharr can parse (plus a low-priority `*/*` fallback) instead of relying on the library default, which helps with CDNs and WAFs that treat bare Accept requests oddly.
 - **Intel GPU startup checks no longer advertise QSV on pre-Gen12 hardware.** QSV is reported for Gen12+/Arc only (oneVPL / `libmfx-gen`). Gen8-Gen11, including Coffee Lake and Skylake, are pointed at iHD VAAPI instead of i965. Xeon iGPUs are no longer treated as Xe. (See #2002)
 - **Experimental ingest buffer detection defaults to on.** Fresh installs and missing proxy settings get the PTS/PCR path without flipping the switch. Installs that already saved the setting keep that value.
 - **Experimental init depth includes the media inside the first scored chunk.** Each chunk now stores its first PTS as well as its end PTS. A single published chunk that spans the New Client Buffer counts toward ready. Depth was previously the gap between end timestamps only, so the first chunk always read as zero.

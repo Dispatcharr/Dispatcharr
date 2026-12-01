@@ -47,6 +47,17 @@ logger = logging.getLogger(__name__)
 BATCH_SIZE = 1500  # Optimized batch size for threading
 m3u_dir = os.path.join(settings.MEDIA_ROOT, "cached_m3u")
 
+# URL fetches validate plaintext playlists (Content-Encoding still decompresses).
+# Prefer playlist media types so CDNs/WAFs see a real client Accept.
+M3U_FETCH_ACCEPT = (
+    "application/vnd.apple.mpegurl, "
+    "application/x-mpegurl, "
+    "audio/x-mpegurl, "
+    "audio/mpegurl, "
+    "text/plain, "
+    "*/*;q=0.1"
+)
+
 _NON_TERMINAL_REFRESH_STATUSES = frozenset({
     M3UAccount.Status.FETCHING,
     M3UAccount.Status.PARSING,
@@ -211,7 +222,10 @@ def fetch_m3u_lines(account, use_cache=False):
                 logger.debug(
                     f"Using user agent: {user_agent} for M3U account: {account.name}"
                 )
-                headers = {"User-Agent": user_agent}
+                headers = {
+                    "User-Agent": user_agent,
+                    "Accept": M3U_FETCH_ACCEPT,
+                }
                 logger.info(f"Fetching from URL {account.server_url}")
 
                 # Set account status to FETCHING before starting download

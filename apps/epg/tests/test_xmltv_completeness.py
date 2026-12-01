@@ -12,6 +12,7 @@ from django.utils import timezone
 from apps.channels.models import Channel
 from apps.epg.models import EPGSource, EPGData, ProgramData
 from apps.epg.tasks import (
+    EPG_XMLTV_FETCH_ACCEPT,
     _xmltv_file_is_complete,
     _XMLTV_COMPLETENESS_TAIL_BYTES,
     fetch_xmltv,
@@ -151,6 +152,21 @@ class FetchXmltvCompletenessTests(TestCase):
         response.__enter__ = MagicMock(return_value=response)
         response.__exit__ = MagicMock(return_value=False)
         return response
+
+    @patch('apps.epg.tasks.send_epg_update')
+    @patch('apps.epg.tasks.requests.get')
+    def test_fetch_sends_xmltv_accept_header(self, mock_get, _send):
+        body = b'<?xml version="1.0"?><tv><channel id="new"/></tv>\n'
+        mock_get.return_value = self._mock_response(body, content_length=len(body))
+
+        self.assertTrue(fetch_xmltv(self.source))
+
+        headers = mock_get.call_args.kwargs['headers']
+        self.assertEqual(headers['Accept'], EPG_XMLTV_FETCH_ACCEPT)
+        self.assertIn('application/xml', EPG_XMLTV_FETCH_ACCEPT)
+        self.assertIn('application/x-xz', EPG_XMLTV_FETCH_ACCEPT)
+        self.assertIn('*/*;q=0.1', EPG_XMLTV_FETCH_ACCEPT)
+        self.assertIn('User-Agent', headers)
 
     @patch('apps.epg.tasks.send_epg_update')
     @patch('apps.epg.tasks.requests.get')

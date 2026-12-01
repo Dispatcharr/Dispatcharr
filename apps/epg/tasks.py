@@ -71,6 +71,17 @@ from core.utils import (
 
 logger = logging.getLogger(__name__)
 
+# Prefer XMLTV and the compressed containers fetch_xmltv can extract.
+EPG_XMLTV_FETCH_ACCEPT = (
+    "application/xml, "
+    "text/xml, "
+    "application/gzip, "
+    "application/x-gzip, "
+    "application/zip, "
+    "application/x-xz, "
+    "*/*;q=0.1"
+)
+
 _EPG_SOURCE_FILE_LOCK = 'epg_source_file'
 _EPG_REFRESH_DEFER_SECONDS = 15
 _EPG_TVG_PARSE_DEFER_SECONDS = 5
@@ -744,7 +755,8 @@ def fetch_xmltv(source):
                 logger.warning(f"Error retrieving default user agent, using fallback: {e}")
 
         headers = {
-            'User-Agent': user_agent
+            'User-Agent': user_agent,
+            'Accept': EPG_XMLTV_FETCH_ACCEPT,
         }
 
         # Update status to fetching before starting download
