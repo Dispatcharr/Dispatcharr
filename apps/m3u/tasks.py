@@ -1621,7 +1621,10 @@ def _process_stream_batches_with_retry(
                     streams_updated += updated_count
                     streams_unchanged += unchanged_count
 
-                progress = int((completed_batches / total_batches) * 100)
+                # 100 is reserved for the final update in
+                # _refresh_single_m3u_account_impl, which carries the counts:
+                # the frontend treats any parsing update at 100 as completion.
+                progress = min(99, int((completed_batches / total_batches) * 100))
                 current_elapsed = time.time() - start_time
 
                 if progress > 0:
