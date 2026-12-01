@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Intel GPU startup checks no longer advertise QSV on pre-Gen12 hardware.** QSV is reported for Gen12+/Arc only (oneVPL / `libmfx-gen`). Gen8-Gen11, including Coffee Lake and Skylake, are pointed at iHD VAAPI instead of i965. Xeon iGPUs are no longer treated as Xe. (See #2002)
 - **Experimental ingest buffer detection defaults to on.** Fresh installs and missing proxy settings get the PTS/PCR path without flipping the switch. Installs that already saved the setting keep that value.
 - **Experimental init depth includes the media inside the first scored chunk.** Each chunk now stores its first PTS as well as its end PTS. A single published chunk that spans the New Client Buffer counts toward ready. Depth was previously the gap between end timestamps only, so the first chunk always read as zero.
 - **Live proxy publishes Redis chunks on a 6s coalesce time cap, not only at ~256KB.** Low-bitrate and radio feeds no longer wait tens of seconds for a full-sized chunk before clients or init can see data (which also caused head-of-line stutter between writes). High-bitrate video still hits the byte limit first. With experimental ingest on, the cap uses PTS/PCR span when samples exist; otherwise (and always as a fallback) it uses wall-clock age of the in-flight buffer. Same ingest path: after each socket read, flush when size or time tips over.
