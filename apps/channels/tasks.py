@@ -1238,10 +1238,9 @@ def _normalize_original_air_date(value):
         # (e.g. "2026-06-24 00:00:00").
         date_value = raw_value[:10]
         date_format = "%Y-%m-%d"
-    elif re.fullmatch(r"\d{8}", raw_value):
-        date_value = raw_value
-        date_format = "%Y%m%d"
-    elif re.fullmatch(r"\d{14}(?:\s+[+-]\d{4})?", raw_value):
+    elif re.fullmatch(r"\d{8}(?:\d{2}){0,3}(?:\s+[+-]\d{4})?", raw_value):
+        # XMLTV compact form: YYYYMMDD optionally followed by hh, mm and ss,
+        # then an optional UTC offset. Only the calendar date is used.
         date_value = raw_value[:8]
         date_format = "%Y%m%d"
 

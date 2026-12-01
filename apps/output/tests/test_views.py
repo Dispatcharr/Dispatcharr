@@ -411,8 +411,8 @@ class OutputEPGXMLEscapingTest(OutputEndpointTestMixin, TestCase):
         self.assertLess(content.find('<title>First</title>'), content.find('<title>Second</title>'))
         self.assertLess(content.find('<title>Second</title>'), content.find('<title>Third</title>'))
 
-    def test_dashed_dates_are_written_in_xmltv_form(self):
-        """Dashed dates come out as YYYYMMDD, year-only dates are left alone."""
+    def test_stored_dates_are_written_as_is(self):
+        """Dates are stored in XMLTV form at ingest, so output writes them unchanged."""
         from django.utils import timezone
 
         epg_source = EPGSource.objects.create(name="SD EPG", source_type="xmltv")
@@ -426,9 +426,9 @@ class OutputEPGXMLEscapingTest(OutputEndpointTestMixin, TestCase):
             title="Rerun",
             tvg_id="sd.station",
             custom_properties={
-                "date": "2025-11-15",
+                "date": "20251115",
                 "previously_shown": True,
-                "previously_shown_details": {"start": "2025-11-15"},
+                "previously_shown_details": {"start": "20251115"},
             },
         )
         ProgramData.objects.create(
@@ -445,7 +445,6 @@ class OutputEPGXMLEscapingTest(OutputEndpointTestMixin, TestCase):
         self.assertIn("<date>20251115</date>", content)
         self.assertIn('<previously-shown start="20251115" />', content)
         self.assertIn("<date>2024</date>", content)
-        self.assertNotIn("2025-11-15", content)
 
     def test_override_epg_change_invalidates_xmltv_chunk_cache(self):
         """

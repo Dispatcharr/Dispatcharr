@@ -2222,6 +2222,296 @@ class SDSingleEpgFetchTests(TestCase):
         self.assertEqual(ProgramData.objects.filter(epg=epg).count(), 1)
 
 
+# ---------------------------------------------------------------------------
+# XMLTV date form
+# ---------------------------------------------------------------------------
+
+class SDXmltvDateIngestTests(TestCase):
+    """Rebuilt Schedules Direct programmes store dates in XMLTV form."""
+
+    MAPPED_STATION = '10001'
+
+    def _make_sd_source(self):
+        return EPGSource.objects.create(
+            name='SD XMLTV Dates',
+            source_type='schedules_direct',
+            username='sduser',
+            password='sdpass',
+        )
+
+    def _lineup_get_side_effect(self, url, **kwargs):
+        if url.endswith('/status'):
+            return MagicMock(
+                status_code=200,
+                json=MagicMock(return_value={'systemStatus': [{'status': 'Online'}]}),
+            )
+        if url.endswith('/lineups'):
+            return MagicMock(
+                status_code=200,
+                json=MagicMock(return_value={'lineups': [{'lineupID': 'USA-TEST-X'}]}),
+            )
+        if '/lineups/USA-TEST-X' in url:
+            return MagicMock(
+                status_code=200,
+                json=MagicMock(return_value={
+                    'stations': [
+                        {
+                            'stationID': self.MAPPED_STATION,
+                            'name': 'Mapped Station',
+                            'callsign': 'MAP',
+                        },
+                    ],
+                }),
+            )
+        raise AssertionError(f'Unexpected GET URL: {url}')
+
+    def _build_date_list(self, days=3):
+        today = date.today()
+        return [(today + timedelta(days=i)).strftime('%Y-%m-%d') for i in range(days)]
+
+    def _post_side_effect(self, date_list, schedule_payload, programs_handler):
+        def post_side_effect(url, **kwargs):
+            if url.endswith('/token'):
+                return MagicMock(
+                    status_code=200,
+                    json=MagicMock(return_value={'code': 0, 'token': 'tok'}),
+                )
+            if url.endswith('/schedules/md5'):
+                return MagicMock(
+                    status_code=200,
+                    json=MagicMock(return_value={
+                        self.MAPPED_STATION: {
+                            ds: {
+                                'code': 0,
+                                'md5': f'md5-{ds}',
+                                'lastModified': '2026-06-11T00:00:00Z',
+                            }
+                            for ds in date_list
+                        },
+                    }),
+                )
+            if url.endswith('/schedules'):
+                return MagicMock(
+                    status_code=200,
+                    json=MagicMock(return_value=schedule_payload),
+                )
+            if url.endswith('/programs'):
+                return programs_handler(kwargs.get('json'))
+            raise AssertionError(f'Unexpected POST URL: {url}')
+
+        return post_side_effect
+
+    @patch('apps.epg.tasks.SD_DAYS_TO_FETCH', 3)
+    @patch('apps.epg.sd_tasks.send_epg_update')
+    @patch('apps.epg.sd_tasks.requests.get')
+    @patch('apps.epg.sd_tasks.requests.post')
+    def test_fresh_metadata_stores_dates_in_xmltv_form(
+        self, mock_post, mock_get, mock_send_epg_update,
+    ):
+        from apps.epg.tasks import fetch_schedules_direct
+
+        source = self._make_sd_source()
+        mapped_epg = EPGData.objects.create(
+            tvg_id=self.MAPPED_STATION,
+            name='Mapped',
+            epg_source=source,
+        )
+        Channel.objects.create(name='Mapped Ch', epg_data=mapped_epg)
+
+        date_list = self._build_date_list(3)
+        today = date.today()
+        for i, ds in enumerate(date_list):
+            SDScheduleMD5.objects.create(
+                epg_source=source,
+                station_id=self.MAPPED_STATION,
+                date=today + timedelta(days=i),
+                md5=f'md5-{ds}',
+                last_modified=timezone.now(),
+            )
+
+        mock_get.side_effect = self._lineup_get_side_effect
+
+        schedule_payload = [{
+            'stationID': self.MAPPED_STATION,
+            'metadata': {
+                'startDate': date_list[0],
+                'md5': f'md5-{date_list[0]}',
+                'modified': '2026-06-11T00:00:00Z',
+            },
+            'programs': [
+                {
+                    'programID': 'EP000000000001',
+                    'airDateTime': f'{date_list[0]}T12:00:00Z',
+                    'duration': 3600,
+                    'md5': 'prog-md5-1',
+                },
+                {
+                    'programID': 'MV000000000002',
+                    'airDateTime': f'{date_list[0]}T14:00:00Z',
+                    'duration': 3600,
+                    'md5': 'prog-md5-2',
+                },
+                {
+                    'programID': 'EP000000000003',
+                    'airDateTime': f'{date_list[0]}T16:00:00Z',
+                    'duration': 3600,
+                    'md5': 'prog-md5-3',
+                },
+            ],
+        }]
+        program_payload = [
+            {
+                'programID': 'EP000000000001',
+                'titles': [{'title120': 'Rerun Episode'}],
+                'originalAirDate': '2025-11-15',
+            },
+            {
+                'programID': 'MV000000000002',
+                'titles': [{'title120': 'Some Movie'}],
+                'movie': {'year': 2024},
+            },
+            {
+                'programID': 'EP000000000003',
+                'titles': [{'title120': 'No Dates'}],
+            },
+        ]
+
+        mock_post.side_effect = self._post_side_effect(
+            date_list,
+            schedule_payload,
+            lambda body: MagicMock(
+                status_code=200,
+                json=MagicMock(return_value=program_payload),
+            ),
+        )
+
+        fetch_schedules_direct(source, force=True)
+
+        props = {
+            row.program_id: row.custom_properties or {}
+            for row in ProgramData.objects.filter(epg=mapped_epg)
+        }
+        self.assertEqual(set(props), {
+            'EP000000000001', 'MV000000000002', 'EP000000000003',
+        })
+
+        self.assertEqual(props['EP000000000001']['date'], '20251115')
+        self.assertEqual(
+            props['EP000000000001']['previously_shown_details'],
+            {'start': '20251115'},
+        )
+
+        self.assertEqual(props['MV000000000002']['date'], '2024')
+        self.assertNotIn('previously_shown_details', props['MV000000000002'])
+
+        self.assertNotIn('date', props['EP000000000003'])
+        self.assertNotIn('previously_shown_details', props['EP000000000003'])
+
+    @patch('apps.epg.tasks.SD_DAYS_TO_FETCH', 3)
+    @patch('apps.epg.sd_tasks.send_epg_update')
+    @patch('apps.epg.sd_tasks.requests.get')
+    @patch('apps.epg.sd_tasks.requests.post')
+    def test_cached_program_preserves_stored_xmltv_dates(
+        self, mock_post, mock_get, mock_send_epg_update,
+    ):
+        """MD5 cache copies stored props; date form comes from ingest or migration."""
+        from apps.epg.tasks import fetch_schedules_direct
+
+        source = self._make_sd_source()
+        mapped_epg = EPGData.objects.create(
+            tvg_id=self.MAPPED_STATION,
+            name='Mapped',
+            epg_source=source,
+        )
+        Channel.objects.create(name='Mapped Ch', epg_data=mapped_epg)
+
+        date_list = self._build_date_list(3)
+        today = date.today()
+        pid = 'EP000000000001'
+        prog_md5 = 'prog-md5-stable'
+
+        prior_start = datetime(
+            today.year, today.month, today.day, 4, 30, tzinfo=dt_timezone.utc,
+        )
+        ProgramData.objects.create(
+            epg=mapped_epg,
+            start_time=prior_start,
+            end_time=prior_start + timedelta(hours=1),
+            title='Rerun Episode',
+            tvg_id=self.MAPPED_STATION,
+            program_id=pid,
+            custom_properties={
+                'date': '20251115',
+                'previously_shown_details': {
+                    'start': '20251115',
+                    'channel': 'abc',
+                },
+                'categories': ['Drama'],
+            },
+        )
+        SDProgramMD5.objects.create(
+            epg_source=source,
+            program_id=pid,
+            md5=prog_md5,
+        )
+        for i, ds in enumerate(date_list):
+            SDScheduleMD5.objects.create(
+                epg_source=source,
+                station_id=self.MAPPED_STATION,
+                date=today + timedelta(days=i),
+                md5=f'md5-old-{ds}' if i == 0 else f'md5-{ds}',
+                last_modified=timezone.now(),
+            )
+
+        mock_get.side_effect = self._lineup_get_side_effect
+
+        schedule_payload = [{
+            'stationID': self.MAPPED_STATION,
+            'metadata': {
+                'startDate': date_list[0],
+                'md5': f'md5-{date_list[0]}',
+                'modified': '2026-06-11T00:00:00Z',
+            },
+            'programs': [
+                {
+                    'programID': pid,
+                    'airDateTime': f'{date_list[0]}T04:30:00Z',
+                    'duration': 3600,
+                    'md5': prog_md5,
+                },
+                {
+                    'programID': pid,
+                    'airDateTime': f'{date_list[0]}T20:00:00Z',
+                    'duration': 3600,
+                    'md5': prog_md5,
+                },
+            ],
+        }]
+
+        def programs_handler(body):
+            raise AssertionError('Unchanged program MD5 must not re-fetch /programs')
+
+        mock_post.side_effect = self._post_side_effect(
+            date_list, schedule_payload, programs_handler,
+        )
+
+        fetch_schedules_direct(source, force=True)
+
+        rows = list(
+            ProgramData.objects.filter(epg=mapped_epg, program_id=pid)
+            .order_by('start_time')
+        )
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            props = row.custom_properties or {}
+            self.assertEqual(props['date'], '20251115')
+            self.assertEqual(
+                props['previously_shown_details'],
+                {'start': '20251115', 'channel': 'abc'},
+            )
+            self.assertEqual(props['categories'], ['Drama'])
+
+
 class SDSourceSignalTests(TestCase):
     """SD EPG sources queue per-EPG guide fetch when a channel is mapped."""
 

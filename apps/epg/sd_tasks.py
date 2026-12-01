@@ -29,7 +29,11 @@ from apps.epg.sd_utils import (
     sd_obtain_token,
     sd_parse_response_payload,
 )
-from apps.epg.utils import fill_original_air_date_if_missing, send_epg_update
+from apps.epg.utils import (
+    fill_original_air_date_if_missing,
+    send_epg_update,
+    to_xmltv_date,
+)
 from core.utils import (
     acquire_task_lock,
     is_task_lock_held,
@@ -1787,7 +1791,9 @@ def fetch_schedules_direct(
                 # Original air date — full date, not just year.
                 # Keep date for year / production_date compat, and also store the
                 # canonical original-air slot used by the programme API and export.
-                original_air_date = meta.get('originalAirDate', '')
+                # SD sends YYYY-MM-DD; store it in XMLTV form (YYYYMMDD) so the
+                # guide export can write it as is.
+                original_air_date = to_xmltv_date(meta.get('originalAirDate', ''))
                 movie_year = meta.get('movie', {}).get('year', '')
                 if original_air_date:
                     custom_props['date'] = original_air_date
