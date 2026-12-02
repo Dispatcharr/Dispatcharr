@@ -2476,6 +2476,13 @@ export default class API {
     }
   }
 
+  static async getPluginFrontendSource(key, module, revision) {
+    const query = module == null ? '' : `?${new URLSearchParams({ module, revision })}`;
+    return request(`${host}/api/plugins/plugins/${encodeURIComponent(key)}/frontend/${query}`, {
+      cache: 'no-store',
+    });
+  }
+
   // Response is either {success, result} (synchronous) or
   // {success, status: 'started', task_id} (async; see plugin_task_progress/
   // plugin_task_complete in WebSocket.jsx).

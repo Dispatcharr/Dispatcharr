@@ -191,7 +191,7 @@ const App = () => {
                               element={<PluginBrowsePage />}
                             />
                             <Route
-                              path="/plugins/:key"
+                              path="/plugins/:key/*"
                               element={<PluginDetailPage />}
                             />
                             <Route path="/plugins" element={<PluginsPage />} />

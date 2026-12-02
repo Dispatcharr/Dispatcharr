@@ -18,7 +18,7 @@
 }
 
 @media (min-width: 75em) {
-  .plugin-detail-bg-host::before {
+  .plugin-detail-bg-host:not(.plugin-detail-custom-page)::before {
     content: '';
     position: absolute;
     inset: 0;
@@ -48,6 +48,10 @@
    bundle/import order rather than source order. */
 .plugin-detail-col-padding {
   padding: 12px !important;
+}
+
+.plugin-detail-custom-content {
+  padding: 0 !important;
 }
 
 @media (min-width: 75em) {
