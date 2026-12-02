@@ -57,7 +57,7 @@ export const PluginWarningBox = ({ tone, icon, children }) => {
       <Box style={{ color: iconColor, flexShrink: 0, paddingTop: 1 }}>
         {icon}
       </Box>
-      <Text size="xs" style={{ color: textColor }}>
+      <Text component="div" size="xs" style={{ color: textColor }}>
         {children}
       </Text>
     </Box>
