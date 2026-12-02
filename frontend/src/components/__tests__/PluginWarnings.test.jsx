@@ -6,6 +6,7 @@ import {
   PluginDowngradeWarning,
   PluginInfoNote,
   PluginRestartWarning,
+  PluginWarningBox,
 } from '../PluginWarnings';
 
 // ── Image mock ─────────────────────────────────────────────────────────────────
@@ -25,16 +26,26 @@ vi.mock('lucide-react', () => ({
 // ── Mantine core mock ──────────────────────────────────────────────────────────
 vi.mock('@mantine/core', () => ({
   Box: ({ children, style }) => <div style={style}>{children}</div>,
-  Text: ({ children, size, style }) => (
-    <p data-size={size} style={style}>
+  Text: ({ children, size, style, component: Component = 'p' }) => (
+    <Component data-size={size} style={style}>
       {children}
-    </p>
+    </Component>
   ),
 }));
 
 // ──────────────────────────────────────────────────────────────────────────────
 
 describe('PluginWarnings', () => {
+  it('allows paragraph content without nesting paragraphs', () => {
+    const { container } = render(
+      <PluginWarningBox tone="info" icon={<span />}>
+        <p>First paragraph</p>
+        <p>Second paragraph</p>
+      </PluginWarningBox>
+    );
+    expect(container.querySelector('p p')).toBeNull();
+    expect(screen.getByText('First paragraph').parentElement.tagName).toBe('DIV');
+  });
   // ── PluginSecurityWarning ────────────────────────────────────────────────────
 
   describe('PluginSecurityWarning', () => {
