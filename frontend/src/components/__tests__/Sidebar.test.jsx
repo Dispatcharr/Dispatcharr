@@ -476,8 +476,13 @@ describe('Sidebar', () => {
     it('should open user form when username avatar is clicked and sidebar is collapsed', () => {
       renderSidebar({ collapsed: true });
 
-      const nameButton = screen.getByTestId('user-avatar-button');
-      fireEvent.click(nameButton);
+      const buttons = screen.getAllByRole('button');
+
+      const profileButton = buttons.find(
+        (el) => el.getAttribute('data-testid') === 'user-avatar-button'
+      );
+
+      fireEvent.click(profileButton);
 
       expect(screen.getByTestId('user-form')).toBeInTheDocument();
       expect(screen.getByText('User Form for admin')).toBeInTheDocument();
