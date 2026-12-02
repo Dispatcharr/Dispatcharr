@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { BrowserRouter } from 'react-router-dom';
@@ -88,7 +88,7 @@ vi.mock('../forms/User', () => ({
 
 vi.mock('@mantine/core', async () => {
   return {
-    Avatar: ({ children }) => <div>{children}</div>,
+    Avatar: ({ children, ...props }) => <div aria-hidden={props['aria-hidden']}>{children}</div>,
     Group: ({ children, onClick, ...props }) => (
       <div onClick={onClick} {...props}>
         {children}
@@ -203,6 +203,74 @@ describe('Sidebar', () => {
       };
       return selector(state);
     });
+  });
+
+  it('shows an unpinned active plugin and opens its page navigation', async () => {
+    window.history.replaceState({}, '', '/plugins/example/overview');
+    usePluginStore.mockImplementation((selector) => selector({ plugins: [{
+      key: 'example', name: 'Example plugin', enabled: true,
+      frontend: { pages: [{ id: 'overview', label: 'Overview', icon: 'chart' }] },
+    }] }));
+    try {
+      renderSidebar();
+      expect(await screen.findAllByRole('link', { name: 'Overview' })).toHaveLength(2);
+      expect(screen.getByText('Plugin Config')).toBeInTheDocument();
+      expect(screen.getByText('Plugin Pages')).toBeInTheDocument();
+      expect(screen.getByText('The following pages are managed by "Example plugin".')).toBeInTheDocument();
+      expect(screen.getAllByRole('link', { name: 'Overview' }).map((link) => link.getAttribute('href')))
+        .toEqual(['/plugins/example', '/plugins/example/overview']);
+      expect(screen.getAllByRole('link', { name: 'Overview' })[0].querySelector('[aria-hidden="true"]')).toHaveTextContent('E');
+      expect(screen.getByRole('link', { name: /Example plugin/ })).toHaveAttribute('href', '/plugins/example');
+      expect(screen.getByRole('link', { name: /Example plugin/ })).toHaveClass('navlink-temporary');
+      expect(within(screen.getByRole('link', { name: /Example plugin/ })).getByTestId('chevron-right-icon')).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Back'));
+      fireEvent.click(screen.getByRole('link', { name: /Example plugin/ }));
+      expect(await screen.findAllByRole('link', { name: 'Overview' })).toHaveLength(2);
+      expect(window.location.pathname).toBe('/plugins/example/overview');
+      expect(screen.getAllByRole('link', { name: 'Overview' })[1]).toHaveClass('navlink-active');
+    } finally {
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('does not open page navigation for a plugin without pages', () => {
+    window.history.replaceState({}, '', '/plugins/example');
+    usePluginStore.mockImplementation((selector) => selector({ plugins: [{
+      key: 'example', name: 'Example plugin', enabled: true,
+    }] }));
+    try {
+      renderSidebar();
+      expect(screen.getByRole('link', { name: /Example plugin/ })).toBeInTheDocument();
+      expect(within(screen.getByRole('link', { name: /Example plugin/ })).queryByTestId('chevron-right-icon')).not.toBeInTheDocument();
+      expect(screen.queryByText('Plugin Config')).not.toBeInTheDocument();
+    } finally {
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('groups plugin pages by category and defaults uncategorized pages', async () => {
+    window.history.replaceState({}, '', '/plugins/example');
+    usePluginStore.mockImplementation((selector) => selector({ plugins: [{
+      key: 'example', name: 'Example plugin', enabled: true,
+      frontend: { pages: [
+        { id: 'summary', label: 'Summary', category: 'Reports' },
+        { id: 'activity', label: 'Activity' },
+        { id: 'history', label: 'History', category: 'Reports' },
+        { id: 'setup', label: 'Setup', category: 'Tools' },
+      ] },
+    }] }));
+    try {
+      renderSidebar();
+      const reports = await screen.findByText('Reports');
+      const fallback = screen.getByText('Plugin Pages');
+      const tools = screen.getByText('Tools');
+      expect(reports.compareDocumentPosition(fallback) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(fallback.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'History' })).toHaveAttribute('href', '/plugins/example/history');
+      expect(screen.getByText(/following pages are managed/i).compareDocumentPosition(reports) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    } finally {
+      window.history.replaceState({}, '', '/');
+    }
   });
 
   describe('Brand Section', () => {

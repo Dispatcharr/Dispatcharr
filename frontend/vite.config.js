@@ -1,10 +1,11 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react-swc';
+import pluginFrameDevRuntime from './vite-plugins/pluginFrameDevRuntime.js';
 
 // https://vite.dev/config/
 export default defineConfig({
   // The base URL for the build, adjust this to match your desired path
-  plugins: [react()],
+  plugins: [react(), pluginFrameDevRuntime()],
 
   // publicDir: '/data',
 

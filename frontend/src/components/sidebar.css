@@ -31,6 +31,20 @@
   border: 1px solid #3ba882;
 }
 
+.navlink.navlink-temporary,
+.navlink.navlink-temporary:hover {
+  position: relative;
+  border-color: transparent;
+}
+
+.navlink.navlink-temporary::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Crect x='0.5' y='0.5' width='99' height='99' rx='5' fill='none' stroke='%233ba882' stroke-width='1' stroke-dasharray='8 5' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+
 /* Collapse condition for justifyContent */
 .navlink.navlink-collapsed {
   justify-content: center;

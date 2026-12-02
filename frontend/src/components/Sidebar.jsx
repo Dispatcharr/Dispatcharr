@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, matchPath, useLocation, useNavigate } from 'react-router-dom';
 import { copyToClipboard } from '../utils';
 import {
   ArrowLeft,
@@ -10,6 +10,19 @@ import {
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  LayoutDashboard,
+  Settings,
+  ChartBar,
+  Clock,
+  Database,
+  FileText,
+  Folder,
+  Globe,
+  List,
+  Play,
+  Search,
+  SlidersHorizontal,
+  Info,
 } from 'lucide-react';
 import { getVisibleSettingsGroups } from '../config/settingsNav';
 import { buildPluginsNavEntries } from '../config/pluginsNav';
@@ -43,19 +56,34 @@ import UserForm from './forms/User';
 import NotificationCenter from './NotificationCenter';
 import { SafeModeSidebar } from './SafeModeNotice';
 
-// Settings is the only remaining sub-panel (plugins used to have one too -
-// removed in favor of pinned rows directly in the primary nav). Kept as a
-// small table rather than a single hard-coded check so adding another panel
-// later doesn't mean re-deriving this logic.
-const PANEL_OPEN_ROUTES = [
-  { test: (p) => p.startsWith('/settings'), type: 'settings' },
-];
-const PANEL_SCOPE_PREFIXES = ['/settings'];
-
 // ─── Small shared components ─────────────────────────────────────────────────
 
 const NAV_ICON_SIZE = 19;
 const NAV_LABEL_SIZE = 'sm';
+const PLUGIN_PAGE_ICONS = {
+  dashboard: LayoutDashboard,
+  chart: ChartBar,
+  clock: Clock,
+  database: Database,
+  file: FileText,
+  folder: Folder,
+  globe: Globe,
+  list: List,
+  play: Play,
+  search: Search,
+  settings: Settings,
+  sliders: SlidersHorizontal,
+};
+
+function groupPluginPages(pages) {
+  const groups = new Map();
+  for (const page of pages) {
+    const category = page.category || 'Plugin Pages';
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category).push(page);
+  }
+  return [...groups.entries()];
+}
 
 const DonateButton = ({ tooltipPosition = 'top' }) => (
   <Tooltip label="Support Dispatcharr" position={tooltipPosition}>
@@ -92,11 +120,12 @@ const NavRow = ({
   onClick,
   trailing,
   fontWeight,
+  temporary = false,
 }) => {
   const button = (
     <UnstyledButton
       {...(to ? { component: Link, to, onClick } : { onClick })}
-      className={`navlink${isActive ? ' navlink-active' : ''}${collapsed ? ' navlink-collapsed' : ''}`}
+      className={`navlink${isActive ? ' navlink-active' : ''}${collapsed ? ' navlink-collapsed' : ''}${temporary ? ' navlink-temporary' : ''}`}
       style={{ width: '100%' }}
     >
       {Icon && <Icon size={NAV_ICON_SIZE} />}
@@ -173,7 +202,7 @@ const PanelRow = ({ item, collapsed, isActive, onOpen }) => (
 );
 
 /** A pinned/listed plugin row: shows the plugin's logo (or a monogram fallback), not a generic icon. */
-const PluginNavItem = ({ entry, isActive, collapsed }) => (
+const PluginNavItem = ({ entry, isActive, collapsed, onClick, hasPages, temporary }) => (
   <NavRow
     icon={() => (
       <Avatar src={entry.logoUrl} radius="sm" size={NAV_ICON_SIZE} alt="">
@@ -184,19 +213,23 @@ const PluginNavItem = ({ entry, isActive, collapsed }) => (
     isActive={isActive}
     collapsed={collapsed}
     to={entry.path}
+    onClick={onClick}
+    temporary={temporary}
     trailing={
-      !collapsed &&
-      entry.updateAvailable && (
-        <Box
-          title="Update available"
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: '50%',
-            backgroundColor: 'var(--mantine-color-yellow-5)',
-            flexShrink: 0,
-          }}
-        />
+      !collapsed && (entry.updateAvailable || hasPages) && (
+        <Group gap="xs" wrap="nowrap">
+          {entry.updateAvailable && <Box
+            title="Update available"
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              backgroundColor: 'var(--mantine-color-yellow-5)',
+              flexShrink: 0,
+            }}
+          />}
+          {hasPages && <ChevronRight size={14} style={{ flexShrink: 0, opacity: 0.5 }} />}
+        </Group>
       )
     }
   />
@@ -318,12 +351,27 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
   const isSettingsPage = location.pathname.startsWith('/settings');
   const activeSettingsId = location.hash.replace('#', '');
   const visibleSettingsGroups = getVisibleSettingsGroups(isAdmin);
+  const pluginRoute = matchPath('/plugins/:key/*', location.pathname);
+  const activePlugin = plugins.find((plugin) => plugin.key === pluginRoute?.params.key);
+  const pagePlugin = activePlugin?.enabled && activePlugin?.frontend?.pages?.length ? activePlugin : null;
+  const pagePluginKey = pagePlugin?.key;
+  const pluginPageNotice = `The following pages are managed by "${pagePlugin?.name}".`;
 
   const pinnedPluginKeys = getPinnedPlugins();
   const pluginsNav = useMemo(
     () => buildPluginsNavEntries(plugins, pinnedPluginKeys),
     [plugins, pinnedPluginKeys]
   );
+  const visiblePluginEntries = [...pluginsNav.pinned];
+  if (activePlugin && !activePlugin.missing && !visiblePluginEntries.some((entry) => entry.id === activePlugin.key)) {
+    visiblePluginEntries.push({
+      id: activePlugin.key,
+      label: activePlugin.name,
+      logoUrl: activePlugin.logo_url,
+      path: `/plugins/${encodeURIComponent(activePlugin.key)}`,
+      updateAvailable: activePlugin.install_status === 'update_available',
+    });
+  }
 
   // Panel navigation state, drives the SlidingPanels component
   const nav = usePanelNav();
@@ -332,23 +380,21 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
   const { push: pushPanel } = nav;
 
   // Which panel (if any) the current route should force open right now.
-  const forceOpenType =
-    PANEL_OPEN_ROUTES.find((r) => r.test(location.pathname))?.type ?? null;
+  const forceOpenType = pagePlugin ? 'plugin' : isSettingsPage ? 'settings' : null;
   // Whether the current route still belongs to a panel's scope at all -
   // false only once the location has left every panel-owning route entirely.
-  const inAnyPanelScope = PANEL_SCOPE_PREFIXES.some((p) =>
-    location.pathname.startsWith(p)
-  );
+  const inAnyPanelScope = !!pagePlugin || isSettingsPage;
 
   // Sync route → panel state without causing loops.
   useEffect(() => {
     pushPanel((curr) => {
-      if (forceOpenType && curr?.type !== forceOpenType)
-        return { type: forceOpenType };
+      if (forceOpenType && (curr?.type !== forceOpenType ||
+          (forceOpenType === 'plugin' && curr?.key !== pagePluginKey)))
+        return { type: forceOpenType, ...(pagePluginKey ? { key: pagePluginKey } : {}) };
       if (!inAnyPanelScope && curr) return null;
       return curr;
     });
-  }, [forceOpenType, inAnyPanelScope, pushPanel]);
+  }, [forceOpenType, inAnyPanelScope, pagePluginKey, pushPanel]);
 
   const copyPublicIP = async () => {
     await copyToClipboard(environment.public_ip, {
@@ -385,7 +431,7 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                 location={location}
                 collapsed={collapsed}
                 onSettingsClick={() => nav.push({ type: 'settings' })}
-                settingsPanelOpen={nav.isOpen}
+                settingsPanelOpen={nav.isOpen && nav.displayed?.type === 'settings'}
               />
             );
           }
@@ -424,12 +470,19 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                     collapsed={collapsed}
                     to={pluginsNav.findPlugins.path}
                   />
-                  {pluginsNav.pinned.map((entry) => (
+                  {visiblePluginEntries.map((entry) => (
                     <PluginNavItem
                       key={entry.id}
                       entry={entry}
-                      isActive={location.pathname === entry.path}
+                      isActive={location.pathname === entry.path || location.pathname.startsWith(`${entry.path}/`)}
                       collapsed={collapsed}
+                      temporary={!pinnedPluginKeys.includes(entry.id)}
+                      hasPages={plugins.some((plugin) => plugin.key === entry.id && plugin.enabled && plugin.frontend?.pages?.length)}
+                      onClick={entry.id === pagePlugin?.key ? (event) => {
+                        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                        event.preventDefault();
+                        nav.push({ type: 'plugin', key: entry.id });
+                      } : undefined}
                     />
                   ))}
                 </Stack>
@@ -512,6 +565,52 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                 </Stack>
               </Box>
             ))}
+          {nav.displayed?.type === 'plugin' && pagePlugin && (
+            <Box>
+              {!collapsed && <Text size="xs" fw={700} tt="uppercase" c="dimmed"
+                style={{ padding: '2px 10px 4px', letterSpacing: '0.05em' }}>
+                Plugin Config
+              </Text>}
+              <Stack gap={4}>
+                <NavRow icon={() => (
+                  <Avatar src={pagePlugin.logo_url} radius="sm" size={NAV_ICON_SIZE} alt="" aria-hidden="true">
+                    {pagePlugin.name?.[0]?.toUpperCase()}
+                  </Avatar>
+                )} label="Overview" collapsed={collapsed}
+                  isActive={!pluginRoute.params['*']}
+                  to={`/plugins/${encodeURIComponent(pagePlugin.key)}`} />
+                <NavDivider />
+                <Tooltip label={pluginPageNotice} position="right" disabled={!collapsed}>
+                  <Box role="note" aria-label={pluginPageNotice} tabIndex={collapsed ? 0 : undefined}
+                    style={{ padding: collapsed ? 4 : 8, margin: collapsed ? '2px 0 4px 2px' : '2px 4px 4px',
+                      width: collapsed ? '100%' : undefined, boxSizing: 'border-box',
+                      color: 'var(--mantine-color-dimmed)', border: '1px solid var(--mantine-color-dark-4)',
+                      borderRadius: 6 }}>
+                    <Group gap="xs" align="center" justify={collapsed ? 'center' : 'flex-start'} wrap="nowrap">
+                      <Info size={16} style={{ flexShrink: 0 }} />
+                      {!collapsed && <Text size="xs">{pluginPageNotice}</Text>}
+                    </Group>
+                  </Box>
+                </Tooltip>
+                {groupPluginPages(pagePlugin.frontend.pages).map(([category, pages], index) => (
+                  <Box key={category}>
+                    {index > 0 && <NavDivider />}
+                    {!collapsed && <Text size="xs" fw={700} tt="uppercase" c="dimmed"
+                      style={{ padding: '2px 10px 4px', letterSpacing: '0.05em' }}>
+                      {category}
+                    </Text>}
+                    <Stack gap={4}>
+                      {pages.map((page) => (
+                        <NavRow key={page.id} icon={Object.hasOwn(PLUGIN_PAGE_ICONS, page.icon) ? PLUGIN_PAGE_ICONS[page.icon] : LayoutDashboard} label={page.label} collapsed={collapsed}
+                          isActive={pluginRoute.params['*'] === page.id}
+                          to={`/plugins/${encodeURIComponent(pagePlugin.key)}/${page.id}`} />
+                      ))}
+                    </Stack>
+                  </Box>
+                ))}
+              </Stack>
+            </Box>
+          )}
         </Stack>
       </ScrollArea>
 

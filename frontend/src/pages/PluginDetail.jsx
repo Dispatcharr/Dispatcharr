@@ -40,8 +40,11 @@ import PluginDetailPanel from '../components/PluginDetailPanel.jsx';
 import usePluginPageScrollbarGutter from '../hooks/usePluginPageScrollbarGutter.js';
 import PluginFieldList from '../components/PluginFieldList.jsx';
 import { PluginActionList, PluginActionStatus, PluginTaskList } from '../components/PluginActionList.jsx';
+import PluginPageLoading from '../components/PluginPageLoading.jsx';
 import API from '../api';
 import './plugin-detail.css';
+
+const PluginFrontend = React.lazy(() => import('../components/PluginFrontend.jsx'));
 
 // Stable fallback reference, see PluginCard.jsx.
 const EMPTY_PINNED_PLUGINS = [];
@@ -93,11 +96,11 @@ const CollapsibleHeading = ({ label, isSingleCol, opened, onToggle }) => (
 // than auditing every useState for a manual reset.
 export default function PluginDetail() {
   usePluginPageScrollbarGutter();
-  const { key } = useParams();
-  return <PluginDetailForKey key={key} routeKey={key} />;
+  const { key, '*': page } = useParams();
+  return <PluginDetailForKey key={key} routeKey={key} page={page} />;
 }
 
-function PluginDetailForKey({ routeKey: key }) {
+function PluginDetailForKey({ routeKey: key, page }) {
   const navigate = useNavigate();
   const appVersion = useSettingsStore((s) => s.version?.version || '');
   const appVersionTimestamp = useSettingsStore((s) => s.version?.timestamp);
@@ -111,6 +114,9 @@ function PluginDetailForKey({ routeKey: key }) {
   const togglePinnedPlugin = useAuthStore((s) => s.togglePinnedPlugin);
 
   const plugin = plugins.find((p) => p.key === key);
+  const frontendContract = plugin?.frontend?.contract;
+  const frontendPages = plugin?.enabled ? plugin?.frontend?.pages || [] : [];
+  const selectedPage = frontendPages.find((item) => item.id === page);
   const pinned = plugin ? pinnedPlugins.includes(plugin.key) : false;
 
   useEffect(() => {
@@ -119,6 +125,15 @@ function PluginDetailForKey({ routeKey: key }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+
+  useEffect(() => {
+    if (!plugin?.enabled || !frontendContract || page) return;
+    import('../components/pluginFrameAssets').then(({ loadPluginFrameAssets }) =>
+      loadPluginFrameAssets(frontendContract)
+    ).catch(() => {
+      // The actual page load reports errors and retries failed downloads.
+    });
+  }, [plugin?.enabled, frontendContract, page]);
 
   const [settings, setSettings] = useState(plugin?.settings || {});
   const settingsBaseline = useRef(plugin?.settings || {});
@@ -508,9 +523,9 @@ function PluginDetailForKey({ routeKey: key }) {
 
   return (
     <AppShellMain p={0}>
-      <div className="plugin-detail-bg-host">
+      <div className={`plugin-detail-bg-host${page ? ' plugin-detail-custom-page' : ''}`}>
         <Grid gutter={0} className="plugin-detail-grid">
-        <Grid.Col
+        {!page && <Grid.Col
           span={{ base: 12, lg: 4 }}
           className="plugin-detail-col-padding"
         >
@@ -536,6 +551,11 @@ function PluginDetailForKey({ routeKey: key }) {
                   {missing
                     ? 'Missing plugin files. Re-import or delete this entry.'
                     : 'Please update or ask the developer to add plugin.json.'}
+                </Text>
+              )}
+              {plugin.manifest_compatible === false && (
+                <Text size="xs" c="red" ta="center">
+                  This plugin's manifest version is invalid or unsupported by this Dispatcharr build. Its code was not loaded.
                 </Text>
               )}
 
@@ -565,7 +585,7 @@ function PluginDetailForKey({ routeKey: key }) {
                       size="xs"
                       value={enabled ? 'on' : 'off'}
                       onChange={(value) => handleEnableChange(value === 'on')}
-                      disabled={missing || safeModePaused}
+                      disabled={missing || safeModePaused || (!enabled && plugin.manifest_compatible === false)}
                       data={[
                         { label: 'Disabled', value: 'off' },
                         { label: 'Enabled', value: 'on' },
@@ -673,7 +693,7 @@ function PluginDetailForKey({ routeKey: key }) {
                   <Stack gap="sm">
                     <PluginActionList
                       plugin={plugin}
-                      enabled={enabled}
+                      enabled={enabled && plugin.manifest_compatible !== false}
                       runningActionId={runningActionId}
                       handlePluginRun={handlePluginRun}
                     />
@@ -683,10 +703,18 @@ function PluginDetailForKey({ routeKey: key }) {
               </Stack>
             )}
           </Stack>
-        </Grid.Col>
+        </Grid.Col>}
 
-        <Grid.Col span={{ base: 12, lg: 8 }} className="plugin-detail-col-padding">
-          {hasFields ? (
+        <Grid.Col span={page ? 12 : { base: 12, lg: 8 }} className={page ? 'plugin-detail-custom-content' : 'plugin-detail-col-padding'}>
+          {page ? selectedPage ? (
+            <React.Suspense fallback={<PluginPageLoading />}>
+              <PluginFrontend key={`${plugin.version}:${reloadingCode}`} pluginKey={key}
+                pluginName={plugin.name} actions={plugin.actions} page={selectedPage.id}
+                contract={plugin.frontend.contract} />
+            </React.Suspense>
+          ) : (
+            <Text c="dimmed" size="sm">Plugin page not found or unavailable.</Text>
+          ) : hasFields ? (
             <Stack gap="md">
               <Group justify="space-between">
                 <CollapsibleHeading

@@ -23,7 +23,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
   return {
     ...actual,
     useNavigate: () => mockNavigate,
-    useParams: () => ({ key: mockParams.key }),
+    useParams: () => ({ key: mockParams.key, '*': mockParams.page }),
   };
 });
 
@@ -69,6 +69,10 @@ vi.mock('../../components/PluginDetailPanel.jsx', () => ({
   default: () => <div data-testid="plugin-detail-panel" />,
 }));
 
+vi.mock('../../components/PluginFrontend.jsx', () => ({
+  default: ({ page }) => <div data-testid="plugin-frontend">{page}</div>,
+}));
+
 vi.mock('../../components/EvenlyWrappedPills.jsx', () => ({
   default: ({ items }) => <div>{items.map((item) => <span key={item.key}>{item.node}</span>)}</div>,
 }));
@@ -100,6 +104,7 @@ vi.mock('@mantine/core', async () => {
     AppShellMain: ({ children }) => <div>{children}</div>,
     Badge: ({ children }) => <span>{children}</span>,
     Box: ({ children, ...props }) => <div {...props}>{children}</div>,
+    Center: ({ children }) => <div>{children}</div>,
     Button: ({ children, onClick, loading, disabled }) => (
       <button onClick={onClick} disabled={loading || disabled}>
         {children}
@@ -108,7 +113,7 @@ vi.mock('@mantine/core', async () => {
     Collapse: ({ children, in: opened }) => (opened ? <div>{children}</div> : null),
     Grid: Object.assign(
       ({ children }) => <div>{children}</div>,
-      { Col: ({ children }) => <div>{children}</div> }
+      { Col: ({ children, className }) => <div className={className}>{children}</div> }
     ),
     Group: ({ children }) => <div>{children}</div>,
     Loader: () => <div data-testid="loader" />,
@@ -161,6 +166,7 @@ describe('PluginDetail', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockParams.key = 'test-plugin';
+    mockParams.page = '';
     usePluginStore.mockImplementation((selector) =>
       selector({
         plugins: [mockPlugin],
@@ -199,6 +205,25 @@ describe('PluginDetail', () => {
     render(<PluginDetail />);
     expect(screen.getByText('Test Plugin')).toBeInTheDocument();
     expect(screen.getByText('A test plugin')).toBeInTheDocument();
+  });
+
+  it.each([0])('does not render plugin pages for manifest v%i', (version) => {
+    mockParams.page = 'overview';
+    const plugin = { ...mockPlugin, manifest_version: version, frontend: null };
+    usePluginStore.mockImplementation((selector) => selector({ plugins: [plugin], loading: false, ...enableConfirmDefaults }));
+    render(<PluginDetail />);
+    expect(screen.queryByTestId('plugin-frontend')).not.toBeInTheDocument();
+    expect(screen.queryByText('Overview')).not.toBeInTheDocument();
+  });
+
+  it('renders a declared plugin page on a deep link', async () => {
+    mockParams.page = 'overview';
+    const plugin = { ...mockPlugin, manifest_version: 2, frontend: { pages: [{ id: 'overview', label: 'Overview' }] } };
+    usePluginStore.mockImplementation((selector) => selector({ plugins: [plugin], loading: false, ...enableConfirmDefaults }));
+    const { container } = render(<PluginDetail />);
+    expect(await screen.findByTestId('plugin-frontend')).toHaveTextContent('overview');
+    expect(container.querySelector('.plugin-detail-custom-content')).toBeInTheDocument();
+    expect(screen.queryByText('Plugin Control')).not.toBeInTheDocument();
   });
 
   it('reserves the plugin scrollbar gutter until the page unmounts', () => {

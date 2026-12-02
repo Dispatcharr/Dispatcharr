@@ -170,6 +170,81 @@ If `plugin.json` is missing or invalid, the plugin is treated as **legacy**:
 - `logo.png` still displays if present.
 - The UI shows a warning asking the developer to upgrade to the new standard.
 
+### Plugin frontend pages
+
+Manifest v1 and v2 plugins may provide a frontend alongside the existing settings and
+actions page. Include a UTF-8 JSX entry file in the plugin directory and
+declare it:
+
+```json
+"frontend": {
+  "entry": "dashboard.jsx",
+  "pages": [
+    { "id": "overview", "label": "Overview", "icon": "dashboard" },
+    { "id": "history", "label": "History", "icon": "clock", "category": "Activity" }
+  ]
+}
+```
+
+Use `"manifest_version": 1` or `2` at the top level. Version 0 ignores
+frontend declarations. Dispatcharr builds without frontend support ignore these
+fields and continue to use the plugin's existing backend features. Page IDs are unique lowercase letters and numbers,
+optionally separated by hyphens. An entry must be a relative `.jsx` path, with
+no symlinks or parent-directory components. Up to 20 pages and 512 KiB per
+source file are supported. Frontend pages are available to administrators for
+enabled plugins after the `plugin_frontend` capability is acknowledged.
+The optional page `icon` can be `dashboard`, `chart`, `clock`, `database`,
+`file`, `folder`, `globe`, `list`, `play`, `search`, `settings`, or `sliders`.
+Unknown names use the dashboard icon.
+Pages can optionally specify a `category` label of up to 60 characters. The
+sidebar groups pages by category in first-appearance order. Pages without a
+category appear under **Plugin Pages**.
+
+The entry exports a default React component receiving `{ page, ui }`. `page`
+is the selected page ID. `React`, `Mantine` (`@mantine/core`),
+`MantineHooks` (`@mantine/hooks`), and `MantineCharts` (`@mantine/charts`) are
+provided inside an isolated iframe. `Icons` exposes `ChartBar`, `Clock`,
+`Database`, `FileText`, `Folder`, `Globe`, `Info`, `LayoutDashboard`, `List`,
+`Play`, `Search`, `Settings`, and `SlidersHorizontal` from Lucide.
+
+Static relative imports and re-exports of `.jsx` and `.js` files are supported
+within the entry file's directory and its subdirectories. Include the extension
+in each import. Imports cannot leave that directory or use symlinks; dynamic
+imports and npm imports are not supported. A page may load at most 100 modules
+and 2 MiB of source in total. Dispatcharr transforms JSX in the browser, so authors do
+not need to build a bundle. The manifest version selects the frontend contract:
+manifest versions 1 and 2 both use frontend contract 1. Unknown future manifest versions
+do not load frontend code until Dispatcharr explicitly supports their contract.
+The contract is implemented under `frontend/src/plugin-sdk/v1/`. It provides:
+
+- `ui.version`: the frontend contract version, currently `1`.
+- `ui.runAction(action, params)`: call a declared plugin action. The response
+  contains `success` and either `result`, an async `task_id`, or `error`.
+  Actions run on the plugins worker, so avoid frequent polling. A synchronous
+  timeout does not cancel work already running on the worker.
+- `ui.notify(options)`: show a host notification. The supported options are
+  string `message`, `title`, and `color` values. It returns a promise.
+
+Mantine modals and drawers are positioned within the visible portion of the
+plugin frame. Their overlays cannot cover Dispatcharr's sidebar or other host
+UI. Menus, tooltips, and other floating content are also confined to the frame,
+so test controls near its edges for clipping.
+
+The browser needs sandboxed iframe, WebAssembly, MessageChannel, and blob module
+support. A restrictive host Content Security Policy can prevent the iframe
+bootstrap, WebAssembly, or blob-based script loading; plugin pages will fail
+to load otherwise. Dispatcharr preloads the compiler when viewing an enabled
+plugin with pages, and reuses the downloaded assets for later page loads.
+
+**Trust:** plugin frontend code runs in an opaque-origin sandboxed iframe,
+not the host page. The frame does not receive the host's tokens and cannot
+directly read host storage, cookies, or DOM. It can request declared actions and
+notifications through a host bridge, so plugin actions must validate their
+parameters and enforce authorization. The iframe's CSP restricts network and
+subresource access, but should not be treated as a guarantee against every
+possible data-exfiltration channel. Plugin Python still runs as trusted server
+code and is not isolated by the iframe. Treat plugin updates as executable code.
+
 ### `manifest_version` and `capabilities`
 
 ```
@@ -182,6 +257,10 @@ If `plugin.json` is missing or invalid, the plugin is treated as **legacy**:
 ```
 
 - `manifest_version` (int, optional): controls capability parsing and best-effort runtime guards. If omitted, your manifest is treated as legacy version `0`; it remains compatible and capability declarations are ignored. Version `1` is the open-ended transition period: capabilities are parsed, shown to users, and acknowledged, but runtime guards are not enabled. Version `2` enables the supported guards for `context` helpers and selected top-level Python APIs. Plugins share Dispatcharr's interpreter, so these guards are defense in depth, not a security boundary or complete process isolation.
+- A declared manifest version must be valid, explicitly supported by the running
+  Dispatcharr build, and within that version's application compatibility bounds.
+  Unsupported plugins remain visible but are not loaded. Development builds use
+  the existing immediate-successor compatibility rules.
 - `capabilities` (list of strings, optional): a self-declared list of what your plugin needs. Currently supported:
   - `background_tasks`: your plugin uses `context["dispatch_task"]` and/or a manifest action with `"async": true` (see "Long-Running Actions" below). Declaring it explicitly isn't required if you already set `async: true` on an action (that implies it), but is required if you *only* call `dispatch_task()` at runtime without any `async` action, since that usage can't be detected from the manifest alone.
   - `persistent_service`: your plugin runs a leader-elected long-lived service (see below).
