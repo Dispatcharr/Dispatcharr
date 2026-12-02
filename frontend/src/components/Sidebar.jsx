@@ -689,7 +689,12 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                 style={{ justifyContent: 'space-between', width: '100%' }}
               >
                 <Group gap="xs">
-                  <Avatar src="" radius="xl" />
+                  <UnstyledButton
+                    aria-label="Open user form"
+                    onClick={() => setUserFormOpen(true)}
+                  >
+                    <Avatar src="" radius="xl" />
+                  </UnstyledButton>
                   <UnstyledButton onClick={() => setUserFormOpen(true)}>
                     {authUser.first_name || authUser.username}
                   </UnstyledButton>

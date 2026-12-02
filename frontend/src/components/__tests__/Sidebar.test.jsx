@@ -110,7 +110,7 @@ vi.mock('@mantine/core', async () => {
           onClick={onClick}
           to={to}
           className={className}
-          data-testid={rest?.['data-testid']}
+          {...rest}
         >
           {children}
         </Component>
@@ -473,16 +473,18 @@ describe('Sidebar', () => {
       expect(screen.getByText('User Form for admin')).toBeInTheDocument();
     });
 
+    it('should open user form when avatar is clicked and sidebar is expanded', () => {
+      renderSidebar();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open user form' }));
+
+      expect(screen.getByText('User Form for admin')).toBeInTheDocument();
+    });
+
     it('should open user form when username avatar is clicked and sidebar is collapsed', () => {
       renderSidebar({ collapsed: true });
 
-      const buttons = screen.getAllByRole('button');
-
-      const profileButton = buttons.find(
-        (el) => el.getAttribute('data-testid') === 'user-avatar-button'
-      );
-
-      fireEvent.click(profileButton);
+      fireEvent.click(screen.getByRole('button', { name: 'Open user form' }));
 
       expect(screen.getByTestId('user-form')).toBeInTheDocument();
       expect(screen.getByText('User Form for admin')).toBeInTheDocument();
