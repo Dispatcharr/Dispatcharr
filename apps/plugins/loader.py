@@ -18,6 +18,7 @@ import time
 import types
 import uuid
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from django.db import close_old_connections, connection, transaction
@@ -28,11 +29,11 @@ from dispatcharr.safe_mode import plugins_allowed, require_plugins_allowed, unlo
 from .capabilities import (
     compute_effective_capabilities,
     describe_capabilities,
+    frontend_contract_for_manifest_version,
+    manifest_supported,
     manifest_version_enforces_sandbox,
     manifest_version_parses_capabilities,
-    min_app_version_for_manifest_version,
     parse_manifest_version,
-    manifest_version_supported,
 )
 from .context import running_as_plugin
 from .field_versions import FIELD_ATTRIBUTE_VERSIONS, FIELD_TYPE_VERSIONS, feature_supported
@@ -53,6 +54,63 @@ class PluginRefreshError(OSError):
 
 class PluginReloadLockError(PluginRefreshError):
     """A plugin's shared reload lock cannot be opened or acquired."""
+
+
+_FRONTEND_PAGE_ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_MAX_FRONTEND_PAGES = 20
+
+
+def normalize_frontend(manifest, manifest_version):
+    """Return validated frontend metadata, or None if absent or invalid.
+
+    Validation describes supported source, not the behavior of plugin code.
+    """
+    if frontend_contract_for_manifest_version(manifest_version) is None or not isinstance(manifest, dict):
+        return None
+    frontend = manifest.get("frontend")
+    if not isinstance(frontend, dict):
+        return None
+    entry = frontend.get("entry")
+    pages = frontend.get("pages")
+    if not isinstance(entry, str) or not entry or len(entry) > 255 or "\\" in entry or "\x00" in entry:
+        return None
+    path = PurePosixPath(entry)
+    if path.is_absolute() or any(part in (".", "..") for part in entry.split("/")) or path.suffix != ".jsx":
+        return None
+    if not isinstance(pages, list) or not 1 <= len(pages) <= _MAX_FRONTEND_PAGES:
+        return None
+    normalized = []
+    ids = set()
+    for page in pages:
+        if not isinstance(page, dict):
+            return None
+        page_id, label = page.get("id"), page.get("label")
+        if (not isinstance(page_id, str) or len(page_id) > 64 or not _FRONTEND_PAGE_ID.fullmatch(page_id)
+                or page_id in ids or not isinstance(label, str) or not label.strip() or len(label) > 100):
+            return None
+        ids.add(page_id)
+        normalized_page = {"id": page_id, "label": label.strip()}
+        icon = page.get("icon")
+        if icon is not None:
+            if not isinstance(icon, str) or len(icon) > 64 or not _FRONTEND_PAGE_ID.fullmatch(icon):
+                return None
+            normalized_page["icon"] = icon
+        category = page.get("category")
+        if category is not None:
+            if not isinstance(category, str) or not category.strip() or len(category) > 60:
+                return None
+            normalized_page["category"] = category.strip()
+        normalized.append(normalized_page)
+    return {"entry": entry, "pages": normalized}
+
+
+def public_frontend_metadata(plugin, config, *, plugins_enabled):
+    """Return page metadata only when executable frontend access is enabled."""
+    contract = frontend_contract_for_manifest_version(plugin.manifest_schema_version)
+    if not (plugins_enabled and plugin.manifest_compatible and contract is not None and plugin.frontend and config
+            and config.enabled and "plugin_frontend" in (config.acknowledged_capabilities or [])):
+        return None
+    return {"pages": plugin.frontend["pages"], "contract": contract}
 
 
 @contextlib.contextmanager
@@ -206,7 +264,9 @@ class LoadedPlugin:
     fields: List[Dict[str, Any]] = field(default_factory=list)
     actions: List[Dict[str, Any]] = field(default_factory=list)
     capabilities: List[str] = field(default_factory=list)
+    frontend: Optional[Dict[str, Any]] = None
     manifest_schema_version: int = 0
+    manifest_compatible: bool = True
     trusted: bool = False
     loaded: bool = False
     path: Optional[str] = None
@@ -666,6 +726,11 @@ class PluginManager:
 
         with self._lock:
             path = self.get_plugin_path(cfg.key)
+            manifest, has_manifest = self._read_manifest(path)
+            if has_manifest and not manifest_supported(manifest, __version__, is_dev_build=__timestamp__ is not None):
+                raise ValueError(f"Plugin '{cfg.key}' has an unsupported manifest version")
+            manifest_version = parse_manifest_version(manifest) if has_manifest else 0
+            capabilities = compute_effective_capabilities(manifest) if has_manifest else ()
             folder = os.path.basename(path)
             package = self._resolve_package_name(cfg.key)
             previous = self._registry.get(cfg.key)
@@ -684,8 +749,8 @@ class PluginManager:
                     cfg.key, path, folder_name=folder, force_reload=True,
                     previous_package=package,
                     storage_key=cfg.slug or cfg.key,
-                    capabilities=previous.capabilities if previous else (),
-                    manifest_schema_version=previous.manifest_schema_version if previous else 0,
+                    capabilities=capabilities,
+                    manifest_schema_version=manifest_version,
                     saved_settings=cfg.settings or {},
                 )
                 if loaded is None:
@@ -695,6 +760,7 @@ class PluginManager:
                 raise
             loaded.loaded = True
             loaded.trusted = True
+            loaded.frontend = normalize_frontend(manifest, manifest_version) if has_manifest else None
             self._registry[cfg.key] = loaded
             self._package_names[cfg.key] = package
             alias = self._own_alias(cfg.key)
@@ -819,7 +885,9 @@ class PluginManager:
         manifest_fields: List[Dict[str, Any]] = []
         manifest_actions: List[Dict[str, Any]] = []
         manifest_capabilities: List[str] = []
+        manifest_frontend = None
         manifest_schema_version = 0
+        manifest_compatible = True
         if has_manifest and isinstance(manifest, dict):
             manifest_name = manifest.get("name") if isinstance(manifest.get("name"), str) else None
             manifest_version = manifest.get("version") if isinstance(manifest.get("version"), str) else None
@@ -830,18 +898,13 @@ class PluginManager:
             manifest_fields = self._normalize_fields(manifest.get("fields", []), manifest_schema_version)
             manifest_actions = self._normalize_actions(manifest.get("actions", []))
             manifest_capabilities = compute_effective_capabilities(manifest)
-            if not manifest_version_supported(
-                manifest_schema_version,
-                __version__,
-                is_dev_build=__timestamp__ is not None,
-            ):
+            manifest_frontend = normalize_frontend(manifest, manifest_schema_version)
+            manifest_compatible = manifest_supported(manifest, __version__, is_dev_build=__timestamp__ is not None)
+            if not manifest_compatible:
                 logger.warning(
-                    "Plugin '%s' declares manifest_version=%s, which requires "
-                    "Dispatcharr >= %s (running %s). Falling back to best-effort "
-                    "parsing of manifest fields this build understands.",
+                    "Plugin '%s' declares an invalid or unsupported manifest_version=%r (running Dispatcharr %s); refusing to load it.",
                     plugin_key,
-                    manifest_schema_version,
-                    min_app_version_for_manifest_version(manifest_schema_version),
+                    manifest.get("manifest_version"),
                     __version__,
                 )
 
@@ -860,7 +923,9 @@ class PluginManager:
                 fields=manifest_fields if has_manifest else [],
                 actions=manifest_actions if has_manifest else [],
                 capabilities=manifest_capabilities if has_manifest else [],
+                frontend=manifest_frontend,
                 manifest_schema_version=manifest_schema_version,
+                manifest_compatible=manifest_compatible,
                 trusted=trusted,
                 loaded=False,
                 path=path,
@@ -868,7 +933,7 @@ class PluginManager:
                 legacy=legacy,
             )
 
-        if not enabled:
+        if not enabled or not manifest_compatible:
             return _make_placeholder(), None, None
 
         try:
@@ -914,6 +979,7 @@ class PluginManager:
                     set(manifest_capabilities) | {"background_tasks"}
                 )
             lp.capabilities = manifest_capabilities
+            lp.frontend = manifest_frontend
             lp.manifest_schema_version = manifest_schema_version
             lp.trusted = trusted
             lp.loaded = True
@@ -943,6 +1009,13 @@ class PluginManager:
     ) -> tuple[Optional[LoadedPlugin], Optional[str]]:
         require_plugins_allowed()
         path = os.path.abspath(path)
+        manifest, has_manifest = self._read_manifest(path)
+        if has_manifest and (
+            not manifest_supported(manifest, __version__, is_dev_build=__timestamp__ is not None)
+            or parse_manifest_version(manifest) != manifest_schema_version
+        ):
+            logger.warning("Refusing to load plugin '%s' with an unsupported manifest version", key)
+            return None, None
         # Plugin can be a package and/or contain plugin.py. Prefer plugin.py when present.
         has_pkg = os.path.exists(os.path.join(path, "__init__.py"))
         has_pluginpy = os.path.exists(os.path.join(path, "plugin.py"))
@@ -1135,6 +1208,7 @@ class PluginManager:
         except Exception:
             pass
 
+        frontend_allowed = plugins_allowed()
         # First, include all discovered plugins
         for key, lp in registry_snapshot.items():
             conf = configs.get(key)
@@ -1163,6 +1237,8 @@ class PluginManager:
                     "actions": lp.actions or [],
                     "capabilities": describe_capabilities(lp.capabilities or []),
                     "manifest_version": lp.manifest_schema_version,
+                    "manifest_compatible": lp.manifest_compatible,
+                    "frontend": public_frontend_metadata(lp, conf, plugins_enabled=frontend_allowed),
                     "missing": False,
                     "trusted": trusted,
                     "loaded": bool(lp.loaded),

@@ -19,6 +19,7 @@ import os
 import zipfile
 import shutil
 import tempfile
+import stat
 import requests as http_requests
 from urllib.parse import urlparse
 from apps.accounts.permissions import IsAdmin, permissions_for_method
@@ -32,19 +33,23 @@ from core.utils import (
     safe_upload_path,
 )
 from dispatcharr.utils import network_access_allowed
+from dispatcharr.safe_mode import plugins_allowed
 
 from .capabilities import (
     app_version_meets_maximum,
     app_version_meets_minimum,
     compute_effective_capabilities,
     describe_capabilities,
+    manifest_supported,
+    parse_manifest_version,
 )
-from .loader import PluginManager, PluginRefreshError
+from .loader import PluginManager, PluginRefreshError, normalize_frontend
 from .keys import normalize_plugin_key
 from .models import PluginConfig, PluginRepo
 from .serializers import PluginRepoSerializer
 from .sandbox import stable_plugin_data_path
 from .version_utils import compare_versions, get_plugin_status
+from version import __timestamp__, __version__
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +57,7 @@ logger = logging.getLogger(__name__)
 MAX_PLUGIN_IMPORT_FILES = getattr(settings, "DISPATCHARR_PLUGIN_IMPORT_MAX_FILES", 2000)
 MAX_PLUGIN_IMPORT_BYTES = getattr(settings, "DISPATCHARR_PLUGIN_IMPORT_MAX_BYTES", 200 * 1024 * 1024)
 MAX_PLUGIN_IMPORT_FILE_BYTES = getattr(settings, "DISPATCHARR_PLUGIN_IMPORT_MAX_FILE_BYTES", 200 * 1024 * 1024)
+MAX_PLUGIN_MANIFEST_BYTES = 1024 * 1024
 
 # Plugin "file" settings field uploads: deliberately far below the plugin-zip-import
 # ceilings above, since this is meant for small config/cert/image files, not binaries.
@@ -161,8 +167,16 @@ def _effective_capabilities_from_zip(zip_file):
             candidates.sort()
             directory = candidates[0][2]
             manifest_name = os.path.join(directory, "plugin.json") if directory else "plugin.json"
+            # Extraction normalizes member names and the last duplicate wins.
+            # Preview exactly the manifest that extraction will install.
+            manifest_member = next((
+                member for member in reversed(zf.infolist())
+                if not member.is_dir() and os.path.normpath(member.filename) == manifest_name
+            ), None)
+            if manifest_member is None or manifest_member.file_size > MAX_PLUGIN_MANIFEST_BYTES:
+                return []
             try:
-                manifest = json.loads(zf.read(manifest_name))
+                manifest = json.loads(zf.read(manifest_member))
             except (KeyError, json.JSONDecodeError, UnicodeDecodeError):
                 return []
             return compute_effective_capabilities(manifest) if isinstance(manifest, dict) else []
@@ -221,6 +235,82 @@ class PluginAuthMixin:
             logger.warning("Plugin refresh unavailable: %s", exc)
             return Response({"success": False, "error": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         return super().handle_exception(exc)
+
+
+class PluginFrontendSourceAPIView(APIView):
+    """Serve source from the declared UI directory to authorized admins."""
+
+    permission_classes = [IsAdmin]
+    max_source_bytes = 512 * 1024
+
+    def get(self, request, key):
+        if not plugins_allowed():
+            return Response({"error": "Plugin frontend unavailable"}, status=status.HTTP_404_NOT_FOUND)
+        key = normalize_plugin_key(key)
+        cfg = PluginConfig.objects.filter(key=key, enabled=True).first()
+        if not cfg or "plugin_frontend" not in (cfg.acknowledged_capabilities or []):
+            return Response({"error": "Plugin frontend unavailable"}, status=status.HTTP_404_NOT_FOUND)
+        manager = PluginManager.get()
+        manager.discover_plugins(sync_db=False, use_cache=True)
+        plugin = manager.get_plugin(key)
+        if not plugin or not plugin.loaded or not plugin.manifest_compatible or not plugin.path:
+            return Response({"error": "Plugin frontend unavailable"}, status=status.HTTP_404_NOT_FOUND)
+
+        try:
+            # Keep the manifest and source rooted at the same opened plugin
+            # directory even if an update swaps the installed directory.
+            directory = os.open(plugin.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                root_stat = os.fstat(directory)
+                revision = f"{root_stat.st_dev:x}-{root_stat.st_ino:x}-{root_stat.st_mtime_ns:x}"
+                requested_revision = request.query_params.get("revision")
+                if requested_revision and requested_revision != revision:
+                    return Response({"error": "Plugin frontend changed; reload the page"}, status=status.HTTP_409_CONFLICT)
+                manifest_fd = os.open("plugin.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(manifest_fd, "rb") as manifest_file:
+                    if not stat.S_ISREG(os.fstat(manifest_file.fileno()).st_mode):
+                        raise ValueError("Invalid manifest")
+                    manifest_bytes = manifest_file.read(MAX_PLUGIN_MANIFEST_BYTES + 1)
+                if len(manifest_bytes) > MAX_PLUGIN_MANIFEST_BYTES:
+                    raise ValueError("Manifest too large")
+                manifest = json.loads(manifest_bytes)
+                frontend = (normalize_frontend(manifest, parse_manifest_version(manifest))
+                            if isinstance(manifest, dict) and manifest_supported(manifest, __version__, is_dev_build=__timestamp__ is not None)
+                            else None)
+                if not frontend:
+                    raise ValueError("Invalid frontend manifest")
+                entry_parts = frontend["entry"].split("/")
+                module = request.query_params.get("module")
+                if module is not None:
+                    parts = module.split("/")
+                    if (not requested_revision or not module or len(module) > 255 or "\\" in module or "\x00" in module
+                            or any(part in ("", ".", "..") for part in parts)
+                            or not module.endswith((".jsx", ".js"))):
+                        raise ValueError("Invalid module path")
+                    parts = entry_parts[:-1] + parts
+                else:
+                    parts = entry_parts
+                # openat with O_NOFOLLOW on every component closes symlink races.
+                for part in parts[:-1]:
+                    next_directory = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                    os.close(directory)
+                    directory = next_directory
+                fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(fd, "rb") as source:
+                    if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                        raise ValueError("Not a regular file")
+                    content = source.read(self.max_source_bytes + 1)
+            finally:
+                os.close(directory)
+            if len(content) > self.max_source_bytes:
+                raise ValueError("Frontend source is too large")
+            text = content.decode("utf-8")
+        except (OSError, ValueError):
+            return Response({"error": "Plugin frontend source unavailable"}, status=status.HTTP_404_NOT_FOUND)
+        response = Response({"source": text, "entry": entry_parts[-1], "revision": revision})
+        response["Cache-Control"] = "no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
 
 
 class PluginsListAPIView(PluginAuthMixin, APIView):
@@ -299,6 +389,8 @@ def _install_plugin_from_zip(
         total_size = 0
         for member in file_members:
             total_size += member.file_size
+            if os.path.basename(os.path.normpath(member.filename)) == "plugin.json" and member.file_size > MAX_PLUGIN_MANIFEST_BYTES:
+                return {"success": False, "error": "Plugin manifest is too large"}
             if member.file_size > MAX_PLUGIN_IMPORT_FILE_BYTES:
                 return {"success": False, "error": "Archive contains a file that is too large"}
         if total_size > MAX_PLUGIN_IMPORT_BYTES:
@@ -911,6 +1003,8 @@ class PluginRunAPIView(PluginAuthMixin, APIView):
 
         pm.discover_plugins(sync_db=False, use_cache=True)
         lp = pm.get_plugin(key)
+        if lp and not lp.manifest_compatible:
+            return Response({"success": False, "error": "Plugin manifest version is not supported"}, status=status.HTTP_400_BAD_REQUEST)
         if lp and lp.manifest_schema_version >= 2 and action not in {
             item.get("id") for item in (lp.actions or []) if isinstance(item, dict)
         }:
@@ -1014,6 +1108,8 @@ class PluginEnabledAPIView(PluginAuthMixin, APIView):
             if enabled:
                 pm.discover_plugins(sync_db=False, use_cache=True)
             lp = pm.get_plugin(key)
+            if enabled and lp and not lp.manifest_compatible:
+                return Response({"success": False, "error": "Plugin manifest version is not supported"}, status=status.HTTP_400_BAD_REQUEST)
             effective = list(lp.capabilities or []) if lp else []
             acknowledged = request.data.get("acknowledge_capabilities", [])
             if not isinstance(acknowledged, list):
