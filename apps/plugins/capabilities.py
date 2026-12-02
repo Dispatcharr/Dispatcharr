@@ -26,6 +26,14 @@ CAPABILITY_GROUPS: Dict[str, Dict[str, Any]] = {
 # effect until the celery/AIO container is restarted, unlike most other
 # capabilities which are expected to be pure runtime permission checks.
 KNOWN_CAPABILITIES: Dict[str, Dict[str, Any]] = {
+    "plugin_frontend": {
+        "group": "system",
+        "label": "Run plugin pages",
+        "description": "Runs plugin pages in a sandboxed browser frame that can request declared plugin actions.",
+        "requires_restart": False,
+        "min_manifest_version": 1,
+        "max_manifest_version": None,
+    },
     "background_tasks": {
         "group": "system",
         "label": "Run background tasks",
@@ -116,20 +124,27 @@ MANIFEST_SCHEMA_POLICIES: Dict[int, Dict[str, Any]] = {
         "max_app_version": None,
         "parses_capabilities": False,
         "enforces_sandbox": False,
+        "frontend_contract": None,
     },
     1: {
         "min_app_version": "0.34.0",
         "max_app_version": None,
         "parses_capabilities": True,
         "enforces_sandbox": False,
+        "frontend_contract": 1,
     },
     2: {
         "min_app_version": "0.34.0",
         "max_app_version": None,
         "parses_capabilities": True,
         "enforces_sandbox": True,
+        "frontend_contract": 1,
     },
 }
+
+def frontend_contract_for_manifest_version(manifest_version: int) -> Optional[int]:
+    """Return the supported frontend contract, or None for unknown versions."""
+    return MANIFEST_SCHEMA_POLICIES.get(manifest_version, {}).get("frontend_contract")
 
 
 def capability_supported_by_manifest_version(capability_id: str, manifest_version: int) -> bool:
@@ -156,9 +171,8 @@ def capability_supported_by_manifest_version(capability_id: str, manifest_versio
 def compute_effective_capabilities(manifest: Dict[str, Any]) -> List[str]:
     """Return the sorted, deduplicated set of capabilities a plugin needs.
 
-    Uses each capability's manifest-version bounds, then combines explicit
-    declarations with an inference: any action opting into "async": true
-    implies background_tasks when that capability is valid for the manifest.
+    Uses each capability's manifest-version bounds, then infers capabilities
+    for asynchronous actions and declared plugin frontend code.
     """
     manifest_version = parse_manifest_version(manifest)
     declared = manifest.get("capabilities")
@@ -179,6 +193,9 @@ def compute_effective_capabilities(manifest: Dict[str, Any]) -> List[str]:
     ):
         if capability_supported_by_manifest_version("background_tasks", manifest_version):
             caps.add("background_tasks")
+
+    if isinstance(manifest.get("frontend"), dict) and frontend_contract_for_manifest_version(manifest_version) is not None:
+        caps.add("plugin_frontend")
 
     return sorted(caps)
 
@@ -222,24 +239,33 @@ def describe_capabilities(capability_ids: List[str]) -> List[Dict[str, Any]]:
 def parse_manifest_version(manifest: Dict[str, Any]) -> int:
     """Parse manifest["manifest_version"], defaulting to 0 (legacy/implicit).
 
-    Falls back to 0 on any garbage input (non-int, negative) rather than
-    raising, since a malformed manifest_version shouldn't prevent the rest
-    of the manifest from loading.
+    Falls back to 0 for invalid input. Callers deciding whether to execute a
+    plugin must also check ``manifest_version_declared_valid``.
     """
     raw = manifest.get("manifest_version", 0)
     try:
         value = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return value if value >= 0 else 0
+
+
+def manifest_version_declared_valid(manifest: Dict[str, Any]) -> bool:
+    """An absent version is legacy v0; an explicit invalid version is not."""
+    if "manifest_version" not in manifest:
+        return True
+    raw = manifest["manifest_version"]
+    if type(raw) is int:
+        return raw >= 0
+    return isinstance(raw, str) and len(raw.strip()) <= 10 and raw.strip().isascii() and raw.strip().isdigit()
 
 
 def manifest_schema_policy(manifest_version: int) -> Dict[str, Any]:
     """Return the policy for a manifest version.
 
-    Future manifest versions use the latest known policy. This preserves the
-    existing best-effort compatibility behavior and keeps sandbox enforcement
-    enabled for newer manifests.
+    Unknown versions use the latest policy for conservative metadata handling.
+    This fallback does not authorize execution: ``manifest_supported`` rejects
+    versions that do not have an explicit policy.
     """
     if manifest_version in MANIFEST_SCHEMA_POLICIES:
         return MANIFEST_SCHEMA_POLICIES[manifest_version]
@@ -335,6 +361,8 @@ def manifest_version_supported(manifest_version: int, app_version: str, *, is_de
     Timestamped dev images represent an immediate unreleased patch, minor, or
     major successor. Their bounds are evaluated against that successor.
     """
+    if manifest_version not in MANIFEST_SCHEMA_POLICIES:
+        return False
     min_app_version = min_app_version_for_manifest_version(manifest_version)
     max_app_version = max_app_version_for_manifest_version(manifest_version)
     return (
@@ -345,4 +373,11 @@ def manifest_version_supported(manifest_version: int, app_version: str, *, is_de
             min_version=min_app_version,
             is_dev_build=is_dev_build,
         )
+    )
+
+
+def manifest_supported(manifest: Dict[str, Any], app_version: str, *, is_dev_build: bool = False) -> bool:
+    """Whether an explicitly declared schema is valid and supported."""
+    return manifest_version_declared_valid(manifest) and manifest_version_supported(
+        parse_manifest_version(manifest), app_version, is_dev_build=is_dev_build,
     )

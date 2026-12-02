@@ -138,6 +138,8 @@ class ManifestVersionTests(SimpleTestCase):
         self.assertFalse(manifest_version_supported(1, "0.1.0"))
         self.assertTrue(manifest_version_supported(2, "0.34.0"))
         self.assertFalse(manifest_version_supported(2, "0.28.2"))
+        self.assertFalse(manifest_version_supported(3, "99.0.0"))
+        self.assertFalse(manifest_version_supported(3, "99.0.0", is_dev_build=True))
 
     def test_dev_builds_satisfy_next_minor_compatibility_bounds(self):
         self.assertTrue(manifest_version_supported(2, "0.33.0", is_dev_build=True))
