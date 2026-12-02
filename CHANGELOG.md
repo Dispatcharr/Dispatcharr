@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Open your user profile from the sidebar avatar.** Click the avatar to edit the current user whether the sidebar is collapsed or expanded. - Thanks [@subzero79](https://github.com/subzero79)
 - **EPG sources no longer show an old error after a successful refresh.** - Thanks [@svbfromnl](https://github.com/svbfromnl)
 - **Docker containers retain nginx IPv6 listening when IPv6 is available.** Startup no longer depends on the missing `ip` command to detect IPv6. (Closes #2048) - Thanks [@ramcguire](https://github.com/ramcguire)
 - **Xtream Codes clients can request all categories with `category_id=*`.** Live, movie, and series lists now return all categories for wildcard or empty values instead of failing. Invalid category IDs return an empty list. (Closes #1929) - Thanks [@crunchingcode](https://github.com/crunchingcode)
