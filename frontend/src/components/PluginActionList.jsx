@@ -105,17 +105,17 @@ export const PluginActionList = ({
   handlePluginRun,
 }) => {
   const [query, setQuery] = useState('');
-  const actions = plugin.actions || [];
+  const actions = useMemo(() => (plugin.actions || []).filter((action) => !action.hidden), [plugin.actions]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return plugin.actions || [];
-    return (plugin.actions || []).filter(
+    if (!q) return actions;
+    return actions.filter(
       (a) =>
         a.label?.toLowerCase().includes(q) ||
         a.description?.toLowerCase().includes(q)
     );
-  }, [plugin.actions, query]);
+  }, [actions, query]);
 
   const rows = (
     <Stack gap="xs">
