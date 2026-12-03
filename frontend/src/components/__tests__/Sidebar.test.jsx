@@ -216,7 +216,7 @@ describe('Sidebar', () => {
       expect(await screen.findAllByRole('link', { name: 'Overview' })).toHaveLength(2);
       expect(screen.getByText('Plugin Config')).toBeInTheDocument();
       expect(screen.getByText('Plugin Pages')).toBeInTheDocument();
-      expect(screen.getByText('The following pages are managed by "Example plugin".')).toBeInTheDocument();
+      expect(screen.getByText('The pages below are provided and managed by Example plugin.')).toBeInTheDocument();
       expect(screen.getAllByRole('link', { name: 'Overview' }).map((link) => link.getAttribute('href')))
         .toEqual(['/plugins/example', '/plugins/example/overview']);
       expect(screen.getAllByRole('link', { name: 'Overview' })[0].querySelector('[aria-hidden="true"]')).toHaveTextContent('E');
@@ -267,7 +267,7 @@ describe('Sidebar', () => {
       expect(reports.compareDocumentPosition(fallback) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(fallback.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(screen.getByRole('link', { name: 'History' })).toHaveAttribute('href', '/plugins/example/history');
-      expect(screen.getByText(/following pages are managed/i).compareDocumentPosition(reports) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.getByText(/pages below are provided and managed by/i).compareDocumentPosition(reports) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     } finally {
       window.history.replaceState({}, '', '/');
     }
