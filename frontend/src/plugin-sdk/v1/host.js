@@ -6,6 +6,16 @@ import { UI_CONTRACT_VERSION } from './contract';
 export function createHostUi({ pluginKey, pluginName, actions }) {
   return {
     version: UI_CONTRACT_VERSION,
+    request: async (command, params = {}) => {
+      const response = await API.requestPluginPage(pluginKey, command, params);
+      if (response?.success && response.result?.status !== 'error') refreshAfterPluginAction(response.result);
+      return response;
+    },
+    getTask: async (taskId) => {
+      if (typeof taskId !== 'string' || !taskId || taskId.length > 128) throw new Error('Invalid task ID');
+      const tasks = await API.getPluginTaskHistory(pluginKey);
+      return tasks.find((task) => task.task_id === taskId) || null;
+    },
     runAction: async (action, params = {}) => {
       if (!actions?.some((item) => item.id === action)) throw new Error('Unknown plugin action');
       const response = await API.runPluginAction(pluginKey, action, params);
