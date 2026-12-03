@@ -225,6 +225,45 @@ The contract is implemented under `frontend/src/plugin-sdk/v1/`. It provides:
 - `ui.notify(options)`: show a host notification. The supported options are
   string `message`, `title`, and `color` values. It returns a promise.
 
+Pages can refresh data with normal browser timers and `ui.runAction()`; no
+additional polling API is required. For example, a page can request a fresh
+snapshot every 30 seconds while its browser tab is visible:
+
+```jsx
+function LiveStatus({ ui }) {
+  const [status, setStatus] = React.useState(null);
+  const [error, setError] = React.useState('');
+  React.useEffect(() => {
+    let stopped = false;
+    let timer;
+    async function refresh() {
+      try {
+        if (!document.hidden) {
+          const response = await ui.runAction('status', {});
+          if (!response.success) throw new Error(response.error || 'Status unavailable');
+          if (!stopped) { setStatus(response.result); setError(''); }
+        }
+      } catch (err) {
+        if (!stopped) setError(err.message);
+      } finally {
+        if (!stopped) timer = setTimeout(refresh, 30000);
+      }
+    }
+    refresh();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [ui]);
+  return error ? <Mantine.Alert color="red">{error}</Mantine.Alert> :
+    <Mantine.Text>{status ? status.message : 'Loading…'}</Mantine.Text>;
+}
+```
+
+Use a synchronous, read-only snapshot action for this pattern. Schedule the
+next request only after the previous one completes, stop timers on unmount,
+and choose an interval appropriate for the worker and data source. A timeout
+does not stop work already running, so even sequential retries can overlap on
+the server after a timeout. Async actions return a task ID rather than the
+snapshot; polling them would create new tasks rather than subscribe to one.
+
 Mantine modals and drawers are positioned within the visible portion of the
 plugin frame. Their overlays cannot cover Dispatcharr's sidebar or other host
 UI. Menus, tooltips, and other floating content are also confined to the frame,
@@ -518,6 +557,9 @@ Each action is a dict:
 - `description` (str, optional): Helper text.
 - `button_label` (str, optional): Button text (defaults to “Run”).
 - `button_variant` (str, optional): Button style (Mantine variants like `filled`, `outline`, `subtle`).
+- `hidden` (bool, optional): Hide the action from the Overview action list. It
+  remains callable through `ui.runAction()` and the authenticated action API;
+  this is a presentation option, not an authorization boundary.
 - `button_color` (str, optional): Button color (e.g., `red`, `blue`, `orange`).
 - `async` (bool, optional): See "Long-Running Actions" below.
 

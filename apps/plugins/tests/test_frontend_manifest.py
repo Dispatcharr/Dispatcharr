@@ -1,11 +1,20 @@
 from unittest import TestCase
 from types import SimpleNamespace
 
-from apps.plugins.loader import normalize_frontend, public_frontend_metadata
+from apps.plugins.loader import PluginManager, normalize_frontend, public_frontend_metadata
 from apps.plugins.capabilities import compute_effective_capabilities
 
 
 class FrontendManifestTests(TestCase):
+    def test_hidden_action_survives_normalization(self):
+        manager = object.__new__(PluginManager)
+        actions = manager._normalize_actions([
+            {"id": "page_data", "label": "Page data", "hidden": True},
+            {"id": "refresh", "label": "Refresh"},
+        ])
+        self.assertTrue(actions[0]["hidden"])
+        self.assertFalse(actions[1]["hidden"])
+
     def setUp(self):
         self.manifest = {"frontend": {"entry": "ui/dashboard.jsx", "pages": [
             {"id": "overview", "label": "Overview"},
