@@ -565,11 +565,12 @@ function PluginDetailForKey({ routeKey: key, page }) {
                 Actions list below) all live together in one pane. */}
             <Paper ref={controlPaneRef} withBorder radius="sm" p="sm" className="plugin-management-pane">
               <Stack gap="sm">
-                <Group justify="space-between" align="center">
-                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                    Plugin Control
+                <Group justify="space-between" align="center" wrap="nowrap">
+                  <Text component="h2" size="xs" fw={600} c="dimmed" tt="uppercase" className="plugin-control-title" aria-label="Plugin Control">
+                    <span className="plugin-control-title-full" aria-hidden="true">Plugin Control</span>
+                    <span className="plugin-control-title-short" aria-hidden="true">Control</span>
                   </Text>
-                  <Group gap="xs" align="center">
+                  <Group gap="xs" align="center" wrap="nowrap" style={{ flexShrink: 0 }}>
                     <Tooltip label={pinned ? 'Unpin from sidebar' : 'Pin to sidebar'}>
                       <ActionIcon
                         variant="subtle"

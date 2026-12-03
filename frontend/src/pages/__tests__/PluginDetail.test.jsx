@@ -139,7 +139,7 @@ vi.mock('@mantine/core', async () => {
       </select>
     ),
     Stack: ({ children }) => <div>{children}</div>,
-    Text: ({ children }) => <span>{children}</span>,
+    Text: ({ children, component: Component = 'span', className, 'aria-label': ariaLabel }) => <Component className={className} aria-label={ariaLabel}>{children}</Component>,
     Tooltip: ({ children }) => <>{children}</>,
     Transition: ({ mounted, children }) => (mounted ? children({}) : null),
     UnstyledButton: ({ children, onClick }) => (
@@ -255,6 +255,13 @@ describe('PluginDetail', () => {
 
     fireEvent.click(screen.getByLabelText('Pin to sidebar'));
     expect(mockToggle).toHaveBeenCalledWith('test-plugin');
+  });
+
+  it('keeps an accessible control heading with full and compact labels', () => {
+    render(<PluginDetail />);
+    const heading = screen.getByRole('heading', { name: 'Plugin Control' });
+    expect(heading.querySelector('.plugin-control-title-full')).toHaveTextContent('Plugin Control');
+    expect(heading.querySelector('.plugin-control-title-short')).toHaveTextContent('Control');
   });
 
   it('shows a not-found state and a back link when the plugin does not exist', () => {
