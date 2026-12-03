@@ -16,6 +16,32 @@ export function createHostUi({ pluginKey, pluginName, actions }) {
       const tasks = await API.getPluginTaskHistory(pluginKey);
       return tasks.find((task) => task.task_id === taskId) || null;
     },
+    downloadFile: (filename, content, options = {}) => {
+      if (typeof filename !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,199}$/.test(filename)) {
+        throw new Error('Invalid download filename');
+      }
+      if (typeof content !== 'string' || !options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Invalid download content');
+      const { mimeType = 'application/octet-stream', encoding = 'utf8' } = options;
+      if (typeof mimeType !== 'string' || mimeType.length > 127 || !/^[a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+$/.test(mimeType)) throw new Error('Invalid download MIME type');
+      let bytes;
+      if (encoding === 'utf8') bytes = new TextEncoder().encode(content);
+      else if (encoding === 'base64') {
+        try { bytes = Uint8Array.from(atob(content), (char) => char.charCodeAt(0)); }
+        catch { throw new Error('Invalid base64 download content'); }
+      } else throw new Error('Invalid download encoding');
+      if (bytes.byteLength > 64 * 1024 * 1024) throw new Error('Download is too large');
+      const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+      const link = document.createElement('a');
+      try {
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+      } finally {
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    },
     runAction: async (action, params = {}) => {
       if (!actions?.some((item) => item.id === action)) throw new Error('Unknown plugin action');
       const response = await API.runPluginAction(pluginKey, action, params);
