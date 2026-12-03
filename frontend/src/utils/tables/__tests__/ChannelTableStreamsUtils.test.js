@@ -89,6 +89,28 @@ describe('ChannelTableStreamsUtils', () => {
       expect(result.audio).toEqual(stats);
     });
 
+    it('omits best-track bitrate and sample_rate when audio_streams is present', () => {
+      const stats = {
+        audio_bitrate: 384,
+        sample_rate: 48000,
+        audio_format: 'flac',
+        audio_streams: [
+          {
+            audio_language: 'eng',
+            audio_channels: '5.1',
+            audio_codec: 'ac3',
+            audio_bitrate: 384,
+            sample_rate: 48000,
+          },
+        ],
+      };
+      const result = ChannelTableStreamsUtils.categorizeStreamStats(stats);
+      expect(result.audio.audio_streams).toEqual(stats.audio_streams);
+      expect(result.audio.audio_format).toBe('flac');
+      expect(result.audio.sample_rate).toBeUndefined();
+      expect(result.audio.audio_bitrate).toBeUndefined();
+    });
+
     it('categorizes technical fields correctly', () => {
       const stats = {
         stream_type: 'video',
@@ -100,6 +122,12 @@ describe('ChannelTableStreamsUtils', () => {
       };
       const result = ChannelTableStreamsUtils.categorizeStreamStats(stats);
       expect(result.technical).toEqual(stats);
+    });
+
+    it('categorizes join prebuffer under technical', () => {
+      const stats = { join_prebuffer_seconds: 12.5 };
+      const result = ChannelTableStreamsUtils.categorizeStreamStats(stats);
+      expect(result.technical.join_prebuffer_seconds).toBe(12.5);
     });
 
     it('places unknown fields in other', () => {
@@ -227,6 +255,12 @@ describe('ChannelTableStreamsUtils', () => {
         '1920'
       );
     });
+
+    it('formats join_prebuffer_seconds with seconds suffix', () => {
+      expect(
+        ChannelTableStreamsUtils.formatStatValue('join_prebuffer_seconds', 8.2)
+      ).toBe('8.2 s');
+    });
   });
 
   // ── formatStatKey ───────────────────────────────────────────────────────────
@@ -252,6 +286,19 @@ describe('ChannelTableStreamsUtils', () => {
     it('handles already-capitalized keys', () => {
       expect(ChannelTableStreamsUtils.formatStatKey('FPS')).toBe('FPS');
     });
+
+    it('labels ffmpeg_output_bitrate as Output Bitrate', () => {
+      expect(
+        ChannelTableStreamsUtils.formatStatKey('ffmpeg_output_bitrate')
+      ).toBe('Output Bitrate');
+    });
+
+    it('labels join prebuffer stat', () => {
+      expect(
+        ChannelTableStreamsUtils.formatStatKey('join_prebuffer_seconds')
+      ).toBe('Join prebuffer');
+    });
+
   });
 
   // ── API wrappers ────────────────────────────────────────────────────────────

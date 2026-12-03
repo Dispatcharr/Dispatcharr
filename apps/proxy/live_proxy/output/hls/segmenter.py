@@ -9,8 +9,9 @@ bytes are not rewritten; a new segment may get a few extra TS packets
 (PAT/PMT, and H.264/HEVC parameter sets when the opening keyframe lacks
 them). No subprocess is spawned.
 
-This module is intentionally dependency-free (stdlib only, no Django or
-Redis imports) so the parsing logic is unit-testable in isolation.
+This module is intentionally dependency-free (stdlib only, plus the shared
+``ts_psi`` PAT/PMT helpers; no Django or Redis) so the parsing logic is
+unit-testable in isolation.
 
 Segmentation rules:
 - Video: a segment may only begin on a video keyframe access unit.
@@ -34,36 +35,34 @@ Segmentation rules:
   parameter sets in-band to be independently decodable.
 """
 
-TS_PACKET_SIZE = 188
-TS_SYNC_BYTE = 0x47
+from apps.proxy.ts_psi import (
+    AUDIO_STREAM_TYPES,
+    TS_PACKET_SIZE,
+    VIDEO_STREAM_TYPES,
+    PsiSectionAssembler,
+    packet_pid,
+    packet_pusi,
+    parse_pat,
+    parse_pmt,
+    parse_pmt_section,
+    parse_pmt_streams,
+)
+from apps.proxy.live_proxy.ts_clock import (
+    PTS_WRAP_SECONDS,
+    extract_pts,
+    packet_random_access,
+)
+from apps.proxy.live_proxy.ts_nal import (
+    TS_SYNC_BYTE,
+    build_parameter_set_packets,
+    extract_parameter_sets,
+    inspect_avc_hevc_packet,
+    packet_continuity_counter,
+    packet_has_decoder_init,
+    param_types_for,
+    starts_keyframe,
+)
 
-# ISO 13818-1 / ATSC stream_type values
-VIDEO_STREAM_TYPES = {
-    0x01: "mpeg1",
-    0x02: "mpeg2",
-    0x1B: "h264",
-    0x24: "h265",
-}
-
-# Common audio elementary stream types in live MPEG-TS
-AUDIO_STREAM_TYPES = {
-    0x03: "mpeg1-audio",
-    0x04: "mpeg2-audio",
-    0x0F: "aac-adts",
-    0x11: "aac-latm",
-    0x81: "ac3",
-    0x87: "eac3",
-}
-
-# Parameter-set NAL types needed for an independently decodable TS start.
-_H264_PARAM_TYPES = (7, 8)       # SPS, PPS
-_HEVC_PARAM_TYPES = (32, 33, 34)  # VPS, SPS, PPS
-_MAX_PARAM_NAL_BYTES = 512
-
-PTS_CLOCK = 90000.0
-# 33-bit PTS wraps every ~26.5 hours.
-PTS_WRAP = 1 << 33
-PTS_WRAP_SECONDS = PTS_WRAP / PTS_CLOCK
 # Open-GOP leading pictures are typically tens of ms behind the CRA.
 # A multi-second backward jump that is not a 33-bit wrap is an encoder
 # timeline reset and must hard-cut, not be mistaken for B-frame reorder.
@@ -84,385 +83,6 @@ class Segment:
         self.data = data
         self.duration = duration
         self.discontinuity = discontinuity
-
-
-def packet_pid(packet):
-    """13-bit PID of a TS packet."""
-    return ((packet[1] & 0x1F) << 8) | packet[2]
-
-
-def packet_continuity_counter(packet):
-    """4-bit continuity_counter."""
-    return packet[3] & 0x0F
-
-
-def packet_pusi(packet):
-    """payload_unit_start_indicator flag."""
-    return bool(packet[1] & 0x40)
-
-
-def packet_payload_offset(packet):
-    """Byte offset of the payload within the packet, or None if no payload."""
-    afc = (packet[3] >> 4) & 0x03
-    if afc == 0x01:
-        return 4
-    if afc == 0x03:
-        af_len = packet[4]
-        offset = 5 + af_len
-        return offset if offset < TS_PACKET_SIZE else None
-    return None
-
-
-def packet_random_access(packet):
-    """adaptation-field random_access_indicator, when an AF is present."""
-    afc = (packet[3] >> 4) & 0x03
-    if afc in (0x02, 0x03) and packet[4] > 0:
-        return bool(packet[5] & 0x40)
-    return False
-
-
-def parse_pat(packet):
-    """Return the PMT PID of the first non-zero program, or None."""
-    base = packet_payload_offset(packet)
-    if base is None or base + 1 >= TS_PACKET_SIZE:
-        return None
-    pointer = packet[base]
-    section = base + 1 + pointer
-    # table_id(1) section_length(2) tsid(2) ver(1) sec(1) last(1) = 8 bytes,
-    # then 4-byte program entries.
-    offset = section + 8
-    while offset + 3 < TS_PACKET_SIZE:
-        program_number = (packet[offset] << 8) | packet[offset + 1]
-        pid = ((packet[offset + 2] & 0x1F) << 8) | packet[offset + 3]
-        if program_number != 0:
-            return pid
-        offset += 4
-    return None
-
-
-def parse_pmt_streams(packet):
-    """Return [(stream_type, es_pid), ...] from a PMT packet, or None if unparseable.
-
-    Returns None when the declared section does not fit in this TS packet
-    (multi-packet / truncated PMT). Callers must not treat a partial ES loop
-    as authoritative, or audio descriptors in packet 1 with video in packet 2
-    would look like an audio-only stream.
-    """
-    base = packet_payload_offset(packet)
-    if base is None or base + 1 >= TS_PACKET_SIZE:
-        return None
-    pointer = packet[base]
-    section = base + 1 + pointer
-    if section + 12 >= TS_PACKET_SIZE:
-        return None
-    if packet[section] != 0x02:  # table_id must be PMT
-        return None
-    # section_length: bytes after the length field, including CRC.
-    section_length = ((packet[section + 1] & 0x0F) << 8) | packet[section + 2]
-    if section + 3 + section_length > TS_PACKET_SIZE:
-        return None
-    program_info_length = ((packet[section + 10] & 0x0F) << 8) | packet[section + 11]
-    offset = section + 12 + program_info_length
-    # ES loop ends before the 4-byte CRC.
-    section_end = section + 3 + section_length - 4
-    if offset > section_end:
-        return None
-
-    streams = []
-    while offset + 4 < section_end:
-        stream_type = packet[offset]
-        es_pid = ((packet[offset + 1] & 0x1F) << 8) | packet[offset + 2]
-        es_info_length = ((packet[offset + 3] & 0x0F) << 8) | packet[offset + 4]
-        entry_end = offset + 5 + es_info_length
-        if entry_end > section_end:
-            # Truncated descriptor inside an otherwise sized section: refuse.
-            return None
-        streams.append((stream_type, es_pid))
-        offset = entry_end
-    return streams
-
-
-def parse_pmt(packet):
-    """Return (video_pid, video_stream_type) from a PMT packet, or (None, None)."""
-    streams = parse_pmt_streams(packet)
-    if not streams:
-        return None, None
-    for stream_type, es_pid in streams:
-        if stream_type in VIDEO_STREAM_TYPES:
-            return es_pid, stream_type
-    return None, None
-
-
-def extract_pts(packet):
-    """PTS in seconds from a PES header starting in this packet, or None."""
-    base = packet_payload_offset(packet)
-    if base is None or base + 13 >= TS_PACKET_SIZE:
-        return None
-    if packet[base] != 0x00 or packet[base + 1] != 0x00 or packet[base + 2] != 0x01:
-        return None
-    flags = packet[base + 7]
-    if not (flags & 0x80):
-        return None
-    b = packet
-    pts = (
-        ((b[base + 9] >> 1) & 0x07) << 30
-        | b[base + 10] << 22
-        | ((b[base + 11] >> 1) & 0x7F) << 15
-        | b[base + 12] << 7
-        | (b[base + 13] >> 1)
-    )
-    return pts / PTS_CLOCK
-
-
-def _iter_start_code_offsets(packet):
-    """Yield the offset of the byte following each start code prefix visible in
-    this packet's PES payload. A four-byte prefix (00 00 00 01) contains the
-    three-byte one, so a single search finds both."""
-    base = packet_payload_offset(packet)
-    if base is None or base + 9 >= TS_PACKET_SIZE:
-        return
-    i = base + 9 + packet[base + 8]
-    while True:
-        found = packet.find(b"\x00\x00\x01", i)
-        if found < 0:
-            break
-        i = found + 3
-        if i >= TS_PACKET_SIZE:
-            break
-        yield i
-
-
-def _mpeg2_starts_keyframe(packet):
-    """MPEG-1/2 random access points: a sequence header, a GOP header, or an
-    I-picture. Start-code values are read as start-code values; scanning them
-    as H.264 NAL headers makes slice codes 0x05 and 0x07 look like IDR/SPS."""
-    for offset in _iter_start_code_offsets(packet):
-        code = packet[offset]
-        if code in (0xB3, 0xB8):  # sequence_header, group_of_pictures_header
-            return True
-        if code == 0x00:  # picture_start_code
-            if offset + 2 >= TS_PACKET_SIZE:
-                return False
-            # picture_coding_type follows a 10-bit temporal_reference; 1 = I.
-            return ((packet[offset + 2] >> 3) & 0x07) == 1
-        if 0x01 <= code <= 0xAF:  # slice: already inside a picture
-            return False
-    return False
-
-
-def _nal_type(header_byte, stream_type):
-    if stream_type == 0x1B:
-        return header_byte & 0x1F
-    if stream_type == 0x24:
-        return (header_byte >> 1) & 0x3F
-    return None
-
-
-def _param_types_for(stream_type):
-    if stream_type == 0x1B:
-        return _H264_PARAM_TYPES
-    if stream_type == 0x24:
-        return _HEVC_PARAM_TYPES
-    return ()
-
-
-def _start_code_begin(packet, nal_header_offset):
-    """Byte index of the 00 00 01 / 00 00 00 01 prefix before a NAL header."""
-    sc = nal_header_offset - 3
-    if sc > 0 and packet[sc - 1] == 0x00:
-        sc -= 1
-    return sc
-
-
-def _pes_es_range(packet):
-    """Return (es_start, es_end, bounded) for ES bytes in this packet.
-
-    ``bounded`` is True when the PES payload is known to end here (nonzero
-    PES length, or unbounded PES with trailing TS padding). A trailing NAL
-    in an unbounded full packet may continue in the next TS packet.
-    """
-    base = packet_payload_offset(packet)
-    if base is None or base + 8 >= TS_PACKET_SIZE:
-        return None
-    if packet[base] != 0x00 or packet[base + 1] != 0x00 or packet[base + 2] != 0x01:
-        return None
-    pes_len = (packet[base + 4] << 8) | packet[base + 5]
-    es_start = base + 9 + packet[base + 8]
-    if es_start >= TS_PACKET_SIZE:
-        return None
-    if pes_len == 0:
-        es_end = TS_PACKET_SIZE
-        while es_end > es_start and packet[es_end - 1] == 0xFF:
-            es_end -= 1
-        bounded = es_end < TS_PACKET_SIZE
-    else:
-        pes_end = base + 6 + pes_len
-        es_end = min(TS_PACKET_SIZE, pes_end)
-        bounded = pes_end <= TS_PACKET_SIZE
-    if es_end <= es_start:
-        return None
-    return es_start, es_end, bounded
-
-
-def _inspect_avc_hevc_packet(packet, stream_type):
-    """One start-code walk: (nal_keyframe, param_sets) for H.264 / HEVC.
-
-    Keyframe rules match the previous dedicated scanners: IDR/IRAP is
-    definitive; SPS/VPS counts only until a non-keyframe VCL shows up in the
-    same packet; HEVC PPS alone is never a keyframe. Parameter sets are only
-    returned when the NAL is complete in this packet.
-    """
-    wanted = _param_types_for(stream_type)
-    if not wanted:
-        return False, {}
-    es = _pes_es_range(packet)
-    if es is None:
-        return False, {}
-    es_start, es_end, bounded = es
-    offsets = []
-    i = es_start
-    while True:
-        found = packet.find(b"\x00\x00\x01", i)
-        if found < 0 or found + 3 >= es_end:
-            break
-        offsets.append(found + 3)
-        i = found + 3
-
-    keyframe = None  # None until a decisive NAL appears
-    seen_parameter_set = False
-    params = {}
-    for i, off in enumerate(offsets):
-        ntype = _nal_type(packet[off], stream_type)
-        if ntype is None:
-            continue
-
-        if keyframe is None:
-            if stream_type == 0x1B:
-                if ntype == 5:
-                    keyframe = True
-                elif 1 <= ntype <= 4:
-                    keyframe = False
-                elif ntype == 7:
-                    seen_parameter_set = True
-            else:  # HEVC
-                if 16 <= ntype <= 21:
-                    keyframe = True
-                elif ntype <= 15:
-                    keyframe = False
-                elif ntype in (32, 33):
-                    seen_parameter_set = True
-
-        if ntype not in wanted:
-            continue
-        sc = _start_code_begin(packet, off)
-        if i + 1 < len(offsets):
-            nal_end = _start_code_begin(packet, offsets[i + 1])
-        else:
-            if not bounded:
-                continue
-            nal_end = es_end
-            if nal_end - sc > _MAX_PARAM_NAL_BYTES:
-                continue
-        if nal_end <= sc:
-            continue
-        params[ntype] = bytes(packet[sc:nal_end])
-
-    if keyframe is None:
-        keyframe = seen_parameter_set
-    return keyframe, params
-
-
-def starts_keyframe(packet, video_stream_type):
-    """
-    Does this PUSI video packet open a keyframe access unit?
-
-    Prefers the adaptation-field random_access_indicator; falls back to a
-    codec-aware scan of the start codes visible in this packet. Encoders emit
-    parameter sets immediately before an IDR/IRAP frame, so a parameter set in
-    the first packet marks a keyframe even when the keyframe's own slice
-    starts in a later packet of the same PES. A parameter set that shares the
-    packet with a non-keyframe slice marks nothing: it is a repeat.
-    """
-    if packet_random_access(packet):
-        return True
-    if video_stream_type in (0x1B, 0x24):
-        keyframe, _ = _inspect_avc_hevc_packet(packet, video_stream_type)
-        return keyframe
-    if video_stream_type in (0x01, 0x02):
-        return _mpeg2_starts_keyframe(packet)
-    return False
-
-
-def extract_parameter_sets(packet, stream_type):
-    """Map nal_type -> Annex-B NAL bytes (with start code) found in this packet.
-
-    Only complete NALs are returned: ended by the next start code, or a
-    trailing parameter-set NAL whose PES payload ends in this packet.
-    """
-    if stream_type not in (0x1B, 0x24):
-        return {}
-    _, params = _inspect_avc_hevc_packet(packet, stream_type)
-    return params
-
-
-def packet_has_decoder_init(packet, stream_type):
-    """True when this packet already carries the parameter sets needed to start."""
-    wanted = _param_types_for(stream_type)
-    if not wanted:
-        return False
-    found = extract_parameter_sets(packet, stream_type)
-    return all(t in found for t in wanted)
-
-
-def build_parameter_set_packets(pid, param_sets, stream_type):
-    """Wrap cached parameter-set NALs in one or more TS packets (PES, no PTS).
-
-    The continuity_counter nibble is left as 0; the caller restamps it to
-    fit the real per-PID CC sequence before splicing these packets in.
-    """
-    order = _param_types_for(stream_type)
-    payload = bytearray()
-    for ntype in order:
-        nal = param_sets.get(ntype)
-        if not nal:
-            return []
-        payload.extend(nal)
-    if not payload:
-        return []
-
-    # PES: start code + stream_id + length + flags (no PTS/DTS) + 0 header bytes.
-    pes = bytearray(b"\x00\x00\x01\xe0")
-    pes.extend(b"\x00\x00")
-    pes.extend(b"\x80\x00\x00")
-    pes.extend(payload)
-    body_len = len(pes) - 6
-    pes[4] = (body_len >> 8) & 0xFF
-    pes[5] = body_len & 0xFF
-
-    packets = []
-    offset = 0
-    while offset < len(pes):
-        header = bytearray(4)
-        header[0] = TS_SYNC_BYTE
-        pusi = offset == 0
-        header[1] = ((0x40 if pusi else 0x00) | ((pid >> 8) & 0x1F))
-        header[2] = pid & 0xFF
-        chunk = pes[offset:offset + (TS_PACKET_SIZE - 4)]
-        offset += len(chunk)
-        if len(chunk) < TS_PACKET_SIZE - 4:
-            # Adaptation-field stuffing to fill the packet.
-            stuff = (TS_PACKET_SIZE - 4) - len(chunk)
-            header[3] = 0x30  # adaptation + payload, CC filled in by caller
-            if stuff == 1:
-                af = bytearray([0x00])
-            else:
-                af = bytearray([stuff - 1, 0x00])
-                af.extend(b"\xff" * (stuff - 2))
-            packets.append(bytes(header) + bytes(af) + bytes(chunk))
-        else:
-            header[3] = 0x10  # payload only, CC filled in by caller
-            packets.append(bytes(header) + bytes(chunk))
-    return packets
 
 
 class TSSegmenter:
@@ -492,6 +112,7 @@ class TSSegmenter:
         self._current = bytearray()
         self._pat_packet = None
         self._pmt_packet = None
+        self._pmt_sections = PsiSectionAssembler()
         self._pmt_pid = None
         self._video_pid = None
         self._video_stream_type = None
@@ -594,40 +215,49 @@ class TSSegmenter:
                 self._pmt_pid = parse_pat(packet)
             return None
         if self._pmt_pid is not None and pid == self._pmt_pid:
-            self._pmt_packet = packet
-            streams = parse_pmt_streams(packet)
-            if streams is None:
-                return None
-            video_pid, stream_type = None, None
-            audio_pid = None
-            for st, es_pid in streams:
-                if video_pid is None and st in VIDEO_STREAM_TYPES:
-                    video_pid, stream_type = es_pid, st
-                elif audio_pid is None and st in AUDIO_STREAM_TYPES:
-                    audio_pid = es_pid
-            if video_pid is not None:
-                # Re-learned continuously so PID/codec changes across
-                # provider failovers are tolerated.
-                if (
-                    video_pid != self._video_pid
-                    or stream_type != self._video_stream_type
-                ):
-                    self._param_sets = {}
-                self._video_pid = video_pid
-                self._video_stream_type = stream_type
-                self._audio_only = False
-                self._audio_pid = audio_pid
-            elif audio_pid is not None:
-                # PMT listed elementary streams with no video: audio-only
-                # (radio / music channels). Decide immediately from the table;
-                # do not wait for a video PID that will never arrive.
-                self._audio_pid = audio_pid
-                self._audio_only = True
-                self._video_pid = None
-                self._video_stream_type = None
-                self._param_sets = {}
+            # A PMT section can span packets. Learn the program only from a
+            # complete section, and keep every packet of it so a segment can
+            # be prefixed with the whole table.
+            for section, packets in self._pmt_sections.push(packet):
+                streams = parse_pmt_section(section)
+                if streams is None:
+                    continue
+                self._pmt_packet = b"".join(pkt for pkt, _origin in packets)
+                self._apply_pmt_streams(streams)
             return None
+        return self._handle_media_packet(packet, pid)
 
+    def _apply_pmt_streams(self, streams):
+        video_pid, stream_type = None, None
+        audio_pid = None
+        for st, es_pid, _descriptors in streams:
+            if video_pid is None and st in VIDEO_STREAM_TYPES:
+                video_pid, stream_type = es_pid, st
+            elif audio_pid is None and st in AUDIO_STREAM_TYPES:
+                audio_pid = es_pid
+        if video_pid is not None:
+            # Re-learned continuously so PID/codec changes across
+            # provider failovers are tolerated.
+            if (
+                video_pid != self._video_pid
+                or stream_type != self._video_stream_type
+            ):
+                self._param_sets = {}
+            self._video_pid = video_pid
+            self._video_stream_type = stream_type
+            self._audio_only = False
+            self._audio_pid = audio_pid
+        elif audio_pid is not None:
+            # PMT listed elementary streams with no video: audio-only
+            # (radio / music channels). Decide immediately from the table;
+            # do not wait for a video PID that will never arrive.
+            self._audio_pid = audio_pid
+            self._audio_only = True
+            self._video_pid = None
+            self._video_stream_type = None
+            self._param_sets = {}
+
+    def _handle_media_packet(self, packet, pid):
         if self._video_pid is None and not self._audio_only:
             return None
 
@@ -641,7 +271,7 @@ class TSSegmenter:
             pts = extract_pts(packet)
             if self._video_stream_type in (0x1B, 0x24):
                 rai = packet_random_access(packet)
-                nal_keyframe, found_in_packet = _inspect_avc_hevc_packet(
+                nal_keyframe, found_in_packet = inspect_avc_hevc_packet(
                     packet, self._video_stream_type
                 )
                 if found_in_packet:
@@ -817,7 +447,7 @@ class TSSegmenter:
         return self.target_duration
 
     def _param_cache_complete(self):
-        wanted = _param_types_for(self._video_stream_type)
+        wanted = param_types_for(self._video_stream_type)
         return bool(wanted) and all(t in self._param_sets for t in wanted)
 
     def _maybe_inject_parameter_sets(self, opening_packet, found_in_opening):
@@ -828,7 +458,7 @@ class TSSegmenter:
         # which clears _param_sets after the packet was already scanned.
         if found_in_opening:
             self._param_sets.update(found_in_opening)
-        wanted = _param_types_for(self._video_stream_type)
+        wanted = param_types_for(self._video_stream_type)
         if wanted and all(t in found_in_opening for t in wanted):
             return
         if not self._param_cache_complete():

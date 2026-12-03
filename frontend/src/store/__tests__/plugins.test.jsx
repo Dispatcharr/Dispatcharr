@@ -1,6 +1,6 @@
 import { renderHook, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { usePluginStore } from '../plugins';
+import { refreshAfterPluginAction, usePluginStore } from '../plugins';
 import API from '../../api';
 
 vi.mock('../../api');
@@ -22,6 +22,15 @@ describe('usePluginStore', () => {
     expect(result.current.plugins).toEqual([]);
     expect(result.current.loading).toBe(false);
     expect(result.current.error).toBe(null);
+  });
+
+  it('refreshes only for recognized action directives', async () => {
+    API.getPlugins.mockResolvedValue([]);
+    await refreshAfterPluginAction({ _dispatcharr: { refresh: 'ui' } });
+    await refreshAfterPluginAction({ _dispatcharr: { refresh: 'plugin' } });
+    await refreshAfterPluginAction({ _dispatcharr: { refresh: 'unknown' } });
+    await refreshAfterPluginAction({});
+    expect(API.getPlugins).toHaveBeenCalledTimes(2);
   });
 
   it('should fetch plugins successfully', async () => {
@@ -267,7 +276,7 @@ describe('usePluginStore', () => {
       const { result } = renderHook(() => usePluginStore());
 
       act(() => {
-        result.current.startPluginTask('task-1', { plugin: 'My Plugin', actionLabel: 'Do Work' });
+        result.current.startPluginTask('task-1', { plugin: 'My Plugin', actionLabel: 'Do Work', trigger: 'manual' });
       });
 
       expect(result.current.pluginTasks['task-1']).toEqual({
@@ -275,6 +284,7 @@ describe('usePluginStore', () => {
         plugin: 'My Plugin',
         actionId: undefined,
         actionLabel: 'Do Work',
+        trigger: 'manual',
         status: 'running',
         percent: null,
         message: null,
@@ -349,6 +359,36 @@ describe('usePluginStore', () => {
         actionLabel: 'Do Other',
         status: 'ok',
       });
+    });
+
+    it('ignores malformed history while preserving an action id as a fallback label', () => {
+      act(() => {
+        usePluginStore.getState().hydratePluginTasks('my-plugin', 'My Plugin', [
+          null, {}, { task_id: 'missing-action' },
+          { task_id: 'valid', action_id: 'sync', status: 'partial' },
+        ]);
+      });
+      expect(Object.keys(usePluginStore.getState().pluginTasks)).toEqual(['valid']);
+      expect(usePluginStore.getState().pluginTasks.valid.actionLabel).toBe('sync');
+    });
+
+    it('preserves triggers through updates and fills unknown history without clobbering status', () => {
+      act(() => {
+        const store = usePluginStore.getState();
+        store.startPluginTask('live', { trigger: 'action' });
+        store.updatePluginTaskProgress('live', { percent: 40 });
+        store.completePluginTask('live', { status: 'ok' });
+        store.hydratePluginTasks('my-plugin', 'My Plugin', [
+          { task_id: 'legacy', action_id: 'sync', status: 'ok' },
+          { task_id: 'live', action_id: 'sync', trigger: 'unknown', status: 'running' },
+        ]);
+        store.hydratePluginTasks('my-plugin', 'My Plugin', [
+          { task_id: 'legacy', action_id: 'sync', trigger: 'manual', status: 'running' },
+          { task_id: 'live', action_id: 'sync', trigger: 'manual', status: 'running' },
+        ]);
+      });
+      expect(usePluginStore.getState().pluginTasks.live).toMatchObject({ trigger: 'action', status: 'ok', percent: 40 });
+      expect(usePluginStore.getState().pluginTasks.legacy).toMatchObject({ trigger: 'manual', status: 'ok' });
     });
   });
 });

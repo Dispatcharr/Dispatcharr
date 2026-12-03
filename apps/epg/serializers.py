@@ -51,6 +51,15 @@ class EPGSourceSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not (user and getattr(user, 'is_authenticated', False) and is_admin_user(user)):
+            for field in ('url', 'username', 'custom_properties'):
+                data.pop(field, None)
+            data['last_message'] = (
+                'EPG refresh failed. Contact an administrator.'
+                if instance.status == 'error' else ''
+            )
         # Derive cron_expression from the linked PeriodicTask's crontab (single source of truth)
         # But first check if we have a transient _cron_expression (from create/update before signal runs)
         cron_expr = ''
@@ -219,8 +228,8 @@ class ProgramDetailSerializer(ProgramDataSerializer):
         data['icon'] = cp.get('icon')
         data['images'] = cp.get('images') or []
 
-        # SD poster: expose as absolute proxy URL so frontend/img tags never need SD auth.
-        # ``?v=`` tracks the sd_icon URI so nginx/browser caches bust when artwork changes.
+        # SD poster: absolute proxy URL so clients never need SD auth.
+        # ``?v=`` is a hash of the artwork URI. nginx caches on that hash.
         sd_icon = cp.get('sd_icon')
         if sd_icon:
             poster_path = sd_poster_proxy_path(obj.id, sd_icon)

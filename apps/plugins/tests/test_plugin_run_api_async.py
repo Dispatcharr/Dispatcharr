@@ -61,9 +61,9 @@ class PluginRunAPIViewAsyncTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            response.data, {"success": True, "status": "started", "task_id": "task-123"}
+            response.data, {"success": True, "status": "started", "task_id": "task-123", "trigger": "manual"}
         )
-        mock_record.assert_called_once_with("my-plugin", ANY, "slow", "Slow")
+        mock_record.assert_called_once_with("my-plugin", ANY, "slow", "Slow", trigger="manual")
         mock_apply_async.assert_called_once_with(
             args=["my-plugin", "slow", {}], queue="plugins", task_id=ANY
         )
@@ -98,6 +98,17 @@ class PluginRunAPIViewAsyncTests(TestCase):
         self.assertFalse(response.data["success"])
         self.assertEqual(response.data["task_id"], "task-789")
 
+    def test_non_async_returned_error_includes_result(self):
+        from apps.plugins.tasks import PluginActionResultError
+
+        result = {"status": "error", "message": "failed", "items": [1]}
+        async_result = MagicMock(id="task-456")
+        async_result.get.side_effect = PluginActionResultError("failed", result)
+        with patch("apps.plugins.tasks.run_plugin_action_task.apply_async", return_value=async_result):
+            response = self._post("quick")
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.data, {"success": False, "error": "failed", "result": result})
+
     def test_started_result_is_normalized(self):
         """A plugin can call context['dispatch_task'] itself from a
         non-async-flagged action's run() and return {"status": "started",
@@ -107,7 +118,23 @@ class PluginRunAPIViewAsyncTests(TestCase):
         async_result.get.return_value = {"status": "started", "task_id": "self-1"}
         with patch(
             "apps.plugins.tasks.run_plugin_action_task.apply_async", return_value=async_result
-        ):
+        ), patch("apps.plugins.task_history.get_task_history", return_value=[]):
             response = self._post("quick")
 
         self.assertEqual(response.data, {"success": True, "status": "started", "task_id": "self-1"})
+
+    def test_started_result_includes_recorded_trigger(self):
+        async_result = MagicMock(id="task-999")
+        async_result.get.return_value = {"status": "started", "task_id": "self-1"}
+        with patch(
+            "apps.plugins.tasks.run_plugin_action_task.apply_async", return_value=async_result
+        ), patch("apps.plugins.task_history.get_task_history", return_value=[
+            {"task_id": "other", "trigger": "manual"},
+            {"task_id": "self-1", "trigger": "action"},
+        ]) as history:
+            response = self._post("quick")
+
+        history.assert_called_once_with("my-plugin")
+        self.assertEqual(response.data, {
+            "success": True, "status": "started", "task_id": "self-1", "trigger": "action",
+        })

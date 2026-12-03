@@ -378,7 +378,7 @@ class OutputEPGXMLEscapingTest(OutputEndpointTestMixin, TestCase):
         epg_data = EPGData.objects.create(name="Station", epg_source=epg_source, tvg_id="station1")
         self._add_channel(
             channel_number=149.0,
-            name="Food Network",
+            name="Test Network",
             tvg_id="station1",
             epg_data=epg_data,
         )
@@ -410,6 +410,41 @@ class OutputEPGXMLEscapingTest(OutputEndpointTestMixin, TestCase):
 
         self.assertLess(content.find('<title>First</title>'), content.find('<title>Second</title>'))
         self.assertLess(content.find('<title>Second</title>'), content.find('<title>Third</title>'))
+
+    def test_stored_dates_are_written_as_is(self):
+        """Dates are stored in XMLTV form at ingest, so output writes them unchanged."""
+        from django.utils import timezone
+
+        epg_source = EPGSource.objects.create(name="SD EPG", source_type="xmltv")
+        epg_data = EPGData.objects.create(name="SD Station", epg_source=epg_source, tvg_id="sd.station")
+        self._add_channel(channel_number=150.0, name="SD Channel", tvg_id="sd.station", epg_data=epg_data)
+        now = timezone.now()
+        ProgramData.objects.create(
+            epg=epg_data,
+            start_time=now + timedelta(hours=1),
+            end_time=now + timedelta(hours=2),
+            title="Rerun",
+            tvg_id="sd.station",
+            custom_properties={
+                "date": "20251115",
+                "previously_shown": True,
+                "previously_shown_details": {"start": "20251115"},
+            },
+        )
+        ProgramData.objects.create(
+            epg=epg_data,
+            start_time=now + timedelta(hours=2),
+            end_time=now + timedelta(hours=3),
+            title="Movie",
+            tvg_id="sd.station",
+            custom_properties={"date": "2024"},
+        )
+
+        content = _response_text(self.client.get(self._epg_url("tvg_id_source=tvg_id&days=7")))
+
+        self.assertIn("<date>20251115</date>", content)
+        self.assertIn('<previously-shown start="20251115" />', content)
+        self.assertIn("<date>2024</date>", content)
 
     def test_override_epg_change_invalidates_xmltv_chunk_cache(self):
         """

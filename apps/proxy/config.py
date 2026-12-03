@@ -7,6 +7,7 @@ class BaseConfig:
     CHUNK_SIZE = 8192
     CLIENT_POLL_INTERVAL = 0.1
     MAX_RETRIES = 3
+    STREAM_RETRY_TIMEOUT = 3
     RETRY_WINDOW_SECONDS = 1800  # Reset retry counter after this long without a failure
     STABLE_CONNECTION_THRESHOLD = 30  # Seconds of uptime before switch rotation state resets
     RETRY_WAIT_INTERVAL = 0.5  # seconds to wait between retries
@@ -17,7 +18,7 @@ class BaseConfig:
     MAX_STREAM_SWITCHES = 10  # Maximum number of stream switch attempts before giving up
     FAILOVER_ROTATION_COOLDOWN = 60 # Wait this long after exhausting all streams before wrapping back to the top.
     BUFFER_CHUNK_SIZE = 188 * 1361  # ~256KB
-    BUFFERING_TIMEOUT = 15  # Seconds to wait for buffering before switching streams
+    BUFFERING_TIMEOUT = 15  # Seconds to wait in buffering before switching streams
     BUFFER_SPEED = 1 # What speed to condsider the stream buffering, 1x is normal speed, 2x is double speed, etc.
 
     # Cache for proxy settings (class-level, shared across all instances).
@@ -54,14 +55,19 @@ class BaseConfig:
             return {
                 "buffering_timeout": 15,
                 "buffering_speed": 1.0,
+                "experimental_ingest_buffer": True,
                 "redis_chunk_ttl": 60,
                 "channel_shutdown_delay": 0,
                 "channel_init_grace_period": 60,
                 "channel_client_wait_period": 5,
-                "new_client_behind_seconds": 5,
+                "new_client_behind_seconds": 6,
+                "init_min_buffer_seconds": 2,
+                "init_buffer_max_wait_seconds": 3,
                 "stream_startup_timeout": 8,
                 "connection_timeout": 10,
                 "validate_redirect_urls": True,
+                "max_retries": 3,
+                "stream_retry_timeout": 3,
             }
 
         finally:
@@ -100,7 +106,11 @@ class TSConfig(BaseConfig):
     # Buffer settings
     INITIAL_BEHIND_CHUNKS = 4  # How many chunks behind to start a client (4 chunks = ~1MB)
     CHUNK_BATCH_SIZE = 5       # How many chunks to fetch in one batch
-    NEW_CLIENT_BEHIND_SECONDS = 5  # Start new clients this many seconds behind live (0 = start at live)
+    NEW_CLIENT_BEHIND_SECONDS = 6  # Start new clients this many seconds behind live (0 = start at live)
+    # Experimental init: wait for at least this much stream time before promoting.
+    INIT_MIN_BUFFER_SECONDS = 2
+    # After min is met, wait this long (wall clock) for the full New Client Buffer.
+    INIT_BUFFER_MAX_WAIT_SECONDS = 3
     KEEPALIVE_INTERVAL = 0.5   # Seconds between keepalive packets when at buffer head
     # Chunk read timeout
     CHUNK_TIMEOUT = 5        # Seconds to wait for each chunk read
@@ -160,6 +170,12 @@ class TSConfig(BaseConfig):
         return settings.get("buffering_speed", 1.0)
 
     @classmethod
+    def get_experimental_ingest_buffer(cls):
+        """Use MPEG-TS ingest buffer detection instead of FFmpeg speed."""
+        settings = cls.get_proxy_settings()
+        return bool(settings.get("experimental_ingest_buffer", True))
+
+    @classmethod
     def get_channel_init_grace_period(cls):
         """Max seconds to wait for initial buffer fill during channel startup."""
         settings = cls.get_proxy_settings()
@@ -170,6 +186,20 @@ class TSConfig(BaseConfig):
         """Seconds to keep a ready channel alive waiting for the first client to connect."""
         settings = cls.get_proxy_settings()
         return settings.get("channel_client_wait_period", 5)
+
+    @classmethod
+    def get_init_min_buffer_seconds(cls):
+        """Minimum stream-time seconds before experimental channel init may promote."""
+        settings = cls.get_proxy_settings()
+        return settings.get("init_min_buffer_seconds", cls.INIT_MIN_BUFFER_SECONDS)
+
+    @classmethod
+    def get_init_buffer_max_wait_seconds(cls):
+        """Wall-clock seconds to wait for full New Client Buffer after min is met."""
+        settings = cls.get_proxy_settings()
+        return settings.get(
+            "init_buffer_max_wait_seconds", cls.INIT_BUFFER_MAX_WAIT_SECONDS
+        )
 
     @classmethod
     def get_validate_redirect_urls(cls):
@@ -188,6 +218,18 @@ class TSConfig(BaseConfig):
         """Seconds without data from an active stream before marking it unhealthy."""
         settings = cls.get_proxy_settings()
         return settings.get("connection_timeout", cls.CONNECTION_TIMEOUT)
+
+    @classmethod
+    def get_max_retries(cls):
+        """Get maximum retry attempts from database or default"""
+        settings = cls.get_proxy_settings()
+        return settings.get("max_retries", 3)
+
+    @classmethod
+    def get_stream_retry_timeout(cls):
+        """Get stream connection retry timeout from database or default"""
+        settings = cls.get_proxy_settings()
+        return settings.get("stream_retry_timeout", 3)
 
     # Dynamic property access for these settings
     @property
@@ -213,3 +255,11 @@ class TSConfig(BaseConfig):
     @property
     def VALIDATE_REDIRECT_URLS(self):
         return self.get_validate_redirect_urls()
+
+    @property
+    def MAX_RETRIES(self):
+        return self.get_max_retries()
+
+    @property
+    def STREAM_RETRY_TIMEOUT(self):
+        return self.get_stream_retry_timeout()

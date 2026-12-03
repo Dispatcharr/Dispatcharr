@@ -4,6 +4,7 @@ import ProgramDetailModal from '../ProgramDetailModal';
 import API from '../../api';
 import useVideoStore from '../../store/useVideoStore';
 import useSettingsStore from '../../store/settings';
+import { useDateTimeFormat } from '../../utils/dateTimeUtils.js';
 
 vi.mock('../../api');
 vi.mock('../../store/useVideoStore');
@@ -20,7 +21,10 @@ vi.mock('../../utils/dateTimeUtils.js', () => ({
   format: vi.fn(() => '12:00 PM'),
   initializeTime: vi.fn((v) => v),
   diff: vi.fn(() => 60),
-  useDateTimeFormat: vi.fn(() => ({ timeFormat: 'h:mm A' })),
+  useDateTimeFormat: vi.fn(() => ({
+    timeFormat: 'h:mm A',
+    dateYearFormat: 'MMM D, YYYY',
+  })),
 }));
 
 vi.mock('../../utils/guideUtils', () => ({
@@ -89,6 +93,7 @@ describe('ProgramDetailModal', () => {
 
   const baseChannel = {
     id: 'ch-1',
+    uuid: 'uuid-amc',
     name: 'AMC',
     channel_number: 4,
     logo: { url: 'http://logo.test/amc.png' },
@@ -96,6 +101,10 @@ describe('ProgramDetailModal', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useDateTimeFormat.mockReturnValue({
+      timeFormat: 'h:mm A',
+      dateYearFormat: 'MMM D, YYYY',
+    });
     useVideoStore.mockImplementation((selector) =>
       selector({ showVideo: vi.fn() })
     );
@@ -255,6 +264,19 @@ describe('ProgramDetailModal', () => {
     );
 
     expect(screen.getByText('Watch Live')).toBeInTheDocument();
+  });
+
+  it('hides Watch Live when the channel has no uuid', () => {
+    render(
+      <ProgramDetailModal
+        program={baseProgram}
+        channel={{ ...baseChannel, uuid: undefined }}
+        opened={true}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByText('Watch Live')).not.toBeInTheDocument();
   });
 
   it('hides Watch Live button for non-live programs', async () => {
@@ -445,6 +467,107 @@ describe('ProgramDetailModal', () => {
         'href',
         'https://www.imdb.com/title/tt0903747'
       );
+    });
+  });
+
+  describe('guide dates', () => {
+    const renderModal = () =>
+      render(
+        <ProgramDetailModal
+          program={baseProgram}
+          channel={baseChannel}
+          opened={true}
+          onClose={vi.fn()}
+        />
+      );
+
+    it('shows XMLTV timestamps as dates instead of raw digits', async () => {
+      API.getProgramDetail.mockResolvedValue({
+        is_previously_shown: true,
+        production_date: '20060112060000 +0000',
+        original_air_date: '20240111000000',
+      });
+
+      renderModal();
+
+      await waitFor(() => {
+        expect(screen.getByText('Jan 12, 2006')).toBeInTheDocument();
+      });
+      expect(screen.getByText('Jan 11, 2024')).toBeInTheDocument();
+      expect(screen.queryByText(/20060112060000/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/20240111000000/)).not.toBeInTheDocument();
+    });
+
+    it('shows dashed dates from older rows the same way', async () => {
+      API.getProgramDetail.mockResolvedValue({
+        is_previously_shown: true,
+        production_date: '2013-07-04',
+        original_air_date: '2013-07-04',
+      });
+
+      renderModal();
+
+      await waitFor(() => {
+        expect(screen.getByText(/First aired:/)).toBeInTheDocument();
+      });
+      expect(screen.getAllByText('Jul 4, 2013')).toHaveLength(2);
+    });
+
+    it('shows a bare production year as the year', async () => {
+      API.getProgramDetail.mockResolvedValue({
+        is_previously_shown: true,
+        production_date: '2006',
+      });
+
+      renderModal();
+
+      await waitFor(() => {
+        expect(screen.getByText('2006')).toBeInTheDocument();
+      });
+      expect(screen.queryByText(/Original Air:/)).not.toBeInTheDocument();
+    });
+
+    it('uses the date format from the user settings', async () => {
+      useDateTimeFormat.mockReturnValue({
+        timeFormat: 'HH:mm',
+        dateYearFormat: 'YYYY-MM-DD',
+      });
+      API.getProgramDetail.mockResolvedValue({
+        original_air_date: '20240111000000',
+      });
+
+      renderModal();
+
+      await waitFor(() => {
+        expect(screen.getByText('2024-01-11')).toBeInTheDocument();
+      });
+    });
+
+    it('only shows First aired for programmes that were shown before', async () => {
+      API.getProgramDetail.mockResolvedValue({
+        is_previously_shown: false,
+        production_date: '20060112',
+        original_air_date: '20240111',
+      });
+
+      renderModal();
+
+      await waitFor(() => {
+        expect(screen.getByText(/Original Air:/)).toBeInTheDocument();
+      });
+      expect(screen.queryByText(/First aired:/)).not.toBeInTheDocument();
+    });
+
+    it('shows a value it does not recognise as received', async () => {
+      API.getProgramDetail.mockResolvedValue({
+        original_air_date: 'Spring 1999',
+      });
+
+      renderModal();
+
+      await waitFor(() => {
+        expect(screen.getByText('Spring 1999')).toBeInTheDocument();
+      });
     });
   });
 });

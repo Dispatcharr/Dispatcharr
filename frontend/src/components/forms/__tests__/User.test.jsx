@@ -6,6 +6,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../../../constants', () => ({
   USER_LEVELS: { ADMIN: 1, STREAMER: 2, USER: 3 },
   USER_LEVEL_LABELS: { 1: 'Admin', 2: 'Streamer', 3: 'User' },
+  OUTPUT_FORMAT_OPTIONS: [
+    { value: 'mpegts', label: 'MPEG-TS' },
+    { value: 'fmp4', label: 'fMP4 (fragmented MP4)' },
+    { value: 'hls', label: 'HLS' },
+  ],
 }));
 
 // ── Store mocks ────────────────────────────────────────────────────────────────
@@ -657,6 +662,18 @@ describe('User', () => {
   // ── API key generation ────────────────────────────────────────────────────────
 
   describe('API key generation', () => {
+    it('does not offer API key generation for an unsaved new user', () => {
+      setupMocks({ authUser: makeAdminUser() });
+      render(<User isOpen={true} onClose={vi.fn()} />);
+
+      expect(screen.queryByText('Generate API Key')).not.toBeInTheDocument();
+      expect(screen.queryByText('Revoke API Key')).not.toBeInTheDocument();
+      expect(
+        screen.getByText('Save the user first to generate an API key.')
+      ).toBeInTheDocument();
+      expect(UserUtils.generateApiKey).not.toHaveBeenCalled();
+    });
+
     it('shows "Generate API Key" when no key exists', () => {
       setupMocks({ authUser: makeAdminUser() });
       render(

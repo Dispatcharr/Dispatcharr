@@ -35,6 +35,13 @@ class UpdateChannelMembershipAuthTests(TestCase):
             user_level=User.UserLevel.STANDARD,
         )
 
+        self.streamer = User.objects.create_user(
+            username="profile_streamer",
+            password="testpass123",
+            user_level=User.UserLevel.STREAMER,
+        )
+        self.streamer.channel_profiles.add(self.owner_profile)
+
         self.admin = User.objects.create_user(
             username="profile_admin",
             password="testpass123",
@@ -82,6 +89,18 @@ class UpdateChannelMembershipAuthTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.owner_membership.refresh_from_db()
         self.assertTrue(self.owner_membership.enabled)
+
+    def test_streamer_cannot_modify_assigned_profile_membership(self):
+        self.client.force_authenticate(user=self.streamer)
+        response = self.client.patch(
+            self._url(self.owner_profile.id),
+            {"enabled": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.owner_membership.refresh_from_db()
+        self.assertFalse(self.owner_membership.enabled)
 
     def test_admin_can_modify_any_profile_membership(self):
         self.client.force_authenticate(user=self.admin)

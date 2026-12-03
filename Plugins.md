@@ -116,9 +116,11 @@ The directory name (lowercased, spaces as `_`) is used as the registry key. Plug
 
 ## Discovery & Lifecycle
 
-- Discovery runs at server startup and on-demand when:
-  - Fetching the plugins list from the UI
-  - Hitting `POST /api/plugins/plugins/reload/`
+- Discovery runs at server startup. The plugins list uses cached discovery, so
+  after copying or removing a plugin folder, reload plugins in the UI or call
+  `POST /api/plugins/plugins/reload/` to rescan the directory.
+- A directory needs `plugin.py` or `__init__.py`; a manifest alone is not enough.
+  Database records whose plugin files are missing can still appear as missing.
 - The loader reads `plugin.json` for metadata without executing plugin code.
 - Plugin code is only imported and instantiated when the plugin is enabled.
 - Metadata (name, version, description) and a per-plugin settings JSON are stored in the DB.
@@ -193,7 +195,7 @@ If `plugin.json` is missing or invalid, the plugin is treated as **legacy**:
   - Unknown/future capability ids are ignored gracefully by older Dispatcharr builds; the registry is intentionally extensible.
 - Declaring `background_tasks` shows users an itemized capability prompt the first time they enable your plugin.
 - **`context["dispatch_task"]` is enforced for manifest version 2 and later:** calling it without the plugin having the `background_tasks` capability (declared directly, or implied by any `async: true` action) raises a `PermissionError`, surfaced to the caller as a 403. Versions `0` and `1` remain non-enforcing during the transition period. Manifest `async: true` actions never hit this check, since the capability is always inferred for them automatically.
-- **Plugin directories:** `context["code_dir"]` is the installed plugin code directory. `context["data_dir"]` is the version-stable durable-data directory under `_data/<canonical-plugin-id>`. Managed plugins use their repository slug as the canonical, version-free ID; unmanaged plugins use their version-free plugin key. Both paths are available in `run()`, `stop()`, and leadership hooks, so plugins never need to derive them themselves.
+- **Plugin directories:** `context["code_dir"]` is the installed plugin code directory. `context["data_dir"]` is the version-stable durable-data directory under `_data/<canonical-plugin-id>`. Managed plugins use their repository slug as the canonical, version-free ID; unmanaged plugins use their version-free plugin key, or retain their slug if previously managed. Both paths are available in `run()`, `stop()`, and leadership hooks, so plugins never need to derive them themselves.
 
   ```python
   import os
@@ -205,6 +207,12 @@ If `plugin.json` is missing or invalid, the plugin is treated as **legacy**:
   ```
 
   For example, a plugin installed at `/data/plugins/example_plugin_1_2_3/` with canonical ID `example_plugin` receives `/data/plugins/_data/example_plugin/`. Writes to other directories, such as `/tmp/output.json`, still require `filesystem_write`.
+
+  Dispatcharr creates the data directory when it builds a runtime or leadership context, not when it discovers or imports the plugin. Do not assume the directory exists at module import time or in `Plugin.__init__()`. The directory survives plugin updates. On uninstall, an empty data directory is removed automatically; if it contains data, the user can keep it for a future reinstall or explicitly delete it.
+
+  Plugins can optionally define `get_fields(self, context)` to build fields at discovery time. Its context contains `settings`, `data_dir`, `code_dir`, `logger`, and `dispatcharr`. Settings are the saved values before field defaults are merged. The data directory may not exist yet. When present, `get_fields` takes precedence over the `fields` attribute; an empty result falls back to manifest fields. Fields are rebuilt on discovery or reload, not automatically when a catalog changes.
+
+  `context["dispatcharr"]["directories"]` provides the watched `logos`, `m3u`, and `epg` paths. `context["dispatcharr"]["ensure_directory"](name)` creates a named watched directory on demand and returns its path. `context["dispatcharr"]["remove_directory"](path)` removes a directory tree beneath the plugin data directory or a watched directory; it rejects the roots themselves, paths outside them, and symlink traversal. A missing target raises `FileNotFoundError`. Plugins must still check that shared-directory content belongs to them before removing it. Shared directory creation and deletion require `filesystem_write` for manifest version 2 or later; versions 0 and 1 remain advisory. Runtime helpers stop working when their loaded plugin instance is replaced or removed. Discovery helpers expire when `get_fields` returns. These helpers do not make the plugin sandbox an isolation boundary.
 
 ---
 
@@ -231,6 +239,18 @@ Dispatcharr records the Celery tasks your plugin registers in its own modules (`
 Deleting a plugin keeps shared interval and crontab definitions. These do not run without a `PeriodicTask` row.
 
 ### Settings Schema
+Settings features are versioned by `manifest_version`, including fields provided
+by `fields` or `get_fields`. Version 0 supports the legacy types `boolean`,
+`number`, `string`, `text`, `select`, and `info`. Version 1 or later is required
+for `multiselect`, `section`, `table`, and `file`, and for the `section`,
+`collapsed`, `columns`, `accept`, `max_size`, and `rows` field attributes.
+Unsupported types are ignored, while unsupported attributes are removed and the
+remaining field is retained. Dispatcharr logs a warning for each. Set
+`manifest_version` in `plugin.json` even when defining fields in Python. Version
+2 also enables the runtime guards described above. Discovery does not remove
+saved settings, but saving settings can drop values for fields omitted by the
+version policy. Set the correct manifest version before saving.
+
 Supported field `type`s:
 - `boolean`
 - `number`
@@ -251,6 +271,7 @@ Common field keys:
 - `help_text` / `description` (str, optional): Shown under the control.
 - `placeholder` (str, optional): Placeholder text for inputs.
 - `input_type` (str, optional): For `string` fields, set to `"password"` to mask input.
+- `rows` (positive int, optional): Initial visible height of a `text` field in lines. Defaults to 4.
 - `options` (list, for `select`/`multiselect`): List of `{value, label}`.
 - `section` (str, optional): The `id` of a `section` field this field belongs to. If it names a section that isn't declared, the field renders ungrouped rather than being hidden.
 - `columns` (list, for `table`): See "Table Fields" below.
@@ -270,6 +291,7 @@ Group related fields into collapsible sections by declaring a `section`-type mar
 
 ```json
 {
+  "manifest_version": 1,
   "fields": [
     { "id": "enabled", "label": "Enable plugin", "type": "boolean" },
 
@@ -311,8 +333,9 @@ A `file` field lets the user upload a file (e.g. a config, cert, or overlay imag
 
 Server-side, for safety:
 - Only a fixed extension allowlist is accepted (config/text formats, certs, and common image formats). Script/executable extensions are always rejected.
-- The upload is written under a dedicated `uploads/<field_id>/` subdirectory inside the plugin's own directory, never into the plugin's root, so it can never overwrite `plugin.py`, `plugin.json`, or `__init__.py`.
-- Re-uploading to the same field replaces the previous file. Uninstalling the plugin removes the file along with the rest of the plugin's directory.
+- The upload is written under `_uploads/<field_id>/` in the plugin's durable `data_dir`, separate from its code. The `_uploads` directory is reserved for Dispatcharr-managed files.
+- Re-uploading to the same field replaces the previous file. Uploads survive plugin updates and follow the keep-or-delete data choice when uninstalling.
+- Uploads created before this change are not moved automatically and may need to be uploaded again after an update.
 
 ```json
 {
@@ -388,7 +411,13 @@ class Plugin:
 
 **Manifest version 2 and later require the capability.** Unlike `background_tasks`, nothing about `on_leader_acquired` can be inferred from the rest of the manifest, so version `2` plugins without `persistent_service` are skipped by leader election: `on_leader_acquired` is never called. Versions `0` and `1` remain non-enforcing during the transition period. Declaring the capability shows users an itemized capability prompt the first time they enable your plugin, the same as `background_tasks` (see `manifest_version` and `capabilities`, above).
 
-Dispatcharr elects one process per plugin using a Redis lease (30s TTL, renewed every 10s). If the leader process dies, another takes over within about 30s. The `context` passed here is lighter than `run()`'s: `settings` (a snapshot from discovery time, not a live read), `code_dir`, `data_dir`, and `logger`, with no `actions`.
+Dispatcharr elects one process per plugin using a Redis lease (30s TTL, renewed every 10s). If the leader process dies, another takes over within about 30s. The `context` passed here includes `settings` (a snapshot from discovery time), `code_dir`, `data_dir`, `logger`, `actions`, and dispatch helpers. Call `context["get_settings"]()` to read current settings and field defaults on demand. This reads the database and can raise if the plugin has been deleted.
+
+Leader services may call `context["dispatch_scheduled_task"](action_id, params)` to queue one of their own declared actions and label the run as scheduled in task history. It requires the same `background_tasks` capability as `dispatch_task` and checks local leadership at dispatch. This check is not a fencing guarantee. Scheduled runs may overlap, and already dispatched work continues after leadership changes. A queued action checks whether the plugin is still enabled when it starts; disabling a plugin does not forcibly stop an already running action.
+
+If a service exits unexpectedly or raises, the leader loop reports its state and releases leadership. The local process waits before attempting to reacquire leadership, with backoff on repeated failures. Another worker may take over sooner. A service that ignores its stop event can outlive the stop timeout, so plugins must make external effects safe against overlap; the lease does not provide fencing.
+
+The admin-only `GET /api/plugins/plugins/<key>/service-health/` endpoint reports the latest lease-owned service state and failure count when available. Records expire, and `unknown` means no current health information is available, not necessarily that the service is stopped. If the Redis client is unavailable, the existing fallback can elect a leader in every process; a Redis command failure instead causes acquisition or renewal to fail.
 
 Use `context["start_service"](target, name=None)` to start exactly one persistent service. Dispatcharr owns its native OS thread and gives `target` one argument, a `threading.Event` named `stop_event`. Check or wait on that event frequently and release sockets and external resources promptly when it is set. Dispatcharr signals it and waits briefly for the thread whenever leadership is lost, the plugin is disabled or reloaded, or the worker shuts down.
 
@@ -412,6 +441,27 @@ Each action is a dict:
 - `async` (bool, optional): See "Long-Running Actions" below.
 
 Clicking an action calls your plugin’s `run(action, params, context)` and shows a notification with the result or error.
+
+For queued actions, a returned dictionary can report its outcome with `status`:
+
+- `{"status": "ok", "message": "Completed"}` reports success. Normal returns without an error or partial status also report success.
+- `{"status": "error", "message": "Scan failed"}` marks the task as failed. Use `error` or `message` to provide a reason; `error` takes precedence. The returned dictionary is retained in task history. Raising an exception also fails the task.
+- `{"status": "partial", "message": "Some items could not be scanned"}` records a distinct warning outcome without failing the Celery task. Include a message to explain what needs attention.
+
+These outcomes apply to both awaited manual actions and background plugin actions. Returned results are available to awaited actions and retained in background task history for all outcomes, including plugin-returned errors. JSON-serializable results can be downloaded from run history as JSON, subject to the retention limits below. An exception without a returned result does not produce a result file.
+
+Action results must be JSON serializable. An invalid result fails the task and is not retained. An awaited action returning `status: error` responds with HTTP 500 and includes its returned dictionary in the `result` field alongside `success: false` and `error`.
+
+An action can request a refresh in its returned dictionary:
+
+```python
+return {"status": "ok", "message": "Updated", "_dispatcharr": {"refresh": "ui"}}
+# Or use "plugin" instead of "ui" to reload the plugin as well.
+```
+
+`ui` fetches current plugin metadata and settings; it does not rebuild discovery-time `get_fields` values. Unsaved edits to individual settings remain staged over the refreshed values. If both the user and server changed the same setting, the unsaved edit wins until saved or discarded. `plugin` reloads the plugin on the worker after the action returns, then refreshes the UI. Other workers pick up the reload on their next discovery. Reload runs stop hooks and affects persistent services, just like a manual reload. Explicit single-plugin reloads wait for active actions and other explicit reloads across workers sharing the plugin directory. Queued actions do not count as active. These directives apply to successful and partial results, including background actions, but not errors. If the requested reload fails, the task reports an error even though the action has already run.
+
+Background history records the trigger as `manual`, `action`, `schedule`, or `event`; older records can be `unknown`. Set `PLUGIN_TASK_HISTORY_MAX_ENTRIES` to adjust retention per plugin (default 50, maximum 5000) and `PLUGIN_TASK_HISTORY_TTL_SECONDS` to adjust expiry (default seven days, maximum 90 days). Values are clamped to at least 1. The task history endpoint accepts an optional `trigger` query parameter with one of these values.
 
 ### Long-Running Actions (Async Dispatch)
 
@@ -502,6 +552,7 @@ Normal ORM work in `run()` and `stop()` is cleaned up by Dispatcharr. Threads or
 - Update settings: `POST /api/plugins/plugins/<key>/settings/` with `{"settings": {...}}`
 - Run action: `POST /api/plugins/plugins/<key>/run/` with `{"action": "id", "params": {...}}`
 - Enable/disable: `POST /api/plugins/plugins/<key>/enabled/` with `{"enabled": true|false}`
+- Uninstall: `DELETE /api/plugins/plugins/<key>/delete/`. If saved plugin data is nonempty and no choice was supplied, the endpoint returns HTTP 409 with `{"success": false, "data_confirmation_required": true}` without uninstalling. Retry with a JSON body of `{"data_action": "keep"}` to retain the data or `{"data_action": "delete"}` to remove it. Empty data directories are removed automatically.
 
 Notes:
 - When disabled, a plugin cannot run actions; backend returns HTTP 403.

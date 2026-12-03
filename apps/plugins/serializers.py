@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from .field_versions import FIELD_TYPE_VERSIONS
 from .models import PluginRepo
 
 
@@ -37,7 +38,7 @@ class PluginTableColumnSerializer(serializers.Serializer):
 class PluginFieldSerializer(serializers.Serializer):
     id = serializers.CharField()
     label = serializers.CharField(required=False, allow_blank=True)
-    type = serializers.ChoiceField(choices=["string", "number", "boolean", "select", "multiselect", "text", "info", "section", "table", "file"])
+    type = serializers.ChoiceField(choices=list(FIELD_TYPE_VERSIONS))
     default = serializers.JSONField(required=False)
     help_text = serializers.CharField(required=False, allow_blank=True)
     description = serializers.CharField(required=False, allow_blank=True)
@@ -53,6 +54,7 @@ class PluginFieldSerializer(serializers.Serializer):
     columns = PluginTableColumnSerializer(many=True, required=False)
     accept = serializers.CharField(required=False, allow_blank=True)
     max_size = serializers.IntegerField(required=False)
+    rows = serializers.IntegerField(required=False, min_value=1)
 
 
 class PluginCapabilitySerializer(serializers.Serializer):
@@ -106,8 +108,7 @@ class PluginRepoSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "name", "is_official", "signature_verified", "registry_url", "plugin_count", "last_fetched", "last_fetch_status", "created_at", "updated_at"]
 
     def get_registry_url(self, obj):
-        manifest = (obj.cached_manifest or {}).get("manifest", obj.cached_manifest or {})
-        return manifest.get("registry_url", "") or ""
+        return obj.registry_url
 
     def get_plugin_count(self, obj):
         manifest = (obj.cached_manifest or {}).get("manifest", obj.cached_manifest or {})

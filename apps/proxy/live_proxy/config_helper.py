@@ -53,7 +53,19 @@ class ConfigHelper:
         Loaded from DB proxy_settings so users can change it at runtime."""
         from apps.proxy.config import TSConfig
         settings = TSConfig.get_proxy_settings()
-        return settings.get('new_client_behind_seconds', 5)
+        return settings.get('new_client_behind_seconds', 6)
+
+    @staticmethod
+    def init_min_buffer_seconds():
+        """Minimum stream-time seconds before experimental channel init may promote."""
+        from apps.proxy.config import TSConfig
+        return TSConfig.get_init_min_buffer_seconds()
+
+    @staticmethod
+    def init_buffer_max_wait_seconds():
+        """Wall-clock seconds to wait for full New Client Buffer after min is met."""
+        from apps.proxy.config import TSConfig
+        return TSConfig.get_init_buffer_max_wait_seconds()
 
     @staticmethod
     def keepalive_interval():
@@ -78,7 +90,12 @@ class ConfigHelper:
     @staticmethod
     def max_retries():
         """Get maximum retry attempts"""
-        return ConfigHelper.get('MAX_RETRIES', 3)
+        return Config.get_max_retries()
+
+    @staticmethod
+    def stream_retry_timeout():
+        """Get stream connection retry timeout in seconds when profiles are at max connections."""
+        return Config.get_stream_retry_timeout()
 
     @staticmethod
     def retry_window_seconds():
@@ -124,6 +141,11 @@ class ConfigHelper:
     def buffering_speed():
         """Get buffering speed threshold"""
         return Config.get_buffering_speed()
+
+    @staticmethod
+    def experimental_ingest_buffer():
+        """True when MPEG-TS ingest buffer detection is enabled."""
+        return Config.get_experimental_ingest_buffer()
 
     @staticmethod
     def channel_init_grace_period():

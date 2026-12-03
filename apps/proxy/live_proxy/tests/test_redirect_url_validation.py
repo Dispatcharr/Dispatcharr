@@ -6,6 +6,17 @@ from django.http import HttpResponseRedirect
 from django.test import RequestFactory, SimpleTestCase
 
 from apps.channels.models import Channel
+from apps.proxy.live_proxy.url_utils import validate_stream_url
+
+
+class ValidateStreamUrlTests(SimpleTestCase):
+    def test_expands_random_user_agent(self):
+        with patch('apps.proxy.live_proxy.utils.secrets.token_hex', return_value='0123456789abcdef'), patch('apps.proxy.live_proxy.url_utils.requests.Session') as session:
+            session.return_value.head.return_value.status_code = 200
+            validate_stream_url('http://example.com/stream', 'Player/{rand}')
+        session.return_value.headers.update.assert_called_once_with({
+            'User-Agent': 'Player/0123456789abcdef', 'Connection': 'close',
+        })
 
 
 class StreamTsRedirectValidationTests(SimpleTestCase):

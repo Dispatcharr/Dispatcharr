@@ -3008,10 +3008,11 @@ class BulkDeleteLogosAPIView(APIView):
 
         for logo in logos_to_delete:
             # Handle file deletion for local files
-            if delete_files and logo.url and logo.url.startswith('/data/logos'):
+            local_path = resolve_safe_local_data_path(logo.url) if delete_files else None
+            if local_path:
                 try:
-                    if os.path.exists(logo.url):
-                        os.remove(logo.url)
+                    if os.path.exists(local_path):
+                        os.remove(local_path)
                         local_files_deleted += 1
                         logger.info(f"Deleted local logo file: {logo.url}")
                 except Exception as e:
@@ -3073,10 +3074,11 @@ class CleanupUnusedLogosAPIView(APIView):
         # Handle file deletion for local files if requested
         if delete_files:
             for logo in unused_logos:
-                if logo.url and logo.url.startswith('/data/logos'):
+                local_path = resolve_safe_local_data_path(logo.url)
+                if local_path:
                     try:
-                        if os.path.exists(logo.url):
-                            os.remove(logo.url)
+                        if os.path.exists(local_path):
+                            os.remove(local_path)
                             local_files_deleted += 1
                             logger.info(f"Deleted local logo file: {logo.url}")
                     except Exception as e:
@@ -3183,10 +3185,11 @@ class LogoViewSet(RawImageContentNegotiationMixin, viewsets.ModelViewSet):
         delete_file = request.query_params.get('delete_file', 'false').lower() == 'true'
 
         # Check if it's a local file that should be deleted
-        if delete_file and logo.url and logo.url.startswith('/data/logos'):
+        local_path = resolve_safe_local_data_path(logo.url) if delete_file else None
+        if local_path:
             try:
-                if os.path.exists(logo.url):
-                    os.remove(logo.url)
+                if os.path.exists(local_path):
+                    os.remove(local_path)
                     logger.info(f"Deleted local logo file: {logo.url}")
             except Exception as e:
                 logger.error(f"Failed to delete logo file {logo.url}: {str(e)}")
@@ -3460,7 +3463,7 @@ class GetChannelStreamStatsAPIView(APIView):
 
 
 class UpdateChannelMembershipAPIView(APIView):
-    permission_classes = [Authenticated]
+    permission_classes = [IsStandardUser]
 
     def patch(self, request, profile_id, channel_id):
         """Enable or disable a channel for a specific group"""
@@ -3936,7 +3939,7 @@ class RecordingViewSet(viewsets.ModelViewSet):
         is still running (or the MKV is not yet produced), it is redirected to
         the HLS playlist endpoint.
         """
-        if not network_access_allowed(request, "STREAMS"):
+        if not network_access_allowed(request, "STREAMS", request.user):
             return JsonResponse({"error": "Forbidden"}, status=403)
         recording, denied = self._playable_recording(request, pk)
         if denied is not None:
@@ -4029,7 +4032,7 @@ class RecordingViewSet(viewsets.ModelViewSet):
         to route through this endpoint so authentication and path isolation are
         preserved.
         """
-        if not network_access_allowed(request, "STREAMS"):
+        if not network_access_allowed(request, "STREAMS", request.user):
             return JsonResponse({"error": "Forbidden"}, status=403)
         recording, denied = self._playable_recording(request, pk)
         if denied is not None:

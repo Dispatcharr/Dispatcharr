@@ -14,7 +14,7 @@ from apps.m3u.connection_pool import (
     pool_has_capacity_for_profile,
     profile_available_for_channel_switch,
 )
-from .utils import get_logger
+from .utils import expand_random_user_agent, get_logger
 import requests
 
 logger = get_logger()
@@ -67,7 +67,9 @@ def get_stream_object(id: str):
     if m3u_profile_id is None:
         try:
             logger.info(f"Fetching channel ID {id}")
-            return get_object_or_404(Channel, uuid=id)
+            return get_object_or_404(
+                Channel.objects.select_related("override"), uuid=id
+            )
         except Exception:
             pass
     logger.info(f"Fetching stream hash {stream_key}")
@@ -722,6 +724,7 @@ def validate_stream_url(url, user_agent=None, timeout=(5, 5)):
         return True, url, 200, "Non-HTTP protocol (UDP/RTP/RTSP) - validation skipped"
 
     try:
+        user_agent = expand_random_user_agent(user_agent)
         # Create session with proper headers
         session = requests.Session()
         headers = {

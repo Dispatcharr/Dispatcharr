@@ -340,66 +340,71 @@ if [ "$DRI_DEVICES_FOUND" = true ]; then
     if [ -n "$GPU_MODEL" ]; then
         echo "🔍 GPU model: $GPU_MODEL"
     fi
+
+    # QSV in this image is oneVPL + libmfx-gen only (Gen12+). Legacy Media SDK is
+    # not shipped, so pre-Gen12 must use VAAPI (full-feature iHD).
+    INTEL_RECOMMENDED_DRIVER=""
+    INTEL_SUPPORTS_QSV=false
+    if [ "$INTEL_GPU_IN_LSPCI" = true ] && [ -n "${INTEL_MODEL:-$GPU_MODEL}" ]; then
+        _intel_model="${INTEL_MODEL:-$GPU_MODEL}"
+        # Short tokens are whole words so "Xeon" is not "Xe" and "DG1" is not "DG2".
+        # lspci often keeps only the text before '[' (CoffeeLake-S GT2, not the
+        # bracketed "UHD Graphics 630"), and older Xeon iGPUs have no codename at all.
+        if echo "$_intel_model" | grep -qiE \
+            '\bArc\b|Alchemist|Battlemage|\bXe\b|Tiger|Rocket|Alder|Raptor|Meteor|Arrow|Lunar|Panther|Nova|Bartlett|Twin.?Lake|\bDG1\b|\bDG2\b|\bSG1\b|Gen1[2-9]\b|\b1[1-4]th Gen|UHD Graphics (710|730|750|770)\b'; then
+            INTEL_RECOMMENDED_DRIVER="iHD"
+            INTEL_SUPPORTS_QSV=true
+        elif echo "$_intel_model" | grep -qiE \
+            'Broadwell|Skylake|Kaby|Coffee|Whiskey|Comet|Amber|Apollo|Gemini|Ice.?Lake|Jasper|Elkhart|Cannon|Gen8\b|Gen9\b|Gen1[01]\b|\b[5-9]th Gen|\b10th Gen|Xeon E3-1[25]00 v[4-6]|UHD Graphics (600|605|610|615|617|620|630)\b|HD Graphics P530\b|HD Graphics P630\b|HD Graphics (500|505|510|515|520|530|610|615|620|630)\b|HD Graphics (5500|5600|6000)\b|Iris Plus|Iris Pro 6200'; then
+            INTEL_RECOMMENDED_DRIVER="iHD"
+            INTEL_SUPPORTS_QSV=false
+        elif echo "$_intel_model" | grep -qiE \
+            'Haswell|Ivy|Sandy|Bay.?Trail|Cherry|Braswell|Gen[5-7]\b|\b[2-4](nd|rd|th) Gen|\b[2-4](nd|rd|th) Generation|Xeon E3-1200|HD Graphics (2000|2500|3000|4000|4200|4400|4600|5000|5100|5200)\b|HD Graphics P(4000|4600|4700)\b|Iris Pro 5200'; then
+            INTEL_RECOMMENDED_DRIVER="i965"
+            INTEL_SUPPORTS_QSV=false
+        else
+            INTEL_RECOMMENDED_DRIVER="unknown"
+            INTEL_SUPPORTS_QSV="maybe"
+        fi
+        unset _intel_model
+    fi
+
     # Check for LIBVA_DRIVER_NAME environment variable
     if [ -n "$LIBVA_DRIVER_NAME" ]; then
         echo "ℹ️ LIBVA_DRIVER_NAME is set to '$LIBVA_DRIVER_NAME'"
         echo "   Note: If you experience issues with hardware acceleration, try removing this"
         echo "   environment variable to let the system auto-detect the appropriate driver."
-    else
-        # Check if we can detect the GPU type
-        if command -v lspci >/dev/null 2>&1; then
-            echo "ℹ️ VAAPI driver auto-detection is usually reliable. Settings below only needed if you experience issues."
-
-            # Create variables to store recommended driver and supported methods
-            INTEL_RECOMMENDED_DRIVER=""
-            INTEL_SUPPORTS_QSV=false
-
-            # Use the Intel model information we already captured
-            if [ "$INTEL_GPU_IN_LSPCI" = true ] && [ -n "$INTEL_MODEL" ]; then
-                # Check for newer Intel generations that use iHD
-                if echo "$INTEL_MODEL" | grep -q -E "Arc|Xe|Alchemist|Tiger|Alder|Raptor|Meteor|Gen1[2-9]"; then
-                    echo "💡 Detected Intel GPU that supports iHD (e.g. Gen12+/Arc/Xe)"
-                    echo "   Recommended: LIBVA_DRIVER_NAME=iHD"
-                    echo "   Note: Only set this environment variable if hardware acceleration doesn't work by default"
-                    INTEL_RECOMMENDED_DRIVER="iHD"
-                    INTEL_SUPPORTS_QSV=true
-                elif echo "$INTEL_MODEL" | grep -q -E "Coffee|Whiskey|Comet|Gen11"; then
-                    echo "💡 Detected Intel GPU that supports both i965 and iHD (e.g. Gen9.5/Gen11)"
-                    echo "   Preferred: LIBVA_DRIVER_NAME=iHD"
-                    echo "   Recommended: Try i965 only if iHD has compatibility issues"
-                    echo "   Note: Only set this environment variable if hardware acceleration doesn't work by default"
-                    INTEL_RECOMMENDED_DRIVER="iHD"
-                    INTEL_SUPPORTS_QSV=true
-                elif echo "$INTEL_MODEL" | grep -q -E "Haswell|Broadwell|Skylake|Kaby"; then
-                    echo "💡 Detected Intel GPU that supports i965 (e.g. Gen9 and below)"
-                    echo "   Recommended: Set LIBVA_DRIVER_NAME=i965"
-                    echo "   Note: Only set this environment variable if hardware acceleration doesn't work by default"
-                    INTEL_RECOMMENDED_DRIVER="i965"
-                    # Older Intel GPUs support QSV through i965 driver but with more limitations
-                    INTEL_SUPPORTS_QSV=false
-                else
-                    # Generic Intel case - we're not fully confident in our recommendation
-                    echo "💡 Unable to definitively identify Intel GPU generation"
-                    echo "   Try auto-detection first (no environment variable)"
-                    echo "   If issues occur: Try LIBVA_DRIVER_NAME=iHD first (newer GPUs)"
-                    echo "   If that fails: Try LIBVA_DRIVER_NAME=i965 (older GPUs)"
-                    INTEL_RECOMMENDED_DRIVER="unknown" # Mark as unknown rather than assuming
-                    INTEL_SUPPORTS_QSV="maybe" # Mark as maybe instead of assuming true
-                fi
-            elif [ "$AMD_GPU_IN_LSPCI" = true ]; then
-                echo "💡 If auto-detection fails: Set LIBVA_DRIVER_NAME=radeonsi for AMD GPUs"
-                echo "   Note: Only set this environment variable if hardware acceleration doesn't work by default"
-            else
-                echo "ℹ️ Common VAAPI driver options if auto-detection fails:"
-                echo "   - For modern Intel GPUs (Gen12+/Arc/Xe): LIBVA_DRIVER_NAME=iHD"
-                echo "   - For older Intel GPUs: LIBVA_DRIVER_NAME=i965"
-                echo "   - For AMD GPUs: LIBVA_DRIVER_NAME=radeonsi"
-                echo "   Note: Only set these environment variables if hardware acceleration doesn't work by default"
-            fi
+    elif [ "$INTEL_GPU_IN_LSPCI" = true ]; then
+        echo "ℹ️ VAAPI driver auto-detection is usually reliable. Settings below only needed if you experience issues."
+        if [ "$INTEL_SUPPORTS_QSV" = true ]; then
+            echo "💡 Detected Intel GPU with iHD + QSV (Gen12+/Arc/Xe)"
+            echo "   Recommended: leave LIBVA_DRIVER_NAME unset (auto iHD)"
+            echo "   Only set LIBVA_DRIVER_NAME=iHD if auto-detection fails"
+        elif [ "$INTEL_RECOMMENDED_DRIVER" = "iHD" ]; then
+            echo "💡 Detected Intel GPU with iHD VAAPI (Gen8-Gen11)"
+            echo "   Recommended: leave LIBVA_DRIVER_NAME unset (auto iHD)"
+            echo "   QSV is not available on this generation in Dispatcharr"
+            echo "   (image ships oneVPL/libmfx-gen only; use VAAPI / h264_vaapi)"
+            echo "   Try LIBVA_DRIVER_NAME=i965 only if iHD fails"
+        elif [ "$INTEL_RECOMMENDED_DRIVER" = "i965" ]; then
+            echo "💡 Detected older Intel GPU (i965 VAAPI)"
+            echo "   Recommended: LIBVA_DRIVER_NAME=i965 if auto-detection fails"
+            echo "   QSV is not available in this image on pre-Gen12 hardware"
         else
-            echo "ℹ️ Intel/AMD GPU detected. Auto-detection should work in most cases."
-            echo "   If VAAPI doesn't work, you may need to set LIBVA_DRIVER_NAME manually."
+            echo "💡 Unable to definitively identify Intel GPU generation"
+            echo "   Try auto-detection first (no environment variable; prefers iHD)"
+            echo "   If issues occur: try LIBVA_DRIVER_NAME=iHD, then i965 on older GPUs"
+            echo "   QSV requires Gen12+ with the bundled oneVPL runtime"
         fi
+    elif [ "$AMD_GPU_IN_LSPCI" = true ]; then
+        echo "💡 If auto-detection fails: Set LIBVA_DRIVER_NAME=radeonsi for AMD GPUs"
+        echo "   Note: Only set this environment variable if hardware acceleration doesn't work by default"
+    elif [ "$DRI_DEVICES_FOUND" = true ]; then
+        echo "ℹ️ Common VAAPI driver options if auto-detection fails:"
+        echo "   - For Intel Gen8+ (including Gen9/9.5): LIBVA_DRIVER_NAME=iHD"
+        echo "   - For pre-Gen8 Intel GPUs: LIBVA_DRIVER_NAME=i965"
+        echo "   - For AMD GPUs: LIBVA_DRIVER_NAME=radeonsi"
+        echo "   Note: Only set these environment variables if hardware acceleration doesn't work by default"
     fi
 fi
 
@@ -688,14 +693,16 @@ elif [ "$DRI_DEVICES_FOUND" = true ]; then
 
             if [ "$INTEL_SUPPORTS_QSV" = true ] && echo "$COMPATIBLE_METHODS" | grep -q "qsv"; then
                 echo "✅ QSV acceleration: AVAILABLE"
-                echo "   Recommended for: Intel-specific optimized transcoding"
-                echo "   Works best with: $INTEL_RECOMMENDED_DRIVER driver"
+                echo "   Recommended for: Intel-specific optimized transcoding on Gen12+"
             elif [ "$INTEL_SUPPORTS_QSV" = true ]; then
-                echo "ℹ️ QSV acceleration: NOT DETECTED (may be available with proper configuration)"
-                echo "   Your Intel GPU supports QSV but it's not available in FFmpeg"
-                echo "   Check if FFmpeg is built with QSV support"
+                echo "ℹ️ QSV acceleration: NOT DETECTED (FFmpeg may lack libvpl/qsv)"
+                echo "   This GPU generation should support QSV with the bundled oneVPL runtime"
             elif [ "$INTEL_SUPPORTS_QSV" = "maybe" ]; then
-                echo "ℹ️ QSV acceleration: MAY BE AVAILABLE (depends on exact GPU model)"
+                echo "ℹ️ QSV acceleration: MAY BE AVAILABLE only on Gen12+ (oneVPL / libmfx-gen)"
+                echo "   Pre-Gen12 hosts should use VAAPI instead"
+            else
+                echo "ℹ️ QSV acceleration: NOT AVAILABLE on this Intel generation"
+                echo "   Dispatcharr ships oneVPL (Gen12+) only; use VAAPI instead"
             fi
         elif [ "$AMD_GPU_IN_LSPCI" = true ]; then
             echo "ℹ️ Recommended VAAPI driver for AMD GPUs: radeonsi"

@@ -24,7 +24,11 @@ import { useForm } from '@mantine/form';
 import useChannelsStore from '../../store/channels';
 import usePlaylistsStore from '../../store/playlists';
 import useOutputProfilesStore from '../../store/outputProfiles';
-import { USER_LEVEL_LABELS, USER_LEVELS } from '../../constants';
+import {
+  OUTPUT_FORMAT_OPTIONS,
+  USER_LEVEL_LABELS,
+  USER_LEVELS,
+} from '../../constants';
 import { DVR_ACCESS } from '../../utils/dvrAccess';
 import useAuthStore from '../../store/auth';
 import useSettingsStore from '../../store/settings';
@@ -240,8 +244,11 @@ const User = ({ user = null, isOpen, onClose }) => {
     );
   };
 
+  // Key endpoints fall back to the signed-in user when no user_id is sent, so
+  // only allow generate/revoke once the target user has been saved.
   const canGenerateKey =
-    authUser.user_level == USER_LEVELS.ADMIN || authUser.id === user?.id;
+    !!user?.id &&
+    (authUser.user_level == USER_LEVELS.ADMIN || authUser.id === user.id);
 
   const onGenerateKey = async () => {
     if (!canGenerateKey) {
@@ -532,11 +539,7 @@ const User = ({ user = null, isOpen, onClose }) => {
                   clearable
                   placeholder="System default"
                   disabled={!isAdmin}
-                  data={[
-                    { value: 'mpegts', label: 'MPEG-TS' },
-                    { value: 'fmp4', label: 'fMP4 (fragmented MP4)' },
-                    { value: 'hls', label: 'HLS' },
-                  ]}
+                  data={OUTPUT_FORMAT_OPTIONS}
                   {...form.getInputProps('output_format')}
                   key={form.key('output_format')}
                 />
@@ -565,6 +568,11 @@ const User = ({ user = null, isOpen, onClose }) => {
                   {...form.getInputProps('allowed_ips')}
                   key={form.key('allowed_ips')}
                 />
+              )}
+              {isAdmin && !user?.id && (
+                <Text size="sm" c="dimmed">
+                  Save the user first to generate an API key.
+                </Text>
               )}
               {canGenerateKey && (
                 <Stack gap="xs">

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useDisclosure, useElementSize, useMediaQuery } from '@mantine/hooks';
 import {
@@ -20,7 +20,7 @@ import {
 } from '@mantine/core';
 import { ArrowLeft, ChevronDown, Pin, PinOff, RefreshCw, RotateCw, Trash2 } from 'lucide-react';
 import { showNotification } from '../utils/notificationUtils.js';
-import { usePluginStore, needsCapabilityAck } from '../store/plugins.jsx';
+import { usePluginStore, needsCapabilityAck, refreshAfterPluginAction } from '../store/plugins.jsx';
 import useSettingsStore from '../store/settings.jsx';
 import useAuthStore from '../store/auth.jsx';
 import {
@@ -37,6 +37,7 @@ import ConfirmationDialog from '../components/ConfirmationDialog.jsx';
 import PluginEnableConfirmModal from '../components/PluginEnableConfirmModal.jsx';
 import PluginHeader from '../components/PluginHeader.jsx';
 import PluginDetailPanel from '../components/PluginDetailPanel.jsx';
+import usePluginPageScrollbarGutter from '../hooks/usePluginPageScrollbarGutter.js';
 import PluginFieldList from '../components/PluginFieldList.jsx';
 import { PluginActionList, PluginActionStatus, PluginTaskList } from '../components/PluginActionList.jsx';
 import API from '../api';
@@ -44,6 +45,17 @@ import './plugin-detail.css';
 
 // Stable fallback reference, see PluginCard.jsx.
 const EMPTY_PINNED_PLUGINS = [];
+
+function mergeUnsavedSettings(previous, current, next) {
+  const merged = { ...next };
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(current)])) {
+    if (Object.hasOwn(previous, key) === Object.hasOwn(current, key) &&
+        JSON.stringify(previous[key]) === JSON.stringify(current[key])) continue;
+    if (Object.hasOwn(current, key)) merged[key] = current[key];
+    else delete merged[key];
+  }
+  return JSON.stringify(merged) === JSON.stringify(current) ? current : merged;
+}
 
 /** Section heading with a collapse chevron, only interactive/collapsible
     in single-column mode, where a long section pushes everything below it
@@ -80,6 +92,7 @@ const CollapsibleHeading = ({ label, isSingleCol, opened, onToggle }) => (
 // switch instead, which resets everything at once and is far less fragile
 // than auditing every useState for a manual reset.
 export default function PluginDetail() {
+  usePluginPageScrollbarGutter();
   const { key } = useParams();
   return <PluginDetailForKey key={key} routeKey={key} />;
 }
@@ -108,6 +121,7 @@ function PluginDetailForKey({ routeKey: key }) {
   }, [key]);
 
   const [settings, setSettings] = useState(plugin?.settings || {});
+  const settingsBaseline = useRef(plugin?.settings || {});
   const [saving, setSaving] = useState(false);
   const [enabled, setEnabled] = useState(!!plugin?.enabled);
   const [runningActionId, setRunningActionId] = useState(null);
@@ -122,6 +136,7 @@ function PluginDetailForKey({ routeKey: key }) {
   const [installConfirmOpen, setInstallConfirmOpen] = useState(false);
   const [pendingInstallParams, setPendingInstallParams] = useState(null);
   const [uninstallConfirmOpen, setUninstallConfirmOpen] = useState(false);
+  const [dataConfirmOpen, setDataConfirmOpen] = useState(false);
   const [uninstalling, setUninstalling] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
@@ -143,7 +158,10 @@ function PluginDetailForKey({ routeKey: key }) {
   const hasPluginTasks = Object.keys(pluginTasks).length > 0;
 
   useEffect(() => {
-    setSettings(plugin?.settings || {});
+    const previous = settingsBaseline.current;
+    const next = plugin?.settings || {};
+    settingsBaseline.current = next;
+    setSettings((current) => mergeUnsavedSettings(previous, current, next));
     setEnabled(!!plugin?.enabled);
   }, [plugin?.key, plugin?.settings, plugin?.enabled]);
 
@@ -262,6 +280,7 @@ function PluginDetailForKey({ routeKey: key }) {
   }
 
   const missing = plugin.missing;
+  const safeModePaused = plugin.safe_mode_paused;
   const hasFields = !missing && enabled && plugin.fields?.length > 0;
   const hasActions = !missing && enabled && plugin.actions?.length > 0;
   const isSettingsDirty =
@@ -280,7 +299,8 @@ function PluginDetailForKey({ routeKey: key }) {
     isManaged &&
     !!plugin.version &&
     !!selectedVersion &&
-    compareVersions(selectedVersion, plugin.version) === 0;
+    compareVersions(selectedVersion, plugin.version) === 0 &&
+    !!detail?.manifest?.versions?.find((v) => v.version === selectedVersion)?.prerelease === !!plugin.installed_version_is_prerelease;
   const topControlCount = (isManaged ? 1 : 0) + 1 + (versionActionIsUninstall ? 0 : 1);
   const topControlWidth = topControlsWidth / topControlCount;
   const checkIconOnly = topControlWidth > 0 && topControlWidth < 82;
@@ -349,7 +369,8 @@ function PluginDetailForKey({ routeKey: key }) {
       setLastResult(null);
       if (isSettingsDirty) {
         try {
-          await updatePluginSettings(plugin.key, settings);
+          const saved = await updatePluginSettings(plugin.key, settings);
+          if (saved) usePluginStore.getState().updatePlugin(plugin.key, { settings });
         } catch {
           /* ignore, run anyway */
         }
@@ -361,6 +382,7 @@ function PluginDetailForKey({ routeKey: key }) {
           plugin: plugin.name,
           actionId: action.id,
           actionLabel: action.label,
+          trigger: resp.trigger,
         });
         showNotification({
           id: `plugin-task-${resp.task_id}`,
@@ -372,10 +394,11 @@ function PluginDetailForKey({ routeKey: key }) {
         });
       } else if (resp?.success) {
         setLastResult(resp.result || {});
-        showNotification({ title: plugin.name, message: resp.result?.message || 'Plugin action completed', color: 'green' });
+        refreshAfterPluginAction(resp.result);
+        showNotification({ title: plugin.name, message: resp.result?.message || 'Plugin action completed', color: resp.result?.status === 'partial' ? 'orange' : 'green' });
       } else {
         const err = resp?.error || 'Unknown error';
-        setLastResult({ error: err });
+        setLastResult(resp?.result || { error: err });
         showNotification({ title: `${plugin.name} error`, message: String(err), color: 'red' });
       }
     } finally {
@@ -464,10 +487,14 @@ function PluginDetailForKey({ routeKey: key }) {
     }
   };
 
-  const handleUninstall = async () => {
+  const handleUninstall = async (dataAction) => {
     setUninstalling(true);
     try {
-      const resp = await deletePluginByKey(plugin.key);
+      const resp = dataAction ? await deletePluginByKey(plugin.key, dataAction) : await deletePluginByKey(plugin.key);
+      if (resp?.data_confirmation_required) {
+        setDataConfirmOpen(true);
+        return;
+      }
       if (resp?.success) {
         usePluginStore.getState().removePlugin(plugin.key);
         showNotification({ title: plugin.name, message: 'Plugin deleted', color: 'green' });
@@ -538,7 +565,7 @@ function PluginDetailForKey({ routeKey: key }) {
                       size="xs"
                       value={enabled ? 'on' : 'off'}
                       onChange={(value) => handleEnableChange(value === 'on')}
-                      disabled={missing}
+                      disabled={missing || safeModePaused}
                       data={[
                         { label: 'Disabled', value: 'off' },
                         { label: 'Enabled', value: 'on' },
@@ -567,7 +594,7 @@ function PluginDetailForKey({ routeKey: key }) {
                       size="xs"
                       variant="default"
                       loading={reloadingCode}
-                      disabled={reloadingCode || missing}
+                      disabled={reloadingCode || missing || safeModePaused}
                       leftSection={!reloadIconOnly && <RotateCw size={14} />}
                       onClick={() => setReloadConfirmOpen(true)}
                       aria-label="Reload Plugin"
@@ -623,7 +650,7 @@ function PluginDetailForKey({ routeKey: key }) {
             {hasPluginTasks && (
               <Stack gap="sm">
                 <CollapsibleHeading
-                  label="Background Tasks"
+                  label="Tasks"
                   isSingleCol
                   opened={tasksOpened}
                   onToggle={toggleTasks}
@@ -801,6 +828,18 @@ function PluginDetailForKey({ routeKey: key }) {
         confirmLabel="Delete"
         loading={uninstalling}
       />
+      {dataConfirmOpen && <ConfirmationDialog
+        opened={dataConfirmOpen}
+        onClose={() => setDataConfirmOpen(false)}
+        onConfirm={(removeData) => { setDataConfirmOpen(false); handleUninstall(removeData ? 'delete' : 'keep'); }}
+        title="Plugin data found"
+        message="This plugin has saved data. Keep it for a future reinstall, or select the option below to permanently delete it."
+        confirmLabel="Uninstall"
+        showDeleteFileOption
+        deleteFileLabel="Also permanently delete saved plugin data"
+        loading={uninstalling}
+        zIndex={300}
+      />}
 
       <PluginEnableConfirmModal />
     </AppShellMain>

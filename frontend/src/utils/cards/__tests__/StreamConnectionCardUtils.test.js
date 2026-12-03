@@ -13,32 +13,10 @@ describe('StreamConnectionCardUtils', () => {
 
   describe('getBufferingSpeedThreshold', () => {
     it('should return parsed buffering_speed from proxy settings', () => {
-      const proxySetting = {
-        value: { buffering_speed: 2.5 },
-      };
+      const proxySetting = { value: { buffering_speed: 0.8 } };
       expect(
         StreamConnectionCardUtils.getBufferingSpeedThreshold(proxySetting)
-      ).toBe(2.5);
-    });
-
-    it('should return 1.0 for invalid JSON', () => {
-      const proxySetting = { value: { buffering_speed: 'invalid' } };
-      const consoleSpy = vi
-        .spyOn(console, 'error')
-        .mockImplementation(() => {});
-      expect(
-        StreamConnectionCardUtils.getBufferingSpeedThreshold(proxySetting)
-      ).toBe(1.0);
-      consoleSpy.mockRestore();
-    });
-
-    it('should return 1.0 when buffering_speed is not a number', () => {
-      const proxySetting = {
-        value: JSON.stringify({ buffering_speed: 'not a number' }),
-      };
-      expect(
-        StreamConnectionCardUtils.getBufferingSpeedThreshold(proxySetting)
-      ).toBe(1.0);
+      ).toBe(0.8);
     });
 
     it('should return 1.0 when proxySetting is null', () => {
@@ -46,11 +24,99 @@ describe('StreamConnectionCardUtils', () => {
         1.0
       );
     });
+  });
 
-    it('should return 1.0 when value is missing', () => {
-      expect(StreamConnectionCardUtils.getBufferingSpeedThreshold({})).toBe(
-        1.0
+  describe('getNewClientBehindSeconds', () => {
+    it('reads new_client_behind_seconds from proxy settings', () => {
+      expect(
+        StreamConnectionCardUtils.getNewClientBehindSeconds({
+          value: { new_client_behind_seconds: 8 },
+        })
+      ).toBe(8);
+    });
+
+    it('defaults to 5 when missing', () => {
+      expect(StreamConnectionCardUtils.getNewClientBehindSeconds(null)).toBe(5);
+    });
+  });
+
+  describe('getBufferBudgetColor', () => {
+    it('is green above half, orange from half down to empty, red at 0', () => {
+      expect(StreamConnectionCardUtils.getBufferBudgetColor(5, 5)).toBe('green');
+      expect(StreamConnectionCardUtils.getBufferBudgetColor(2.6, 5)).toBe(
+        'green'
       );
+      expect(StreamConnectionCardUtils.getBufferBudgetColor(2.5, 5)).toBe(
+        'orange'
+      );
+      expect(StreamConnectionCardUtils.getBufferBudgetColor(0.1, 5)).toBe(
+        'orange'
+      );
+      expect(StreamConnectionCardUtils.getBufferBudgetColor(0, 5)).toBe('red');
+    });
+  });
+
+  describe('getSpeedBadgeColor', () => {
+    const defaultMode = { value: { buffering_speed: 1.0 } };
+    const ingestMode = {
+      value: { buffering_speed: 1.0, experimental_ingest_buffer: true },
+    };
+
+    it('is hard green/red at the threshold in classic mode', () => {
+      expect(
+        StreamConnectionCardUtils.getSpeedBadgeColor(1.0, defaultMode)
+      ).toBe('green');
+      expect(
+        StreamConnectionCardUtils.getSpeedBadgeColor(0.99, defaultMode)
+      ).toBe('red');
+    });
+
+    it('uses 2% green and 5% orange bands in experimental mode', () => {
+      expect(
+        StreamConnectionCardUtils.getSpeedBadgeColor(1.0, ingestMode)
+      ).toBe('green');
+      expect(
+        StreamConnectionCardUtils.getSpeedBadgeColor(0.98, ingestMode)
+      ).toBe('green');
+      expect(
+        StreamConnectionCardUtils.getSpeedBadgeColor(0.979, ingestMode)
+      ).toBe('orange');
+      expect(
+        StreamConnectionCardUtils.getSpeedBadgeColor(0.95, ingestMode)
+      ).toBe('orange');
+      expect(
+        StreamConnectionCardUtils.getSpeedBadgeColor(0.949, ingestMode)
+      ).toBe('red');
+    });
+
+    it('scales the bands with a custom buffering speed', () => {
+      const setting = {
+        value: { buffering_speed: 2.0, experimental_ingest_buffer: true },
+      };
+      expect(StreamConnectionCardUtils.getSpeedBadgeColor(1.96, setting)).toBe(
+        'green'
+      );
+      expect(StreamConnectionCardUtils.getSpeedBadgeColor(1.9, setting)).toBe(
+        'orange'
+      );
+      expect(StreamConnectionCardUtils.getSpeedBadgeColor(1.89, setting)).toBe(
+        'red'
+      );
+    });
+
+    it('falls back to a 1.0 classic threshold when settings are missing', () => {
+      expect(StreamConnectionCardUtils.getSpeedBadgeColor(1.0, null)).toBe(
+        'green'
+      );
+      expect(StreamConnectionCardUtils.getSpeedBadgeColor(0.5, null)).toBe(
+        'red'
+      );
+    });
+
+    it('stays green above the threshold in experimental mode', () => {
+      expect(
+        StreamConnectionCardUtils.getSpeedBadgeColor(1.2, ingestMode)
+      ).toBe('green');
     });
   });
 

@@ -5,16 +5,56 @@ import {
   toFriendlyDuration,
 } from '../dateTimeUtils.js';
 
-// Get buffering_speed from proxy settings
 export const getBufferingSpeedThreshold = (proxySetting) => {
+  const value = parseFloat(proxySetting?.value?.buffering_speed);
+  return Number.isFinite(value) && value > 0 ? value : 1.0;
+};
+
+// Classic: hard green/red at Buffering Speed. Experimental: green within 2%
+// of that threshold, orange from 5% to 2% below, red farther below.
+export const getSpeedBadgeColor = (speed, proxySetting) => {
+  if (!Number.isFinite(speed)) {
+    return 'gray';
+  }
+  const threshold = getBufferingSpeedThreshold(proxySetting);
+  if (!proxySetting?.value?.experimental_ingest_buffer) {
+    return speed >= threshold ? 'green' : 'red';
+  }
+  const ratio = speed / threshold;
+  if (ratio >= 0.98) return 'green';
+  if (ratio >= 0.95) return 'orange';
+  return 'red';
+};
+
+// New Client Buffer budget for the experimental cushion badge.
+export const getNewClientBehindSeconds = (proxySetting) => {
   try {
     if (proxySetting?.value) {
-      return parseFloat(proxySetting.value.buffering_speed) || 1.0;
+      const value = parseFloat(proxySetting.value.new_client_behind_seconds);
+      if (Number.isFinite(value) && value >= 0) {
+        return value;
+      }
     }
   } catch (error) {
-    console.error('Error getting buffering speed:', error);
+    console.error('Error getting new client behind seconds:', error);
   }
-  return 1.0; // Default fallback
+  return 5.0;
+};
+
+// Green above half of New Client Buffer, orange from half down to empty,
+// red at 0. Hard buffering waits for empty held for the confirm window.
+export const getBufferBudgetColor = (remaining, budget) => {
+  if (!Number.isFinite(remaining) || !Number.isFinite(budget) || budget <= 0) {
+    return 'gray';
+  }
+  const half = budget * 0.5;
+  if (remaining > half) {
+    return 'green';
+  }
+  if (remaining > 0) {
+    return 'orange';
+  }
+  return 'red';
 };
 
 export const getStartDate = (startedAt) => {

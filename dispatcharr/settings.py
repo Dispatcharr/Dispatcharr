@@ -232,16 +232,15 @@ else:
     _redis_auth = ""
 
 _channels_redis_url = REDIS_URL if REDIS_URL else f"{_redis_scheme}://{_redis_auth}{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
-# channels_redis accepts either a URL string or a dict with "address" + kwargs.
-# When TLS is enabled, pass SSL params alongside the URL so the connection pool
-# uses the correct CA cert and verification settings.
+# Channels blocks in BZPOPMIN for five seconds. redis-py 8 defaults its socket
+# read timeout to the same value, which can abort a healthy idle receive. Keep
+# the read timeout disabled as it was in earlier redis-py versions. An explicit
+# socket_timeout in REDIS_URL still takes precedence in redis-py.
+_channels_host = {"address": _channels_redis_url, "socket_timeout": None}
 if REDIS_SSL and not REDIS_URL:
-    # Filter out "ssl" key — the rediss:// scheme already enables SSL.
+    # Filter out "ssl" key; the rediss:// scheme already enables SSL.
     # Passing ssl=True as a kwarg to aioredis from_url causes an error.
-    _channels_ssl = {k: v for k, v in REDIS_SSL_PARAMS.items() if k != "ssl"}
-    _channels_host = {"address": _channels_redis_url, **_channels_ssl}
-else:
-    _channels_host = _channels_redis_url
+    _channels_host.update({k: v for k, v in REDIS_SSL_PARAMS.items() if k != "ssl"})
 
 CHANNEL_LAYERS = {
     "default": {
@@ -369,6 +368,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_CLASSES": [],
     "DEFAULT_THROTTLE_RATES": {
         "login": "3/minute",
+        "schema": "50/minute",
         # Failed XC credential attempts only (see apps.accounts.xc_auth).
         "xc_auth": "10/minute",
         # Failed API-key attempts only (see ApiKeyAuthentication).
@@ -495,7 +495,12 @@ CELERY_TASK_SERIALIZER = "json"
 # Prevents unbounded growth from memory fragmentation or unexpected leaks.
 CELERY_WORKER_MAX_MEMORY_PER_CHILD = 524_288  # 512 MB in KB
 
-CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers.DatabaseScheduler"
+from dispatcharr.safe_mode import safe_mode_enabled
+
+CELERY_BEAT_SCHEDULER = (
+    "dispatcharr.safe_mode_scheduler.SafeModeScheduler"
+    if safe_mode_enabled() else "django_celery_beat.schedulers.DatabaseScheduler"
+)
 CELERY_BEAT_SCHEDULE = {
     # Explicitly disable the old fetch-channel-statuses task
     # This ensures it gets disabled when DatabaseScheduler syncs

@@ -10,6 +10,7 @@ Thank you for your interest in contributing. Dispatcharr is a complex, productio
 - [Project Overview](#project-overview)
 - [Setting Up the Development Environment](#setting-up-the-development-environment)
 - [Code Standards](#code-standards)
+- [Testing Your Changes](#testing-your-changes)
 - [Writing Tests](#writing-tests)
 - [Submitting a Pull Request](#submitting-a-pull-request)
 - [On AI-Assisted Code](#on-ai-assisted-code)
@@ -20,7 +21,12 @@ Thank you for your interest in contributing. Dispatcharr is a complex, productio
 
 ## Before You Start
 
-**Open an issue before writing code.** If you want to add a feature or fix a non-trivial bug, open a GitHub issue first. This lets us tell you whether it aligns with the project's direction, whether it's already being worked on, and how it should be approached — before you invest time writing code.
+Start with an issue for any feature or non-trivial bug fix. The issue explains the problem, gives maintainers a chance to confirm that it fits Dispatcharr, and helps avoid duplicate work.
+
+> [!WARNING]
+> **An issue is not approval to start a large change.** If you are planning a significant feature, a broad change across the codebase, or a substantial refactor, open a [proposal discussion](https://github.com/Dispatcharr/Dispatcharr/discussions/new?category=proposals) before writing code.
+>
+> A feature request tells us what problem needs solving. A proposal tells us how you plan to solve it, what else it could affect, how you will avoid regressions, and how you will validate the result. Wait for maintainer signoff on the proposal before you begin. Large PRs opened without that conversation may be closed without review.
 
 For small, obvious bug fixes (a typo, an off-by-one error, a missing validation) you can go straight to a PR.
 
@@ -136,9 +142,20 @@ Copy the relevant `docker-compose.*.yml` as a reference for required environment
 
 ---
 
-## Writing Tests
+## Testing Your Changes
 
-Untested code is significantly less likely to be merged.
+**Submit tested PRs.** Verify that the change actually works in its intended environment and fixes the reported problem or delivers the feature. Adding tests for coverage or passing an existing test suite is not a substitute for testing the change itself.
+
+- Exercise the real use cases, relevant edge cases, and failure paths. Add meaningful automated tests with representative input for the affected integration or workflow, not just tests of an isolated helper or mocked response.
+- When a change depends on an external provider, account, client, device, or service, test it with the relevant integration and realistic data. For example, a provider-to-client fix should be verified with the provider and client involved, not just a hand-written fixture.
+- In the PR description, state exactly what you tested, the accounts, clients, or services used where relevant, the results, and any failures or scenarios you could not test. Do not claim an end-to-end fix based only on unit tests.
+- If you cannot access an integration needed to validate the change, do not submit the PR. Leave the issue for someone who can test it in the required environment.
+
+We will likely close untested PRs without further follow-up.
+
+---
+
+## Writing Tests
 
 ### Backend
 
@@ -187,12 +204,14 @@ Before opening your PR, verify each of the following yourself:
 
 ### PR Description
 
+Generally, do not add your own changelog entry. Maintainers will handle changelog updates when preparing the PR for merge.
+
 A good PR description answers:
 
 1. **What** does this change do?
 2. **Why** is this change needed? (link to the issue)
 3. **How** does it work? Describe any non-obvious technical decisions.
-4. **How was it tested?** What did you run to verify this works?
+4. **How was it tested?** What workflows, edge cases, and relevant integrations did you verify? Include results and anything you could not test.
 
 One-line PR descriptions like _"fixed bug"_ or _"added feature"_ will be closed and asked to resubmit.
 
@@ -230,6 +249,7 @@ Using an AI tool to help you understand the codebase, generate a first draft, or
 To save your time and ours, the following types of PRs will be closed without extended review:
 
 - **Undiscussed feature additions.** If there is no linked issue where the feature was agreed upon, we will close the PR and ask you to open one.
+- **Large changes without an approved proposal.** Significant features and substantial refactors must have maintainer signoff in a linked proposal discussion before implementation begins.
 - **Large, unfocused diffs.** A PR that touches 20 files across 5 apps to "improve code quality" is almost never reviewable. Scope your changes.
 - **Dependency bumps without justification.** Don't open a PR just to bump a library version unless you have identified a specific bug or security issue it resolves.
 - **Cosmetic/style-only changes.** Reformatting files, renaming variables for preference, or reorganizing imports with no functional change.

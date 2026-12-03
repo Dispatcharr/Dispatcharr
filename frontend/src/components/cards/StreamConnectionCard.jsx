@@ -38,11 +38,14 @@ import { TableHelper } from '../../helpers/index.jsx';
 import logo from '../../images/logo.png';
 import LazyLogo from '../LazyLogo.jsx';
 import { formatBytes, formatSpeed } from '../../utils/networkUtils.js';
+import AudioStreamBadge from '../AudioStreamBadge.jsx';
 import { showNotification } from '../../utils/notificationUtils.js';
 import {
   connectedAccessor,
   durationAccessor,
-  getBufferingSpeedThreshold,
+  getSpeedBadgeColor,
+  getBufferBudgetColor,
+  getNewClientBehindSeconds,
   getChannelStreams,
   getM3uAccountsMap,
   getSelectedStream,
@@ -527,6 +530,15 @@ const StreamConnectionCard = ({
     return null;
   }
 
+  // parseFloat is NaN for null, '' and undefined, so a real 0 still shows.
+  const speedValue = parseFloat(channel.ffmpeg_speed);
+  const hasSpeed = Number.isFinite(speedValue);
+  const cushionBudget = getNewClientBehindSeconds(settings['proxy_settings']);
+  const cushionRemaining = parseFloat(channel.cushion_remaining);
+  const hasCushion =
+    Number.isFinite(cushionRemaining) &&
+    settings['proxy_settings']?.value?.experimental_ingest_buffer;
+
   return (
     <Card
       key={channel.channel_id}
@@ -680,20 +692,7 @@ const StreamConnectionCard = ({
               </Badge>
             </Tooltip>
           )}
-          {channel.audio_codec && (
-            <Tooltip label="Audio codec">
-              <Badge size="sm" variant="light" color="pink">
-                {channel.audio_codec.toUpperCase()}
-              </Badge>
-            </Tooltip>
-          )}
-          {channel.audio_channels && (
-            <Tooltip label="Audio channel configuration">
-              <Badge size="sm" variant="light" color="pink">
-                {channel.audio_channels}
-              </Badge>
-            </Tooltip>
-          )}
+          <AudioStreamBadge stats={channel} />
           {channel.stream_type && (
             <Tooltip label="Stream type">
               <Badge size="sm" variant="light" color="cyan">
@@ -701,21 +700,30 @@ const StreamConnectionCard = ({
               </Badge>
             </Tooltip>
           )}
-          {channel.ffmpeg_speed && (
+          {hasSpeed && (
+            <Tooltip label={`Current Speed: ${speedValue.toFixed(2)}x`}>
+              <Badge
+                size="sm"
+                variant="light"
+                color={getSpeedBadgeColor(
+                  speedValue,
+                  settings['proxy_settings']
+                )}
+              >
+                {speedValue.toFixed(2)}x
+              </Badge>
+            </Tooltip>
+          )}
+          {hasCushion && (
             <Tooltip
-              label={`Current Speed: ${parseFloat(channel.ffmpeg_speed).toFixed(2)}x`}
+              label={`Buffer budget: ${cushionRemaining.toFixed(1)} s of ${cushionBudget.toFixed(1)} s`}
             >
               <Badge
                 size="sm"
                 variant="light"
-                color={
-                  parseFloat(channel.ffmpeg_speed) >=
-                  getBufferingSpeedThreshold(settings['proxy_settings'])
-                    ? 'green'
-                    : 'red'
-                }
+                color={getBufferBudgetColor(cushionRemaining, cushionBudget)}
               >
-                {parseFloat(channel.ffmpeg_speed).toFixed(2)}x
+                {cushionRemaining.toFixed(1)} s
               </Badge>
             </Tooltip>
           )}

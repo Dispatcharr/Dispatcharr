@@ -112,10 +112,11 @@ _SD_POSTER_CACHE_BUST_LEN = 12
 
 def sd_poster_cache_bust(sd_icon_url):
     """
-    Short content hash of an SD poster URI for nginx cache busting.
+    Short content hash of an SD poster URI.
 
-    Same URI keeps the same ``v`` (long-lived nginx cache). A new artwork URI
-    after refresh gets a new ``v`` so clients do not keep stale bytes.
+    Same URI keeps the same ``v``. nginx uses ``v`` as the poster cache key,
+    so a new program id or another program with the same artwork reuses the
+    cached image. A new artwork URI gets a new ``v``.
     """
     if not sd_icon_url:
         return ''
@@ -126,8 +127,8 @@ def sd_poster_proxy_path(program_id, sd_icon_url):
     """
     Relative proxy path for a program poster.
 
-    Includes ``?v=`` when ``sd_icon_url`` is set so nginx cache keys change with
-    the upstream SD URI. The poster endpoint ignores ``v``; nginx keys on full URI.
+    Includes ``?v=`` when ``sd_icon_url`` is set. nginx caches on that hash, and
+    the poster view redirects here when a request carries a stale ``v``.
     """
     path = f'/api/epg/programs/{program_id}/poster/'
     bust = sd_poster_cache_bust(sd_icon_url)
@@ -175,6 +176,40 @@ def extract_season_episode(cp, description=None):
     return season, episode
 
 
+def to_xmltv_date(value):
+    """
+    Return a dashed ISO date or datetime in XMLTV form.
+
+    The XMLTV DTD only allows ``YYYYMMDDhhmmss`` or a leading part of it, and
+    consumers that follow the DTD discard anything else. ``YYYY-MM-DD``
+    becomes ``YYYYMMDD`` and ``YYYY-MM-DD hh:mm[:ss]`` (space or ``T``) becomes
+    ``YYYYMMDDhhmm[ss]``. Anything else (a bare year, a value that is already
+    compact, a non-string, an unrecognised form) is returned unchanged.
+
+    This runs once per programme that carries such a value during a feed
+    parse, so it slices instead of using a regular expression.
+    """
+    if not isinstance(value, str) or not value.isascii():
+        return value
+    size = len(value)
+    if value[4:5] != "-" or value[7:8] != "-":
+        return value
+    if size == 10:
+        digits = value[:4] + value[5:7] + value[8:]
+    elif size == 19 or size == 16:
+        if value[10] not in " T" or value[13] != ":":
+            return value
+        if size == 19 and value[16] != ":":
+            return value
+        digits = (
+            value[:4] + value[5:7] + value[8:10]
+            + value[11:13] + value[14:16] + value[17:]
+        )
+    else:
+        return value
+    return digits if digits.isdigit() else value
+
+
 def fill_original_air_date_if_missing(custom_props, candidate):
     """
     Set previously_shown_details.start from candidate when that field is absent.
@@ -182,9 +217,14 @@ def fill_original_air_date_if_missing(custom_props, candidate):
     Mutates and returns ``custom_props`` for convenience. Callers may ignore the
     return value and rely on the in-place update.
 
-    Used for Gracenote-style episode-num system="original-air-date" and Schedules
-    Direct originalAirDate. Does not use XMLTV <date>, which is production /
+    Used for episode-num system="original-air-date" and Schedules Direct
+    originalAirDate. Does not use XMLTV <date>, which is production /
     copyright date per the DTD, not original air date.
+
+    The value is stored in XMLTV form (see ``to_xmltv_date``). The episode-num
+    system is not defined by the DTD, so its dashed values are converted here
+    before they land in the DTD governed ``previously-shown start`` attribute.
+    A start that the feed supplies itself is never rewritten.
     """
     if not isinstance(custom_props, dict) or candidate is None:
         return custom_props
@@ -195,6 +235,7 @@ def fill_original_air_date_if_missing(custom_props, candidate):
         return custom_props
     if not value:
         return custom_props
+    value = to_xmltv_date(value)
 
     details = custom_props.get('previously_shown_details')
     if isinstance(details, dict) and details.get('start'):

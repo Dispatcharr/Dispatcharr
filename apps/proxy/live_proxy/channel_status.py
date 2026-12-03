@@ -3,6 +3,7 @@ import time
 from .server import ProxyServer
 from .redis_keys import RedisKeys
 from .constants import TS_PACKET_SIZE, ChannelMetadataField
+from .services.log_parsers import decode_audio_streams
 from redis.exceptions import ConnectionError, TimeoutError
 from .utils import get_logger
 from .client_manager import ClientManager
@@ -21,6 +22,17 @@ class ChannelStatus:
         # Convert bytes to bits (x8) and divide by duration to get bits per second
         # Then divide by 1000 to get Kbps
         return (total_bytes * 8) / duration / 1000
+
+    @staticmethod
+    def _parse_cushion_remaining(metadata):
+        """Seconds of New Client Buffer runway left (experimental ingest), or None."""
+        raw = metadata.get(ChannelMetadataField.CUSHION_REMAINING)
+        if raw is None or raw == '':
+            return None
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return None
 
     def get_detailed_channel_info(channel_id):
         proxy_server = ProxyServer.get_instance()
@@ -344,11 +356,24 @@ class ChannelStatus:
         if audio_bitrate:
             info['audio_bitrate'] = audio_bitrate
 
+        audio_language = metadata.get(ChannelMetadataField.AUDIO_LANGUAGE)
+        if audio_language:
+            info['audio_language'] = audio_language
+
+        audio_streams = decode_audio_streams(
+            metadata.get(ChannelMetadataField.AUDIO_STREAMS)
+        )
+        if audio_streams:
+            info['audio_streams'] = audio_streams
 
         # Add FFmpeg performance stats
         ffmpeg_speed = metadata.get(ChannelMetadataField.FFMPEG_SPEED)
         if ffmpeg_speed:
             info['ffmpeg_speed'] = ffmpeg_speed
+
+        cushion_remaining = ChannelStatus._parse_cushion_remaining(metadata)
+        if cushion_remaining is not None:
+            info['cushion_remaining'] = cushion_remaining
 
         ffmpeg_fps = metadata.get(ChannelMetadataField.FFMPEG_FPS)
         if ffmpeg_fps:
@@ -558,6 +583,10 @@ class ChannelStatus:
             if ffmpeg_speed:
                 info['ffmpeg_speed'] = float(ffmpeg_speed)
 
+            cushion_remaining = ChannelStatus._parse_cushion_remaining(metadata)
+            if cushion_remaining is not None:
+                info['cushion_remaining'] = cushion_remaining
+
             audio_codec = metadata.get(ChannelMetadataField.AUDIO_CODEC)
             if audio_codec:
                 info['audio_codec'] = audio_codec
@@ -565,6 +594,16 @@ class ChannelStatus:
             audio_channels = metadata.get(ChannelMetadataField.AUDIO_CHANNELS)
             if audio_channels:
                 info['audio_channels'] = audio_channels
+
+            audio_language = metadata.get(ChannelMetadataField.AUDIO_LANGUAGE)
+            if audio_language:
+                info['audio_language'] = audio_language
+
+            audio_streams = decode_audio_streams(
+                metadata.get(ChannelMetadataField.AUDIO_STREAMS)
+            )
+            if audio_streams:
+                info['audio_streams'] = audio_streams
 
             stream_type = metadata.get(ChannelMetadataField.STREAM_TYPE)
             if stream_type:

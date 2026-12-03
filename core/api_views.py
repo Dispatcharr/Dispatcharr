@@ -272,14 +272,19 @@ class ProxySettingsViewSet(viewsets.ViewSet):
             settings_data = {
                 "buffering_timeout": 15,
                 "buffering_speed": 1.0,
+                "experimental_ingest_buffer": True,
                 "redis_chunk_ttl": 60,
                 "channel_shutdown_delay": 0,
                 "channel_init_grace_period": 60,
                 "channel_client_wait_period": 5,
-                "new_client_behind_seconds": 5,
+                "new_client_behind_seconds": 6,
+                "init_min_buffer_seconds": 2,
+                "init_buffer_max_wait_seconds": 3,
                 "stream_startup_timeout": 8,
                 "connection_timeout": 10,
                 "validate_redirect_urls": True,
+                "max_retries": 3,
+                "stream_retry_timeout": 3,
             }
             settings_obj, created = CoreSettings.objects.get_or_create(
                 key=PROXY_SETTINGS_KEY,
@@ -425,6 +430,7 @@ def _perform_ip_lookup():
 @api_view(["GET"])
 @permission_classes([Authenticated])
 def environment(request):
+    from dispatcharr.safe_mode import safe_mode_status
     public_ip = None
     local_ip = None
     country_code = None
@@ -469,6 +475,7 @@ def environment(request):
             "ip_lookup_env_disabled": ip_lookup_env_disabled,
             "ip_lookup_pending": ip_lookup_pending,
             "env_mode": os.getenv("DISPATCHARR_ENV", "aio"),
+            **safe_mode_status(),
             "redis_tls": getattr(
                 django_settings,
                 "REDIS_TLS_STATUS",
