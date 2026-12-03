@@ -90,7 +90,7 @@ export default function PluginFrontend({ pluginKey, pluginName, actions, page, c
           let counted = false;
           try {
             const payloadSize = new TextEncoder().encode(JSON.stringify(data.payload) || '').byteLength;
-            const maxPayloadSize = data.method === 'command' ? 64 * 1024 * 1024 : 65536;
+            const maxPayloadSize = ['command', 'downloadFile'].includes(data.method) ? 64 * 1024 * 1024 : 65536;
             if (inFlight >= 10 || payloadSize > maxPayloadSize) throw new Error('Plugin request limit exceeded');
             inFlight++;
             counted = true;
@@ -104,6 +104,8 @@ export default function PluginFrontend({ pluginKey, pluginName, actions, page, c
               result = await sdkRef.current.request(command, params);
             } else if (data.method === 'taskStatus') {
               result = await sdkRef.current.getTask(data.payload?.taskId);
+            } else if (data.method === 'downloadFile') {
+              result = sdkRef.current.downloadFile(data.payload?.filename, data.payload?.content, data.payload?.options);
             } else if (data.method === 'loadModule') {
               const path = data.payload?.path;
               if (typeof path !== 'string' || path.length > 255) throw new Error('Invalid module path');

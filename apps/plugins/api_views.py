@@ -1043,6 +1043,8 @@ class PluginFrontendCommandAPIView(APIView):
             return Response({"success": False, "error": "Plugin command timed out; it may still be running."}, status=status.HTTP_504_GATEWAY_TIMEOUT)
         except PermissionError:
             return Response({"success": False, "error": "Plugin frontend unavailable"}, status=status.HTTP_403_FORBIDDEN)
+        except ValueError as exc:
+            return Response({"success": False, "error": str(exc)[:1000]}, status=status.HTTP_400_BAD_REQUEST)
         except Exception:
             logger.exception("Plugin page command failed for '%s'", key)
             return Response({"success": False, "error": "Plugin command failed"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

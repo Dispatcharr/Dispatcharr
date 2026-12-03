@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import PluginFrontend from '../PluginFrontend';
 import { createHostUi } from '../../plugin-sdk/v1/host';
 import API from '../../api';
@@ -20,6 +20,12 @@ vi.mock('../../store/plugins', () => ({
   refreshAfterPluginAction: vi.fn(),
   usePluginStore: { getState: vi.fn() },
 }));
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('PluginFrontend', () => {
   it('rejects unknown contracts before fetching executable source', async () => {
@@ -66,6 +72,25 @@ describe('PluginFrontend', () => {
     expect(await ui.getTask('missing')).toBeNull();
     expect(API.getPluginTaskHistory).toHaveBeenCalledWith('example');
     await expect(ui.getTask('')).rejects.toThrow('Invalid task ID');
+  });
+
+  it('downloads a file using a safe filename and content type', () => {
+    vi.useFakeTimers();
+    const create = vi.fn(() => 'blob:plugin');
+    const revoke = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL: create, revokeObjectURL: revoke });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const ui = createHostUi({ pluginKey: 'example', actions: [] });
+    expect(() => ui.downloadFile('../bad.json', '{}')).toThrow('Invalid download filename');
+    expect(() => ui.downloadFile('example.bin', '!', { encoding: 'base64' })).toThrow('Invalid base64');
+    ui.downloadFile('example.json', '{"enabled":true}', { mimeType: 'application/json' });
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0][0].type).toBe('application/json');
+    expect(click).toHaveBeenCalledOnce();
+    expect(click.mock.contexts[0].download).toBe('example.json');
+    expect(click.mock.contexts[0].isConnected).toBe(false);
+    vi.runAllTimers();
+    expect(revoke).toHaveBeenCalledWith('blob:plugin');
   });
 
   it('uses an opaque-origin sandbox without same-origin privileges', () => {

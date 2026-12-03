@@ -233,6 +233,15 @@ The contract is implemented under `frontend/src/plugin-sdk/v1/`. It provides:
   History is bounded and best-effort, so `null` can also mean the record expired,
   was evicted, or the history store is unavailable. It is not a cancellation
   method or a task subscription.
+- `ui.downloadFile(filename, content, options)`: request a browser download
+  through the host. `content` is a string; `options.encoding` can be `utf8`
+  (default) or `base64` for binary content, and `options.mimeType` defaults to
+  `application/octet-stream`. Filenames accept letters, numbers, spaces,
+  underscores, hyphens, and periods, with no path separators. Downloads and
+  bridge messages are limited to 64 MiB; base64 encoding uses part of that
+  message limit. This does not grant access to host files. A plugin page can
+  read a user-selected file with a normal browser file input. A plugin can
+  initiate a download, so treat its frontend code as executable content.
 - `ui.notify(options)`: show a host notification. The supported options are
   string `message`, `title`, and `color` values. It returns a promise.
 
