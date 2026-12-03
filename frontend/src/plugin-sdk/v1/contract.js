@@ -5,6 +5,8 @@ export function createFrameUi(request) {
   return Object.freeze({
     version: UI_CONTRACT_VERSION,
     runAction: (action, params = {}) => request('runAction', { action, params }),
+    request: (command, params = {}) => request('command', { command, params }),
+    getTask: (taskId) => request('taskStatus', { taskId }),
     notify: (options) => request('notify', options),
   });
 }

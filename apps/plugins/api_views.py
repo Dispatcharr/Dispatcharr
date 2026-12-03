@@ -7,6 +7,8 @@ import contextlib
 import fcntl
 from rest_framework.views import APIView
 from rest_framework.response import Response
+from rest_framework.parsers import BaseParser
+from rest_framework.exceptions import ParseError
 from rest_framework import status, serializers
 from drf_spectacular.utils import extend_schema, inline_serializer
 from django.core.cache import cache
@@ -982,6 +984,69 @@ class PluginFieldUploadAPIView(PluginAuthMixin, APIView):
 # Bounded by real reverse-proxy/uWSGI timeouts, not a design choice
 # things expected to run longer than this must be marked "async" instead.
 PLUGIN_RUN_SYNC_TIMEOUT = int(os.environ.get("DISPATCHARR_PLUGIN_RUN_SYNC_TIMEOUT_SECONDS", 55))
+PLUGIN_COMMAND_MAX_BYTES = 64 * 1024 * 1024
+
+
+class PluginCommandJSONParser(BaseParser):
+    """Read bounded JSON without changing Django's global request size limit."""
+    media_type = "application/json"
+
+    def parse(self, stream, media_type=None, parser_context=None):
+        raw = stream.read(PLUGIN_COMMAND_MAX_BYTES + 1)
+        if len(raw) > PLUGIN_COMMAND_MAX_BYTES:
+            raise ParseError("Plugin command request is too large")
+        try:
+            return json.loads(raw)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ParseError("Invalid plugin command JSON") from exc
+
+
+class PluginFrontendCommandAPIView(APIView):
+    """Dispatch an authenticated, plugin-scoped page command to the worker."""
+
+    permission_classes = [IsAdmin]
+    parser_classes = [PluginCommandJSONParser]
+    max_request_bytes = PLUGIN_COMMAND_MAX_BYTES
+
+    def post(self, request, key):
+        if not plugins_allowed():
+            return Response({"success": False, "error": "Plugin frontend unavailable"}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            if int(request.META.get("CONTENT_LENGTH") or 0) > self.max_request_bytes:
+                raise ValueError("Plugin command request is too large")
+            data = request.data
+            if not isinstance(data, dict):
+                raise ValueError("Invalid plugin command")
+            command, params = data.get("command"), data.get("params", {})
+            if not isinstance(command, str) or not command.strip() or len(command) > 128 or not isinstance(params, dict):
+                raise ValueError("Invalid plugin command")
+            if len(json.dumps(data, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > self.max_request_bytes:
+                raise ValueError("Plugin command request is too large")
+        except (ValueError, TypeError, OverflowError) as exc:
+            return Response({"success": False, "error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        key = normalize_plugin_key(key)
+        cfg = PluginConfig.objects.filter(key=key, enabled=True).first()
+        if not cfg or "plugin_frontend" not in (cfg.acknowledged_capabilities or []):
+            return Response({"success": False, "error": "Plugin frontend unavailable"}, status=status.HTTP_404_NOT_FOUND)
+        manager = PluginManager.get()
+        manager.discover_plugins(sync_db=False, use_cache=True)
+        plugin = manager.get_plugin(key)
+        if not plugin or not plugin.loaded or not plugin.manifest_compatible or not plugin.frontend:
+            return Response({"success": False, "error": "Plugin frontend unavailable"}, status=status.HTTP_404_NOT_FOUND)
+        from celery.exceptions import TimeoutError as CeleryTimeoutError
+        from .tasks import run_plugin_ui_request_task
+
+        task = run_plugin_ui_request_task.apply_async(args=[key, command, params], queue="plugins")
+        try:
+            result = task.get(timeout=PLUGIN_RUN_SYNC_TIMEOUT, interval=1)
+        except CeleryTimeoutError:
+            return Response({"success": False, "error": "Plugin command timed out; it may still be running."}, status=status.HTTP_504_GATEWAY_TIMEOUT)
+        except PermissionError:
+            return Response({"success": False, "error": "Plugin frontend unavailable"}, status=status.HTTP_403_FORBIDDEN)
+        except Exception:
+            logger.exception("Plugin page command failed for '%s'", key)
+            return Response({"success": False, "error": "Plugin command failed"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return Response({"success": True, "result": result})
 
 
 class PluginRunAPIView(PluginAuthMixin, APIView):

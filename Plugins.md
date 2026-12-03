@@ -222,10 +222,21 @@ The contract is implemented under `frontend/src/plugin-sdk/v1/`. It provides:
   contains `success` and either `result`, an async `task_id`, or `error`.
   Actions run on the plugins worker, so avoid frequent polling. A synchronous
   timeout does not cancel work already running on the worker.
+- `ui.request(command, params)`: send a synchronous page command to the
+  plugin's `handle_ui_request(command, params, context)` method. Commands do
+  not need action declarations. The response is `{ success, result }` or
+  `{ success: false, error }`. Parameters must be a JSON object. The command
+  handler must validate both the command and its parameters.
+- `ui.getTask(taskId)`: look up one task in this plugin's existing action
+  history. It returns the task record or `null` when no record is available.
+  Records include status, progress, and, when available, a result or error.
+  History is bounded and best-effort, so `null` can also mean the record expired,
+  was evicted, or the history store is unavailable. It is not a cancellation
+  method or a task subscription.
 - `ui.notify(options)`: show a host notification. The supported options are
   string `message`, `title`, and `color` values. It returns a promise.
 
-Pages can refresh data with normal browser timers and `ui.runAction()`; no
+Pages can refresh data with normal browser timers and `ui.request()`; no
 additional polling API is required. For example, a page can request a fresh
 snapshot every 30 seconds while its browser tab is visible:
 
@@ -239,7 +250,7 @@ function LiveStatus({ ui }) {
     async function refresh() {
       try {
         if (!document.hidden) {
-          const response = await ui.runAction('status', {});
+          const response = await ui.request('status', {});
           if (!response.success) throw new Error(response.error || 'Status unavailable');
           if (!stopped) { setStatus(response.result); setError(''); }
         }
@@ -257,12 +268,54 @@ function LiveStatus({ ui }) {
 }
 ```
 
-Use a synchronous, read-only snapshot action for this pattern. Schedule the
+Implement `handle_ui_request` on the plugin and explicitly handle the commands
+your pages need. For example:
+
+```python
+def handle_ui_request(self, command, params, context):
+    if command == "status" and params == {}:
+        return {"message": "Ready"}
+    raise ValueError("Unknown command or invalid parameters")
+```
+
+Commands run on the plugins worker with the plugin's normal capability context,
+and require an enabled plugin, acknowledged frontend capability, and admin
+authentication. They do not create action history or task events. They are not
+a general HTTP proxy. The page may still call declared actions using
+`ui.runAction()`. A handler may call its own action implementation or use
+`context["dispatch_task"]` to dispatch a declared action asynchronously, subject
+to the existing capability rules.
+
+For external APIs, prefer handling requests in the plugin backend and returning
+only the data the page needs through `ui.request()`. The isolated frontend's CSP
+blocks direct network requests, and backend access keeps API credentials out of
+the iframe. Declare and acknowledge the applicable outbound-network capability.
+Expose specific, validated operations rather than a generic URL-fetch command:
+never allow page-supplied URLs or redirects to bypass destination validation,
+and avoid returning credentials or sensitive upstream responses to the page.
+
+Use a synchronous, read-only snapshot command for this pattern. Schedule the
 next request only after the previous one completes, stop timers on unmount,
 and choose an interval appropriate for the worker and data source. A timeout
 does not stop work already running, so even sequential retries can overlap on
-the server after a timeout. Async actions return a task ID rather than the
-snapshot; polling them would create new tasks rather than subscribe to one.
+the server after a timeout. Commands have a 64 MiB limit in each direction.
+For long-running work, start a declared async action once with `ui.runAction()`
+and use its returned task ID with `ui.getTask()`. Polling the action itself
+would start new tasks; `ui.getTask()` reads existing task history.
+Alternatively, a command handler can start a declared action using
+`context["dispatch_task"]` and return the resulting ID:
+
+```python
+def handle_ui_request(self, command, params, context):
+    if command == "start_sync":
+        # Validate params for the sync action before dispatching.
+        return {"task_id": context["dispatch_task"]("sync", params)}
+    raise ValueError("Unknown command")
+```
+
+The frontend can pass `response.result.task_id` to `ui.getTask()`. Dispatching
+requires the `background_tasks` capability under manifest v2, as with any
+other use of `context["dispatch_task"]`.
 
 Mantine modals and drawers are positioned within the visible portion of the
 plugin frame. Their overlays cannot cover Dispatcharr's sidebar or other host
@@ -277,8 +330,8 @@ plugin with pages, and reuses the downloaded assets for later page loads.
 
 **Trust:** plugin frontend code runs in an opaque-origin sandboxed iframe,
 not the host page. The frame does not receive the host's tokens and cannot
-directly read host storage, cookies, or DOM. It can request declared actions and
-notifications through a host bridge, so plugin actions must validate their
+directly read host storage, cookies, or DOM. It can request commands, declared
+actions, and notifications through a host bridge, so plugin handlers must validate their
 parameters and enforce authorization. The iframe's CSP restricts network and
 subresource access, but should not be treated as a guarantee against every
 possible data-exfiltration channel. Plugin Python still runs as trusted server
@@ -559,9 +612,6 @@ Each action is a dict:
 - `description` (str, optional): Helper text.
 - `button_label` (str, optional): Button text (defaults to “Run”).
 - `button_variant` (str, optional): Button style (Mantine variants like `filled`, `outline`, `subtle`).
-- `hidden` (bool, optional): Hide the action from the Overview action list. It
-  remains callable through `ui.runAction()` and the authenticated action API;
-  this is a presentation option, not an authorization boundary.
 - `button_color` (str, optional): Button color (e.g., `red`, `blue`, `orange`).
 - `async` (bool, optional): See "Long-Running Actions" below.
 

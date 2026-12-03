@@ -32,6 +32,23 @@ class PluginActionResultError(RuntimeError):
         return str(self.args[0])
 
 
+@shared_task(name="apps.plugins.tasks.run_plugin_ui_request")
+def run_plugin_ui_request_task(key, command, params):
+    """Run a synchronous page request without action history or task events."""
+    from apps.plugins.loader import PluginManager
+
+    manager = PluginManager.get()
+    result = manager.run_ui_request(key, command, params)
+    encoded = json.dumps(result, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > 64 * 1024 * 1024:
+        raise ValueError("Plugin command response is too large")
+    directive = result.get("_dispatcharr") if isinstance(result, dict) else None
+    if isinstance(directive, dict) and directive.get("refresh") == "plugin" and result.get("status") != "error":
+        if not manager.reload_plugin(key):
+            raise RuntimeError(f"Plugin '{key}' could not be reloaded")
+    return result
+
+
 @shared_task(**_task_kwargs)
 def run_plugin_action_task(self, key, action_id, params=None):
     """Runs a plugin action on the dedicated `plugins` queue and always sends

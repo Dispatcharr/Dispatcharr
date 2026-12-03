@@ -1393,6 +1393,28 @@ class PluginManager:
                     f"Field '{field_id}' contains invalid option '{v}'; must be one of {sorted(allowed)}"
                 )
 
+    def run_ui_request(self, key: str, command: str, params: Dict[str, Any]) -> Any:
+        """Execute a page command under the same reload lock and capability context as actions."""
+        if not isinstance(command, str) or not command.strip() or len(command) > 128 or not isinstance(params, dict):
+            raise ValueError("Invalid plugin command")
+        with _plugin_reload_lock(self.plugins_dir, key, shared=True):
+            try:
+                require_plugins_allowed()
+                self.discover_plugins(sync_db=False, use_cache=True, release_connections=False)
+                lp = self.get_plugin(key)
+                cfg = PluginConfig.objects.get(key=key)
+                if not (lp and lp.loaded and lp.instance and lp.manifest_compatible and cfg.enabled
+                        and public_frontend_metadata(lp, cfg, plugins_enabled=True)):
+                    raise PermissionError("Plugin frontend unavailable")
+                handler = getattr(lp.instance, "handle_ui_request", None)
+                if not callable(handler):
+                    raise ValueError("Plugin does not support page commands")
+                context = self._build_context(lp, cfg)
+                with running_as_plugin(key, capabilities=lp.capabilities, manifest_schema_version=lp.manifest_schema_version):
+                    return handler(command, params, context)
+            finally:
+                close_old_connections()
+
     def run_action(
         self,
         key: str,

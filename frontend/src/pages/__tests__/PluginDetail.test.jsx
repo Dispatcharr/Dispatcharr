@@ -437,15 +437,6 @@ describe('PluginDetail', () => {
       actions: [{ id: 'a1', label: 'Do Thing' }],
     };
 
-    it('does not show an actions section for hidden-only actions', () => {
-      const plugin = { ...mockPlugin, actions: [{ id: 'page_data', label: 'Page data', hidden: true }] };
-      usePluginStore.mockImplementation((selector) =>
-        selector({ plugins: [plugin], loading: false, ...enableConfirmDefaults })
-      );
-      render(<PluginDetail />);
-      expect(screen.queryByText('Actions')).not.toBeInTheDocument();
-    });
-
     it('passes the started task trigger to the live task store', async () => {
       const startPluginTask = vi.fn();
       const state = usePluginStore.getState();

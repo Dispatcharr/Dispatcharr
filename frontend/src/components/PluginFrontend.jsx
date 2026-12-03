@@ -89,13 +89,21 @@ export default function PluginFrontend({ pluginKey, pluginName, actions, page, c
           let error;
           let counted = false;
           try {
-            if (inFlight >= 10 || JSON.stringify(data.payload)?.length > 65536) throw new Error('Plugin request limit exceeded');
+            const payloadSize = new TextEncoder().encode(JSON.stringify(data.payload) || '').byteLength;
+            const maxPayloadSize = data.method === 'command' ? 64 * 1024 * 1024 : 65536;
+            if (inFlight >= 10 || payloadSize > maxPayloadSize) throw new Error('Plugin request limit exceeded');
             inFlight++;
             counted = true;
             if (data.method === 'runAction') {
               const { action, params } = data.payload || {};
               if (typeof action !== 'string' || !params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Invalid action request');
               result = await sdkRef.current.runAction(action, params);
+            } else if (data.method === 'command') {
+              const { command, params } = data.payload || {};
+              if (typeof command !== 'string' || !command || command.length > 128 || !params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Invalid plugin command');
+              result = await sdkRef.current.request(command, params);
+            } else if (data.method === 'taskStatus') {
+              result = await sdkRef.current.getTask(data.payload?.taskId);
             } else if (data.method === 'loadModule') {
               const path = data.payload?.path;
               if (typeof path !== 'string' || path.length > 255) throw new Error('Invalid module path');

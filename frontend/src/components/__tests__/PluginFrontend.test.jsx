@@ -5,7 +5,7 @@ import { createHostUi } from '../../plugin-sdk/v1/host';
 import API from '../../api';
 import { refreshAfterPluginAction, usePluginStore } from '../../store/plugins';
 
-vi.mock('../../api', () => ({ default: { getPluginFrontendSource: vi.fn(), runPluginAction: vi.fn() } }));
+vi.mock('../../api', () => ({ default: { getPluginFrontendSource: vi.fn(), runPluginAction: vi.fn(), requestPluginPage: vi.fn(), getPluginTaskHistory: vi.fn() } }));
 vi.mock('@mantine/core', () => ({
   Alert: ({ title, children }) => <div>{title}: {children}</div>,
   Center: ({ children, ...props }) => <div role={props.role}>{children}</div>,
@@ -52,11 +52,20 @@ describe('PluginFrontend', () => {
     await expect(sdk.runAction('other')).rejects.toThrow('Unknown plugin action');
   });
 
-  it('allows declared hidden actions through the page bridge', async () => {
-    API.runPluginAction.mockResolvedValue({ success: true, result: {} });
-    const ui = createHostUi({ pluginKey: 'example', actions: [{ id: 'page_data', hidden: true }] });
-    await ui.runAction('page_data', { limit: 1 });
-    expect(API.runPluginAction).toHaveBeenCalledWith('example', 'page_data', { limit: 1 });
+  it('routes page commands without declaring actions', async () => {
+    API.requestPluginPage.mockResolvedValue({ success: true, result: { value: 1 } });
+    const ui = createHostUi({ pluginKey: 'example', actions: [] });
+    expect(await ui.request('styles.list', { limit: 1 })).toEqual({ success: true, result: { value: 1 } });
+    expect(API.requestPluginPage).toHaveBeenCalledWith('example', 'styles.list', { limit: 1 });
+  });
+
+  it('looks up tasks only in the current plugin history', async () => {
+    API.getPluginTaskHistory.mockResolvedValue([{ task_id: 'task-1', status: 'running' }]);
+    const ui = createHostUi({ pluginKey: 'example', actions: [] });
+    expect(await ui.getTask('task-1')).toMatchObject({ status: 'running' });
+    expect(await ui.getTask('missing')).toBeNull();
+    expect(API.getPluginTaskHistory).toHaveBeenCalledWith('example');
+    await expect(ui.getTask('')).rejects.toThrow('Invalid task ID');
   });
 
   it('uses an opaque-origin sandbox without same-origin privileges', () => {
