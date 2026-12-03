@@ -12,7 +12,7 @@ from apps.plugins.loader import PluginManager
 
 
 class FrontendCommandAPITests(SimpleTestCase):
-    def request_command(self, data, *, level=User.UserLevel.ADMIN, acknowledged=True, allowed=True):
+    def request_command(self, data, *, level=User.UserLevel.ADMIN, acknowledged=True, allowed=True, worker_error=None):
         request = APIRequestFactory().post('/frontend/command/', data, format='json')
         force_authenticate(request, user=SimpleNamespace(is_authenticated=True, user_level=level))
         cfg = SimpleNamespace(acknowledged_capabilities=['plugin_frontend'] if acknowledged else [])
@@ -25,6 +25,7 @@ class FrontendCommandAPITests(SimpleTestCase):
             config.return_value.first.return_value = cfg
             manager.return_value.get_plugin.return_value = plugin
             dispatch.return_value.get.return_value = {'value': 2}
+            dispatch.return_value.get.side_effect = worker_error
             response = PluginFrontendCommandAPIView.as_view()(request, key='example')
             return response, dispatch
 
@@ -57,6 +58,11 @@ class FrontendCommandAPITests(SimpleTestCase):
         response, dispatch = self.request_command({'command': 'upload.metadata', 'params': {'value': 'x' * (3 * 1024 * 1024)}})
         self.assertEqual(response.status_code, 200)
         dispatch.assert_called_once()
+
+    def test_validation_errors_from_plugin_are_returned_to_page(self):
+        response, _ = self.request_command({'command': 'backup.restore'}, worker_error=ValueError('Invalid backup'))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['error'], 'Invalid backup')
 
 
 class FrontendCommandWorkerTests(TestCase):
