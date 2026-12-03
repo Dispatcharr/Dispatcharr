@@ -297,7 +297,7 @@ function PluginDetailForKey({ routeKey: key, page }) {
   const missing = plugin.missing;
   const safeModePaused = plugin.safe_mode_paused;
   const hasFields = !missing && enabled && plugin.fields?.length > 0;
-  const hasActions = !missing && enabled && plugin.actions?.some((action) => !action.hidden);
+  const hasActions = !missing && enabled && plugin.actions?.length > 0;
   const isSettingsDirty =
     hasFields && JSON.stringify(settings) !== JSON.stringify(plugin.settings || {});
 

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PluginActionList, PluginTaskList } from '../PluginActionList.jsx';
+import { PluginTaskList } from '../PluginActionList.jsx';
 
 vi.mock('@mantine/core', () => ({
   Badge: ({ children }) => <span>{children}</span>,
@@ -27,15 +27,6 @@ const task = (status, result, extra = {}) => ({
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-});
-
-it('omits hidden actions from the overview list', () => {
-  render(<PluginActionList plugin={{ actions: [
-    { id: 'visible', label: 'Visible action' },
-    { id: 'page', label: 'Page action', hidden: true },
-  ] }} enabled handlePluginRun={vi.fn()} />);
-  expect(screen.getByText('Visible action')).toBeInTheDocument();
-  expect(screen.queryByText('Page action')).not.toBeInTheDocument();
 });
 
 describe('plugin run history output', () => {

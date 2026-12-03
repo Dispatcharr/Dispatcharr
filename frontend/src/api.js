@@ -2483,6 +2483,17 @@ export default class API {
     });
   }
 
+  static async requestPluginPage(key, command, params = {}) {
+    try {
+      return await request(`${host}/api/plugins/plugins/${encodeURIComponent(key)}/frontend/command/`, {
+        method: 'POST', body: { command, params },
+      });
+    } catch (e) {
+      return e?.body && typeof e.body === 'object'
+        ? e.body : { success: false, error: e?.message || 'Plugin command failed' };
+    }
+  }
+
   // Response is either {success, result} (synchronous) or
   // {success, status: 'started', task_id} (async; see plugin_task_progress/
   // plugin_task_complete in WebSocket.jsx).
