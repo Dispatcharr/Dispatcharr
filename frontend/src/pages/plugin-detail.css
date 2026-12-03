@@ -54,6 +54,43 @@
   padding: 0 !important;
 }
 
+.plugin-management-pane {
+  container-type: inline-size;
+}
+
+.plugin-control-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-control-title-short {
+  display: none;
+}
+
+@container (max-width: 300px) {
+  .plugin-control-title-full {
+    display: none;
+  }
+
+  .plugin-control-title-short {
+    display: inline;
+  }
+}
+
+@container (max-width: 220px) {
+  .plugin-control-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 @media (min-width: 75em) {
   .plugin-detail-col-padding {
     padding: 16px 24px !important;
