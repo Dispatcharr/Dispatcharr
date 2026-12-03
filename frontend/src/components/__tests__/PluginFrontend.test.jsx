@@ -52,6 +52,13 @@ describe('PluginFrontend', () => {
     await expect(sdk.runAction('other')).rejects.toThrow('Unknown plugin action');
   });
 
+  it('allows declared hidden actions through the page bridge', async () => {
+    API.runPluginAction.mockResolvedValue({ success: true, result: {} });
+    const ui = createHostUi({ pluginKey: 'example', actions: [{ id: 'page_data', hidden: true }] });
+    await ui.runAction('page_data', { limit: 1 });
+    expect(API.runPluginAction).toHaveBeenCalledWith('example', 'page_data', { limit: 1 });
+  });
+
   it('uses an opaque-origin sandbox without same-origin privileges', () => {
     render(<PluginFrontend pluginKey="example" page="overview" contract={1} />);
     expect(screen.getByRole('status')).toHaveTextContent('Loading Page');
