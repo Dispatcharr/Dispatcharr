@@ -353,7 +353,7 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
   const activePlugin = plugins.find((plugin) => plugin.key === pluginRoute?.params.key);
   const pagePlugin = activePlugin?.enabled && activePlugin?.frontend?.pages?.length ? activePlugin : null;
   const pagePluginKey = pagePlugin?.key;
-  const pluginPageNotice = `The following pages are managed by "${pagePlugin?.name}".`;
+  const pluginPageNotice = `The pages below are provided and managed by ${pagePlugin?.name}.`;
 
   const pinnedPluginKeys = getPinnedPlugins();
   const pluginsNav = useMemo(
