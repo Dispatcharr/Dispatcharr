@@ -5,8 +5,9 @@ from unittest.mock import MagicMock, patch
 from django.test import TestCase
 
 from apps.m3u.models import M3UAccount
-from apps.m3u.tasks import M3U_FETCH_ACCEPT, fetch_m3u_lines
+from apps.m3u.tasks import fetch_m3u_lines
 from core.models import UserAgent
+from core.utils import ACCEPT_M3U
 
 
 class M3UFetchAcceptHeaderTests(TestCase):
@@ -50,8 +51,8 @@ class M3UFetchAcceptHeaderTests(TestCase):
         self.assertTrue(source.startswith(self._m3u_cache_dir.name))
         kwargs = mock_get.call_args.kwargs
         self.assertEqual(kwargs["headers"]["User-Agent"], "DispatcharrM3UTest/1.0")
-        self.assertEqual(kwargs["headers"]["Accept"], M3U_FETCH_ACCEPT)
-        self.assertIn("application/vnd.apple.mpegurl", M3U_FETCH_ACCEPT)
-        self.assertIn("audio/mpegurl", M3U_FETCH_ACCEPT)
-        self.assertIn("audio/x-mpegurl", M3U_FETCH_ACCEPT)
-        self.assertIn("*/*;q=0.1", M3U_FETCH_ACCEPT)
+        self.assertEqual(kwargs["headers"]["Accept"], ACCEPT_M3U)
+        self.assertIn("application/vnd.apple.mpegurl", ACCEPT_M3U)
+        self.assertIn("audio/mpegurl", ACCEPT_M3U)
+        self.assertIn("audio/x-mpegurl", ACCEPT_M3U)
+        self.assertIn("*/*;q=0.1", ACCEPT_M3U)

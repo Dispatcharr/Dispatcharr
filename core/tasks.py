@@ -1167,7 +1167,8 @@ def check_for_version_update():
                 )
 
             github_api_url = "https://api.github.com/repos/Dispatcharr/Dispatcharr/releases/latest"
-            headers = {"Accept": "application/vnd.github.v3+json", **DISPATCHARR_HEADERS}
+            # Spread first so the GitHub media type wins over the default JSON Accept.
+            headers = {**DISPATCHARR_HEADERS, "Accept": "application/vnd.github.v3+json"}
             response = requests.get(
                 github_api_url,
                 headers=headers,

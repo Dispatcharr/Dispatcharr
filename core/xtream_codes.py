@@ -3,6 +3,8 @@ import logging
 import traceback
 import json
 
+from core.utils import ACCEPT_JSON
+
 logger = logging.getLogger(__name__)
 
 
@@ -48,7 +50,10 @@ class Client:
 
         # Create persistent session
         self.session = requests.Session()
-        self.session.headers.update({'User-Agent': user_agent_string})
+        self.session.headers.update({
+            'User-Agent': user_agent_string,
+            'Accept': ACCEPT_JSON,
+        })
 
         # Configure connection pooling
         adapter = requests.adapters.HTTPAdapter(

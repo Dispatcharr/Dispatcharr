@@ -56,7 +56,12 @@ from apps.proxy.utils import (
     find_ts_sync,
     get_user_active_connections,
 )
-from core.utils import RedisClient, _is_gevent_monkey_patched, dispatcharr_user_agent
+from core.utils import (
+    ACCEPT_MPEGTS,
+    RedisClient,
+    _is_gevent_monkey_patched,
+    dispatcharr_user_agent,
+)
 from dispatcharr.utils import network_access_allowed
 
 from .helpers import (
@@ -2915,7 +2920,10 @@ def _open_upstream(url, user_agent, range_header, *, allow_redirects=True):
     mint a new provider timeshift lock/token.
     """
     # identity: raw peek bytes are not gzip-transparent.
-    headers = {"Accept-Encoding": "identity"}
+    headers = {
+        "Accept": ACCEPT_MPEGTS,
+        "Accept-Encoding": "identity",
+    }
     if user_agent:
         headers["User-Agent"] = user_agent
     if range_header:

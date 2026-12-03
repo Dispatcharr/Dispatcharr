@@ -24,9 +24,14 @@ from urllib.parse import urlparse
 from apps.accounts.permissions import IsAdmin, permissions_for_method
 from core.http_security import get_with_validated_redirects
 from core.image_proxy import IgnoreClientContentNegotiation
-from core.utils import build_absolute_uri_with_port
+from core.utils import (
+    ACCEPT_JSON,
+    ACCEPT_ZIP,
+    build_absolute_uri_with_port,
+    dispatcharr_http_headers,
+    safe_upload_path,
+)
 from dispatcharr.utils import network_access_allowed
-from core.utils import safe_upload_path
 
 from .capabilities import (
     app_version_meets_maximum,
@@ -1374,6 +1379,16 @@ def _is_official_sounding(name):
     return any(pat in lower for pat in _OFFICIAL_NAME_PATTERNS)
 
 
+def _plugin_manifest_headers():
+    """Accept JSON for managed repo manifests (CDN/WAF-friendly)."""
+    return dispatcharr_http_headers(content_type=None, accept=ACCEPT_JSON)
+
+
+def _plugin_download_headers():
+    """Accept ZIP (and octet-stream fallback) for managed plugin downloads."""
+    return dispatcharr_http_headers(content_type=None, accept=ACCEPT_ZIP)
+
+
 def _fetch_manifest(url, public_key_text=None):
     """Fetch a remote manifest JSON, validate structure, return (data, verified)."""
     with get_with_validated_redirects(
@@ -1382,6 +1397,7 @@ def _fetch_manifest(url, public_key_text=None):
         stream=True,
         allow_private=False,
         allow_loopback=False,
+        headers=_plugin_manifest_headers(),
     ) as resp:
         resp.raise_for_status()
         body = b"".join(resp.iter_content(8192))
@@ -1786,6 +1802,7 @@ class PluginDetailManifestAPIView(PluginAuthMixin, APIView):
                 timeout=MANIFEST_FETCH_TIMEOUT,
                 allow_private=False,
                 allow_loopback=False,
+                headers=_plugin_manifest_headers(),
             ) as resp:
                 resp.raise_for_status()
                 data = resp.json()
@@ -1915,6 +1932,7 @@ class PluginInstallFromRepoAPIView(PluginAuthMixin, APIView):
                     stream=True,
                     allow_private=False,
                     allow_loopback=False,
+                    headers=_plugin_download_headers(),
                 )
                 resp.raise_for_status()
             except ValueError as exc:

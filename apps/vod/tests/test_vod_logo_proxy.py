@@ -1,6 +1,7 @@
 from unittest.mock import patch, MagicMock
 from django.test import TestCase
 from apps.vod.models import VODLogo
+from core.utils import ACCEPT_IMAGE
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"fake_image_bytes"
 
@@ -38,7 +39,10 @@ class VODLogoProxyTestCase(TestCase):
         _, kwargs = mock_get.call_args
         self.assertEqual(
             kwargs.get("headers"),
-            {"User-Agent": "Dispatcharr-Test/1.0"},
+            {
+                "User-Agent": "Dispatcharr-Test/1.0",
+                "Accept": ACCEPT_IMAGE,
+            },
         )
 
     @patch("core.image_proxy.get_with_validated_redirects")
