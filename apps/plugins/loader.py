@@ -265,6 +265,7 @@ class LoadedPlugin:
     actions: List[Dict[str, Any]] = field(default_factory=list)
     capabilities: List[str] = field(default_factory=list)
     frontend: Optional[Dict[str, Any]] = None
+    dynamic_fields: bool = False
     manifest_schema_version: int = 0
     manifest_compatible: bool = True
     trusted: bool = False
@@ -761,6 +762,7 @@ class PluginManager:
             loaded.loaded = True
             loaded.trusted = True
             loaded.frontend = normalize_frontend(manifest, manifest_version) if has_manifest else None
+            loaded.dynamic_fields = manifest.get("dynamic_fields") is True if has_manifest else False
             self._registry[cfg.key] = loaded
             self._package_names[cfg.key] = package
             alias = self._own_alias(cfg.key)
@@ -924,6 +926,7 @@ class PluginManager:
                 actions=manifest_actions if has_manifest else [],
                 capabilities=manifest_capabilities if has_manifest else [],
                 frontend=manifest_frontend,
+                dynamic_fields=manifest.get("dynamic_fields") is True if has_manifest else False,
                 manifest_schema_version=manifest_schema_version,
                 manifest_compatible=manifest_compatible,
                 trusted=trusted,
@@ -980,6 +983,7 @@ class PluginManager:
                 )
             lp.capabilities = manifest_capabilities
             lp.frontend = manifest_frontend
+            lp.dynamic_fields = manifest.get("dynamic_fields") is True if has_manifest else False
             lp.manifest_schema_version = manifest_schema_version
             lp.trusted = trusted
             lp.loaded = True
@@ -1111,27 +1115,7 @@ class PluginManager:
         description = getattr(instance, "description", "")
         author = getattr(instance, "author", "")
         help_url = getattr(instance, "help_url", "")
-        get_fields = getattr(instance, "get_fields", None)
-        if callable(get_fields):
-            active = [True]
-            def authorize_discovery(shared):
-                if not active[0]:
-                    raise PermissionError("Plugin discovery context has expired")
-                if shared and manifest_version_enforces_sandbox(manifest_schema_version) and "filesystem_write" not in capabilities:
-                    raise PermissionError(f"Plugin '{key}' requires the 'filesystem_write' capability")
-            from .filesystem import make_filesystem_context
-            discovery_context = {
-                "settings": copy.deepcopy(saved_settings or {}), "data_dir": data_dir,
-                "code_dir": path, "logger": logger,
-                "dispatcharr": make_filesystem_context(data_dir, authorize_discovery),
-            }
-            try:
-                with running_as_plugin(key, capabilities=capabilities, manifest_schema_version=manifest_schema_version):
-                    fields = get_fields(discovery_context)
-            finally:
-                active[0] = False
-        else:
-            fields = getattr(instance, "fields", [])
+        fields = self._plugin_fields(instance, key, data_dir, path, capabilities, manifest_schema_version, saved_settings)
         actions = getattr(instance, "actions", [])
         fields = self._normalize_fields(fields, manifest_schema_version)
         actions = self._normalize_actions(actions)
@@ -1182,6 +1166,30 @@ class PluginManager:
                 if changed:
                     obj.save(update_fields=["name", "version", "description", "updated_at"])
 
+    def _plugin_fields(self, instance, key, data_dir, path, capabilities, manifest_version, settings):
+        get_fields = getattr(instance, "get_fields", None)
+        if not callable(get_fields):
+            return getattr(instance, "fields", [])
+        active = [True]
+
+        def authorize_discovery(shared):
+            if not active[0]:
+                raise PermissionError("Plugin discovery context has expired")
+            if shared and manifest_version_enforces_sandbox(manifest_version) and "filesystem_write" not in capabilities:
+                raise PermissionError(f"Plugin '{key}' requires the 'filesystem_write' capability")
+
+        from .filesystem import make_filesystem_context
+        context = {
+            "settings": copy.deepcopy(settings or {}), "data_dir": data_dir,
+            "code_dir": path, "logger": logger,
+            "dispatcharr": make_filesystem_context(data_dir, authorize_discovery),
+        }
+        try:
+            with running_as_plugin(key, capabilities=capabilities, manifest_schema_version=manifest_version):
+                return get_fields(context)
+        finally:
+            active[0] = False
+
     def list_plugins(self) -> List[Dict[str, Any]]:
         from .models import PluginConfig, PluginRepo
 
@@ -1214,6 +1222,18 @@ class PluginManager:
             conf = configs.get(key)
             conf_slug = conf.slug if conf else ""
             trusted = bool(conf and (conf.ever_enabled or conf.enabled))
+            fields = lp.fields or []
+            if (lp.dynamic_fields and frontend_allowed and conf and conf.enabled and lp.loaded and lp.manifest_compatible
+                    and callable(getattr(lp.instance, "get_fields", None))):
+                try:
+                    refreshed = self._normalize_fields(self._plugin_fields(
+                        lp.instance, key, lp.data_dir, lp.path, lp.capabilities,
+                        lp.manifest_schema_version, conf.settings,
+                    ), lp.manifest_schema_version)
+                    if refreshed:
+                        fields = refreshed
+                except Exception:
+                    logger.exception("Failed to refresh dynamic fields for plugin '%s'", key)
             logo_url = self._get_logo_url(key, path=lp.path)
             plugin_status = get_plugin_status(
                 lp.version,
@@ -1232,7 +1252,7 @@ class PluginManager:
                     "enabled": conf.enabled if conf else False,
                     "ever_enabled": conf.ever_enabled if conf else False,
                     "acknowledged_capabilities": conf.acknowledged_capabilities if conf else [],
-                    "fields": lp.fields or [],
+                    "fields": fields,
                     "settings": (conf.settings if conf else {}),
                     "actions": lp.actions or [],
                     "capabilities": describe_capabilities(lp.capabilities or []),
