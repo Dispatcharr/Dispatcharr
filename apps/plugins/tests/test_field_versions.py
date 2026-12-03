@@ -75,7 +75,7 @@ class FieldVersionTests(SimpleTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "example")
             path.mkdir()
-            manifest = {"fields": [{"id": "manifest_file", "type": "file"}]}
+            manifest = {"dynamic_fields": True, "fields": [{"id": "manifest_file", "type": "file"}]}
             (path / "plugin.py").write_text(
                 "class Plugin:\n"
                 "    def get_fields(self, context):\n"
@@ -98,6 +98,10 @@ class FieldVersionTests(SimpleTestCase):
                 enabled, _, _ = pm._load_and_merge_plugin_entry(
                     "example", "example", str(path), cfg=cfg, force_reload=True, previous_package=None,
                 )
+                if version in ("invalid", 99):
+                    self.assertFalse(enabled.loaded)
+                    continue
                 self.assertTrue(enabled.loaded)
+                self.assertTrue(enabled.dynamic_fields)
                 self.assertEqual(len(enabled.fields), 2 if expected else 1)
                 self.assertEqual("rows" in enabled.fields[0], expected)
