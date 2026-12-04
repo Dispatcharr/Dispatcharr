@@ -1051,6 +1051,54 @@ class PluginFrontendCommandAPIView(APIView):
         return Response({"success": True, "result": result})
 
 
+class PluginImageJSONParser(BaseParser):
+    media_type = 'application/json'
+
+    def parse(self, stream, media_type=None, parser_context=None):
+        raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise ParseError('Image request too large')
+        try:
+            return json.loads(raw)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ParseError('Invalid image request') from exc
+
+
+class PluginFrontendImageAPIView(APIView):
+    """Load a bounded image on behalf of an enabled plugin page."""
+
+    permission_classes = [IsAdmin]
+    parser_classes = [PluginImageJSONParser]
+
+    def post(self, request, key):
+        try:
+            if int(request.META.get('CONTENT_LENGTH') or 0) > 4096:
+                return Response(status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        except ValueError:
+            return Response(status=status.HTTP_400_BAD_REQUEST)
+        if not plugins_allowed():
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        key = normalize_plugin_key(key)
+        cfg = PluginConfig.objects.filter(key=key, enabled=True).first()
+        if not cfg or 'plugin_frontend' not in (cfg.acknowledged_capabilities or []):
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        manager = PluginManager.get()
+        manager.discover_plugins(sync_db=False, use_cache=True)
+        plugin = manager.get_plugin(key)
+        if not plugin or not plugin.loaded or not plugin.manifest_compatible or not plugin.frontend:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        from .frontend_images import load_image
+        try:
+            image = load_image(request.data)
+        except (ValueError, http_requests.RequestException, OSError):
+            return Response({'error': 'Image unavailable'}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            return Response({'error': 'Image unavailable'}, status=status.HTTP_400_BAD_REQUEST)
+        response = Response({'src': image})
+        response['Cache-Control'] = 'no-store'
+        return response
+
+
 class PluginRunAPIView(PluginAuthMixin, APIView):
     def post(self, request, key):
         key = normalize_plugin_key(key)
