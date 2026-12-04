@@ -20,8 +20,9 @@ class PluginRunActionDbCleanupTests(SimpleTestCase):
             actions=[{"id": "do_work"}],
         )
         pm = PluginManager()
+        pm._configs_available = True
         cfg = MagicMock(enabled=True, settings={})
-        with patch.object(pm, "get_plugin", return_value=lp), patch(
+        with patch.object(pm, "_plugin_revision_current", return_value=True), patch.object(pm, "get_plugin", return_value=lp), patch(
             "apps.plugins.loader.PluginConfig.objects.get", return_value=cfg
         ):
             yield pm
@@ -83,6 +84,8 @@ class PluginDiscoverDbCleanupTests(SimpleTestCase):
     def test_discover_plugins_cache_hit_skips_close(self, mock_close):
         pm = PluginManager()
         pm._discovery_completed = True
+        pm._touch_reload_token(keys=[])
+        pm._applied_reload_state = pm._read_reload_state()
         pm._last_reload_token = pm._get_reload_token()
         pm.discover_plugins(sync_db=False, use_cache=True)
         mock_close.assert_not_called()

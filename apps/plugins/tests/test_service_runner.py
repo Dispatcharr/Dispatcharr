@@ -1,5 +1,6 @@
 import logging
 import threading
+from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
@@ -58,9 +59,26 @@ class PluginServiceRunnerTests(SimpleTestCase):
         self.runner.stop("example")
         self.assertFalse(service.thread.is_alive())
 
+    def test_thread_start_failure_leaves_no_unjoinable_service(self):
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("cannot start thread")):
+            with self.assertRaisesRegex(RuntimeError, "cannot start thread"):
+                self.runner.start("example", lambda stop: stop.wait())
+        self.runner.stop("example")
+        self.assertIsNone(self.runner.state("example"))
+
     def test_unexpected_service_failure_is_isolated(self):
         def target(_stop_event):
             raise RuntimeError("boom")
+
+        with self.assertLogs("apps.plugins.tests.test_service_runner", level="ERROR"):
+            service = self.runner.start("example", target)
+            service.thread.join(1)
+        self.assertFalse(service.thread.is_alive())
+        self.assertEqual(self.runner.state("example"), "failed")
+
+    def test_system_exit_marks_service_failed(self):
+        def target(_stop_event):
+            raise SystemExit(1)
 
         with self.assertLogs("apps.plugins.tests.test_service_runner", level="ERROR"):
             service = self.runner.start("example", target)
