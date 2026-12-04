@@ -18,6 +18,7 @@ from typing import Optional, Dict, List, Set, Deque
 import sys
 import os
 from apps.proxy.config import HLSConfig as Config
+from core.utils import ACCEPT_HLS
 
 # Global state management
 manifest_buffer = None  # Stores current manifest content
@@ -365,7 +366,8 @@ class StreamFetcher:
         # Configure session headers
         self.session.headers.update({
             'User-Agent': manager.user_agent,
-            'Connection': 'keep-alive'
+            'Accept': ACCEPT_HLS,
+            'Connection': 'keep-alive',
         })
         
         # Set up connection pooling

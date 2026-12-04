@@ -35,7 +35,7 @@ from apps.epg.sd_utils import (
     sd_save_image_limit_lockout,
 )
 from apps.epg.utils import sd_poster_cache_bust, sd_poster_proxy_path
-from core.utils import dispatcharr_http_headers
+from core.utils import ACCEPT_IMAGE, dispatcharr_http_headers
 
 logger = logging.getLogger(__name__)
 
@@ -521,6 +521,7 @@ class SchedulesDirectPosterMixin:
                 token=token,
                 timeout=15,
                 content_type=None,
+                accept=ACCEPT_IMAGE,
                 allow_redirects=True,
             )
             err_code, err_data = sd_parse_response_payload(img_resp)

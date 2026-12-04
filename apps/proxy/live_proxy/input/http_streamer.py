@@ -7,6 +7,7 @@ import threading
 import os
 import requests
 from requests.adapters import HTTPAdapter
+from core.utils import ACCEPT_MPEGTS
 from ..utils import get_logger
 
 logger = get_logger()
@@ -50,8 +51,8 @@ class HTTPStreamReader:
     def _read_stream(self):
         """Thread worker that reads HTTP stream and writes to pipe"""
         try:
-            # Build headers
-            headers = {}
+            # Raw HTTP path pipes MPEG-TS only
+            headers = {'Accept': ACCEPT_MPEGTS}
             if self.user_agent:
                 headers['User-Agent'] = self.user_agent
 

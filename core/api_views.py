@@ -35,6 +35,7 @@ import requests
 import os
 import time
 from django.core.cache import cache
+from core.utils import dispatcharr_http_headers
 from core.tasks import (
     rehash_streams,
     release_rehash_locks,
@@ -362,8 +363,14 @@ def _perform_ip_lookup():
     country_name = None
     city = None
 
+    ip_headers = dispatcharr_http_headers(content_type=None)
+
     try:
-        r = requests.get("https://api64.ipify.org?format=json", timeout=5)
+        r = requests.get(
+            "https://api64.ipify.org?format=json",
+            headers=ip_headers,
+            timeout=5,
+        )
         r.raise_for_status()
         public_ip = r.json().get("ip")
     except requests.RequestException:
@@ -386,14 +393,22 @@ def _perform_ip_lookup():
 
     if public_ip:
         try:
-            r = requests.get(f"https://ipapi.co/{public_ip}/json/", timeout=5)
+            r = requests.get(
+                f"https://ipapi.co/{public_ip}/json/",
+                headers=ip_headers,
+                timeout=5,
+            )
             if r.status_code == requests.codes.ok:
                 geo = r.json()
                 country_code = geo.get("country_code")
                 country_name = geo.get("country_name")
                 city = geo.get("city")
             else:
-                r = requests.get("http://ip-api.com/json/", timeout=5)
+                r = requests.get(
+                    "http://ip-api.com/json/",
+                    headers=ip_headers,
+                    timeout=5,
+                )
                 if r.status_code == requests.codes.ok:
                     geo = r.json()
                     country_code = geo.get("countryCode")

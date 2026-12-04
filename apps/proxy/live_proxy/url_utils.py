@@ -14,7 +14,8 @@ from apps.m3u.connection_pool import (
     pool_has_capacity_for_profile,
     profile_available_for_channel_switch,
 )
-from .utils import expand_random_user_agent, get_logger
+from .utils import detect_stream_type, expand_random_user_agent, get_logger
+from core.utils import ACCEPT_HLS, ACCEPT_MPEGTS
 import requests
 
 logger = get_logger()
@@ -725,11 +726,17 @@ def validate_stream_url(url, user_agent=None, timeout=(5, 5)):
 
     try:
         user_agent = expand_random_user_agent(user_agent)
-        # Create session with proper headers
+        # Create session with proper headers. Match Accept to the URL shape so
+        # we do not ask a TS endpoint for a playlist (or the reverse).
         session = requests.Session()
         headers = {
             'User-Agent': user_agent,
-            'Connection': 'close'  # Don't keep connection alive
+            'Accept': (
+                ACCEPT_HLS
+                if detect_stream_type(url) == 'hls'
+                else ACCEPT_MPEGTS
+            ),
+            'Connection': 'close',  # Don't keep connection alive
         }
         session.headers.update(headers)
 

@@ -37,18 +37,81 @@ def dispatcharr_dvr_user_agent(recording_id):
     return f'Dispatcharr-DVR/recording-{recording_id}'
 
 
-def dispatcharr_http_headers(*, token=None, content_type='application/json', route_to=None):
+# Prefer typed Accept values over the requests default (*/*) so CDNs/WAFs see
+# a real client. Keep a low-priority wildcard so odd providers still work.
+# Advertise only what each client path can actually consume.
+ACCEPT_JSON = 'application/json'
+ACCEPT_IMAGE = 'image/*, */*;q=0.1'
+ACCEPT_MPEGTS = (
+    'video/MP2T, '
+    'application/octet-stream, '
+    '*/*;q=0.1'
+)
+# Live HLS proxy: playlist labels plus TS/segment types the player may pull.
+# Not the same as ACCEPT_M3U (provider channel-list refreshes).
+ACCEPT_HLS = (
+    'application/vnd.apple.mpegurl, '
+    'application/x-mpegurl, '
+    'audio/x-mpegurl, '
+    'video/MP2T, '
+    'video/*, '
+    'application/octet-stream, '
+    '*/*;q=0.1'
+)
+ACCEPT_MEDIA = (
+    'video/*, '
+    'audio/*, '
+    'application/octet-stream, '
+    '*/*;q=0.1'
+)
+ACCEPT_ZIP = (
+    'application/zip, '
+    'application/octet-stream, '
+    '*/*;q=0.1'
+)
+# Provider M3U account refreshes: plaintext channel lists (Content-Encoding
+# still decompresses). Includes text/plain and audio/mpegurl; not for live HLS.
+ACCEPT_M3U = (
+    'application/vnd.apple.mpegurl, '
+    'application/x-mpegurl, '
+    'audio/x-mpegurl, '
+    'audio/mpegurl, '
+    'text/plain, '
+    '*/*;q=0.1'
+)
+# XMLTV refreshes: guide XML plus compressed containers fetch_xmltv extracts.
+ACCEPT_XMLTV = (
+    'application/xml, '
+    'text/xml, '
+    'application/gzip, '
+    'application/x-gzip, '
+    'application/zip, '
+    'application/x-xz, '
+    '*/*;q=0.1'
+)
+
+
+def dispatcharr_http_headers(
+    *,
+    token=None,
+    content_type='application/json',
+    accept=ACCEPT_JSON,
+    route_to=None,
+):
     """
     Build HTTP headers for outbound Dispatcharr requests.
 
     content_type=None omits Content-Type (e.g. simple GET proxies).
-    token is included when authenticating with Schedules Direct.
+    accept=None omits Accept (rare; prefer the ACCEPT_* constants in this
+    module). token is included when authenticating with Schedules Direct.
     route_to is an optional Schedules Direct load-balancer steer value
     (e.g. "debug"); only set when coordinated with Schedules Direct support.
     """
     headers = {'User-Agent': dispatcharr_user_agent()}
     if content_type:
         headers['Content-Type'] = content_type
+    if accept:
+        headers['Accept'] = accept
     if token:
         headers['token'] = token
     if route_to:

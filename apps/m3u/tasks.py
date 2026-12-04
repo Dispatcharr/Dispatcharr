@@ -24,6 +24,7 @@ from django.utils import timezone
 import time
 import json
 from core.utils import (
+    ACCEPT_M3U,
     acquire_task_lock,
     release_task_lock,
     TaskLockRenewer,
@@ -46,17 +47,6 @@ logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 1500  # Optimized batch size for threading
 m3u_dir = os.path.join(settings.MEDIA_ROOT, "cached_m3u")
-
-# URL fetches validate plaintext playlists (Content-Encoding still decompresses).
-# Prefer playlist media types so CDNs/WAFs see a real client Accept.
-M3U_FETCH_ACCEPT = (
-    "application/vnd.apple.mpegurl, "
-    "application/x-mpegurl, "
-    "audio/x-mpegurl, "
-    "audio/mpegurl, "
-    "text/plain, "
-    "*/*;q=0.1"
-)
 
 _NON_TERMINAL_REFRESH_STATUSES = frozenset({
     M3UAccount.Status.FETCHING,
@@ -224,7 +214,7 @@ def fetch_m3u_lines(account, use_cache=False):
                 )
                 headers = {
                     "User-Agent": user_agent,
-                    "Accept": M3U_FETCH_ACCEPT,
+                    "Accept": ACCEPT_M3U,
                 }
                 logger.info(f"Fetching from URL {account.server_url}")
 

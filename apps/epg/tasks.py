@@ -58,6 +58,7 @@ from apps.epg.sd_tasks import (
     parse_schedules_direct_time,
 )
 from core.utils import (
+    ACCEPT_XMLTV,
     RedisClient,
     acquire_task_lock,
     is_task_lock_held,
@@ -70,17 +71,6 @@ from core.utils import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Prefer XMLTV and the compressed containers fetch_xmltv can extract.
-EPG_XMLTV_FETCH_ACCEPT = (
-    "application/xml, "
-    "text/xml, "
-    "application/gzip, "
-    "application/x-gzip, "
-    "application/zip, "
-    "application/x-xz, "
-    "*/*;q=0.1"
-)
 
 _EPG_SOURCE_FILE_LOCK = 'epg_source_file'
 _EPG_REFRESH_DEFER_SECONDS = 15
@@ -756,7 +746,7 @@ def fetch_xmltv(source):
 
         headers = {
             'User-Agent': user_agent,
-            'Accept': EPG_XMLTV_FETCH_ACCEPT,
+            'Accept': ACCEPT_XMLTV,
         }
 
         # Update status to fetching before starting download
