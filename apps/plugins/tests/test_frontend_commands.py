@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from django.test import SimpleTestCase
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -66,6 +66,27 @@ class FrontendCommandAPITests(SimpleTestCase):
 
 
 class FrontendCommandWorkerTests(TestCase):
+    def test_page_handler_runs_with_transaction_protection(self):
+        manager = object.__new__(PluginManager)
+        manager.plugins_dir = '/unused'
+        manager.discover_plugins = Mock()
+        manager._build_context = Mock(return_value={})
+        guard = MagicMock()
+        handler = Mock(return_value={'ok': True})
+        plugin = SimpleNamespace(loaded=True, instance=SimpleNamespace(handle_ui_request=handler),
+                                 manifest_compatible=True, manifest_schema_version=2,
+                                 frontend={'pages': [{'id': 'home'}]}, capabilities=[])
+        manager.get_plugin = Mock(return_value=plugin)
+        cfg = SimpleNamespace(enabled=True, acknowledged_capabilities=['plugin_frontend'])
+        with patch('apps.plugins.loader._plugin_reload_lock'), \
+             patch('apps.plugins.loader.require_plugins_allowed'), \
+             patch('apps.plugins.loader.PluginConfig.objects.get', return_value=cfg), \
+             patch('apps.plugins.loader.close_old_connections'), \
+             patch('apps.plugins.loader.protect_page_transactions', return_value=guard):
+            self.assertEqual(manager.run_ui_request('example', 'test', {}), {'ok': True})
+            guard.__enter__.assert_called_once()
+            guard.__exit__.assert_called_once()
+
     def test_worker_rechecks_permissions_and_uses_plugin_handler(self):
         manager = object.__new__(PluginManager)
         manager.plugins_dir = '/unused'

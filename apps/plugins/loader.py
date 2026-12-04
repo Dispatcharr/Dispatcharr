@@ -36,6 +36,7 @@ from .capabilities import (
     parse_manifest_version,
 )
 from .context import running_as_plugin
+from .database import protect_page_transactions
 from .field_versions import FIELD_ATTRIBUTE_VERSIONS, FIELD_TYPE_VERSIONS, feature_supported
 from .keys import normalize_plugin_key
 from .sandbox import plugin_builtins, stable_plugin_data_path
@@ -1397,7 +1398,7 @@ class PluginManager:
         """Execute a page command under the same reload lock and capability context as actions."""
         if not isinstance(command, str) or not command.strip() or len(command) > 128 or not isinstance(params, dict):
             raise ValueError("Invalid plugin command")
-        with _plugin_reload_lock(self.plugins_dir, key, shared=True):
+        with _plugin_reload_lock(self.plugins_dir, key, shared=True), protect_page_transactions():
             try:
                 require_plugins_allowed()
                 self.discover_plugins(sync_db=False, use_cache=True, release_connections=False)
