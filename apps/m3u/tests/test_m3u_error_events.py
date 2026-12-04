@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
@@ -10,6 +11,22 @@ from apps.m3u.tasks import (
 
 
 class SetM3UAccountStatusTests(SimpleTestCase):
+    @patch("core.utils.send_websocket_update")
+    @patch("apps.m3u.tasks.queue_xc_refresh_continuation")
+    @patch("apps.vod.tasks.refresh_categories")
+    @patch("apps.m3u.api_views.refresh_m3u_groups")
+    @patch("rest_framework.mixins.CreateModelMixin.create")
+    def test_xc_creation_queues_profiles_after_categories(self, create, groups, vod, enqueue, websocket):
+        from apps.m3u.api_views import M3UAccountViewSet
+
+        order = []
+        create.return_value = SimpleNamespace(data={"account_type": M3UAccount.Types.XC, "id": 12})
+        groups.side_effect = lambda account_id: order.append("groups")
+        vod.side_effect = lambda account_id: order.append("vod")
+        enqueue.side_effect = lambda account_id: order.append("profiles")
+        M3UAccountViewSet().create(SimpleNamespace(FILES={}, data={"enable_vod": True}))
+        self.assertEqual(order, ["groups", "vod", "profiles"])
+
     @patch("apps.m3u.tasks.log_system_event")
     @patch("apps.m3u.tasks.send_m3u_update")
     @patch("apps.m3u.tasks.M3UAccount")

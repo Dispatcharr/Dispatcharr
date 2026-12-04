@@ -1,6 +1,9 @@
 """Accept headers sent on outbound provider and API requests."""
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from unittest.mock import MagicMock, patch
 
+import requests
 from django.test import SimpleTestCase, TestCase
 
 from core.utils import (
@@ -64,6 +67,49 @@ class XtreamCodesAcceptTests(SimpleTestCase):
 
         self.assertEqual(client.session.headers["Accept"], ACCEPT_JSON)
         self.assertEqual(client.session.headers["User-Agent"], "Player/1.0")
+
+    @patch("core.xtream_codes.time.sleep")
+    def test_transient_status_retries_are_bounded(self, sleep):
+        from core.xtream_codes import Client, _retry_delay
+
+        def response(status, headers=None):
+            result = requests.Response()
+            result.status_code = status
+            result.headers.update(headers or {})
+            result._content = b'{"ok": true}'
+            result._content_consumed = True
+            result.url = "http://provider/player_api.php"
+            return result
+
+        client = Client("http://provider", "user", "secret")
+        self.addCleanup(client.session.close)
+        first = response(404)
+        with patch.object(first, "close") as close, patch.object(
+            client.session, "get", side_effect=[first, response(200)]
+        ), self.assertLogs("core.xtream_codes", level="INFO") as logs:
+            self.assertEqual(client._make_request("player_api.php"), {"ok": True})
+        close.assert_called_once()
+        sleep.assert_called_once_with(1)
+        self.assertNotIn("secret", " ".join(logs.output))
+
+        date = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=60))
+        self.assertEqual(_retry_delay(response(429, {"Retry-After": date}), 0), 5)
+        self.assertEqual(_retry_delay(response(429, {"Retry-After": "30"}), 0), 5)
+        self.assertEqual(_retry_delay(response(429, {"Retry-After": "invalid"}), 1), 2)
+        sleep.reset_mock()
+        with patch.object(client.session, "get", side_effect=[response(429, {"Retry-After": "30"}), response(200)]):
+            client._make_request("player_api.php")
+        sleep.assert_called_once_with(5)
+        last = response(404)
+        with patch.object(client.session, "get", side_effect=[response(404), response(404), last]) as get:
+            with self.assertRaises(requests.HTTPError) as error:
+                client._make_request("player_api.php")
+        self.assertIs(error.exception.response, last)
+        self.assertEqual(get.call_count, 3)
+        with patch.object(client.session, "get", return_value=response(403)) as get:
+            with self.assertRaises(requests.HTTPError):
+                client._make_request("player_api.php")
+        get.assert_called_once()
 
 
 class GithubUpdateCheckAcceptTests(TestCase):

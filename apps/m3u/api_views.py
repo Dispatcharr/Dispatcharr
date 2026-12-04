@@ -150,14 +150,18 @@ class M3UAccountViewSet(viewsets.ModelViewSet):
         })
 
         if account_type == M3UAccount.Types.XC:
-            refresh_m3u_groups(account_id)
+            try:
+                refresh_m3u_groups(account_id)
 
-            # Check if VOD is enabled
-            enable_vod = request.data.get("enable_vod", False)
-            if enable_vod:
-                from apps.vod.tasks import refresh_categories
+                # Check if VOD is enabled
+                enable_vod = request.data.get("enable_vod", False)
+                if enable_vod:
+                    from apps.vod.tasks import refresh_categories
 
-                refresh_categories(account_id)
+                    refresh_categories(account_id)
+            finally:
+                from .tasks import queue_xc_refresh_continuation
+                queue_xc_refresh_continuation(account_id)
 
         # After the instance is created, return the response
         return response

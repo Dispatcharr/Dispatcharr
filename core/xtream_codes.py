@@ -2,10 +2,34 @@ import requests
 import logging
 import traceback
 import json
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 from core.utils import ACCEPT_JSON
 
 logger = logging.getLogger(__name__)
+
+
+def _retry_delay(response, attempt):
+    """Return a bounded delay for transient provider rate limiting."""
+    delay = 2 ** attempt
+    if response.status_code == 429:
+        value = response.headers.get('Retry-After')
+        if value:
+            try:
+                delay = float(value)
+                if not 0 <= delay < float('inf'):
+                    raise ValueError
+            except ValueError:
+                try:
+                    date = parsedate_to_datetime(value)
+                    if date.tzinfo is None:
+                        date = date.replace(tzinfo=timezone.utc)
+                    delay = max(0, (date - datetime.now(timezone.utc)).total_seconds())
+                except (TypeError, ValueError, OverflowError):
+                    delay = 2 ** attempt
+    return min(delay, 5)
 
 
 def normalize_server_url(url):
@@ -79,7 +103,14 @@ class Client:
             url = f"{self.server_url}/{endpoint}"
             logger.debug(f"XC API Request: {url} with params: {params}")
 
-            response = self.session.get(url, params=params, timeout=60)
+            for attempt in range(3):
+                response = self.session.get(url, params=params, timeout=60)
+                if response.status_code not in (404, 429) or attempt == 2:
+                    break
+                delay = _retry_delay(response, attempt)
+                response.close()
+                logger.info("XC API returned HTTP %s; retrying in %s seconds", response.status_code, delay)
+                time.sleep(delay)
             response.raise_for_status()
 
             # Check if response is empty

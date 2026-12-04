@@ -23,10 +23,30 @@ from apps.channels.models import (
     Stream,
 )
 from apps.m3u.models import M3UAccount
-from apps.m3u.tasks import _refresh_single_m3u_account_impl
+from apps.m3u.tasks import _refresh_single_m3u_account_impl, refresh_single_m3u_account
 
 
 class XCEmptyFetchGuardTests(TransactionTestCase):
+    @patch("apps.m3u.tasks.queue_xc_refresh_continuation")
+    @patch("apps.m3u.tasks.release_task_lock")
+    @patch("apps.m3u.tasks.TaskLockRenewer")
+    @patch("apps.m3u.tasks.acquire_task_lock", return_value=True)
+    @patch("apps.m3u.tasks.collect_xc_streams", return_value=[])
+    @patch("apps.m3u.tasks.refresh_m3u_groups")
+    def test_failed_live_fetch_queues_profiles_without_vod(
+        self, groups, collect, acquire, renewer, release, enqueue
+    ):
+        account, group, *_ = self._setup_xc_account_with_auto_channel()
+        account.custom_properties = {"enable_vod": True}
+        account.save(update_fields=["custom_properties"])
+        groups.return_value = ([], {"Sports": group.id})
+
+        result = refresh_single_m3u_account(account.id)
+
+        self.assertIn("no streams returned from provider", result)
+        collect.assert_called_once()
+        enqueue.assert_called_once_with(account.id, False)
+
     def _setup_xc_account_with_auto_channel(self):
         account = M3UAccount.objects.create(
             name="Test XC Provider",

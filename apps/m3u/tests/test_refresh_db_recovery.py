@@ -7,6 +7,8 @@ from apps.m3u.tasks import (
     _get_active_m3u_account,
     _release_task_db_connection,
     refresh_single_m3u_account,
+    refresh_profiles_then_vod,
+    queue_xc_refresh_continuation,
 )
 
 
@@ -34,6 +36,25 @@ class DbQueryWithRetryTests(SimpleTestCase):
 
 
 class RefreshTaskDbStartupTests(SimpleTestCase):
+    @patch("apps.vod.tasks.refresh_vod_content.delay")
+    @patch("apps.m3u.tasks.refresh_account_profiles")
+    def test_profiles_finish_before_vod_and_vod_survives_failure(self, profiles, vod):
+        order = []
+        profiles.side_effect = lambda account_id: order.append("profiles")
+        vod.side_effect = lambda account_id: order.append("vod")
+        refresh_profiles_then_vod(12, True)
+        self.assertEqual(order, ["profiles", "vod"])
+        profiles.side_effect = RuntimeError("failure")
+        with self.assertRaises(RuntimeError):
+            refresh_profiles_then_vod(12, True)
+        self.assertEqual(vod.call_count, 2)
+
+    @patch("apps.vod.tasks.refresh_vod_content.delay")
+    @patch("apps.m3u.tasks.refresh_profiles_then_vod.delay", side_effect=RuntimeError("broker"))
+    def test_continuation_enqueue_failure_still_attempts_vod(self, enqueue, vod):
+        queue_xc_refresh_continuation(12, True)
+        vod.assert_called_once_with(12)
+
     @patch("apps.m3u.tasks._ensure_m3u_refresh_terminal_status")
     @patch("apps.m3u.tasks._refresh_single_m3u_account_impl")
     @patch("apps.m3u.tasks.release_task_lock")

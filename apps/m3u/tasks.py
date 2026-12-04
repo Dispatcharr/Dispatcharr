@@ -1864,15 +1864,6 @@ def refresh_m3u_groups(account_id, use_cache=False, full_refresh=False, scan_sta
                 ) as xc_client:
                     logger.info(f"XCClient instance created successfully")
 
-                    # Queue async profile refresh task to run in background
-                    # This prevents any delay in the main refresh process
-                    try:
-                        logger.info(f"Queueing background profile refresh for account {account.name}")
-                        refresh_account_profiles.delay(account.id)
-                    except Exception as e:
-                        logger.warning(f"Failed to queue profile refresh task: {str(e)}")
-                        # Don't fail the main refresh if profile refresh can't be queued
-
                     # Get categories with detailed error handling
                     try:
                         logger.info(f"Getting live categories from XC server")
@@ -3521,6 +3512,33 @@ def refresh_account_info(profile_id):
 
         release_task_lock("refresh_account_info", profile_id)
         return error_msg
+def queue_vod_refresh(account_id):
+    try:
+        from apps.vod.tasks import refresh_vod_content
+        refresh_vod_content.delay(account_id)
+    except Exception:
+        logger.exception("Failed to queue VOD refresh for account %s", account_id)
+
+
+@shared_task
+def refresh_profiles_then_vod(account_id, refresh_vod=False):
+    """Run profile requests before starting the optional automatic VOD refresh."""
+    try:
+        refresh_account_profiles(account_id)
+    finally:
+        if refresh_vod:
+            queue_vod_refresh(account_id)
+
+
+def queue_xc_refresh_continuation(account_id, refresh_vod=False):
+    try:
+        refresh_profiles_then_vod.delay(account_id, refresh_vod)
+    except Exception:
+        logger.exception("Failed to queue XC refresh continuation for account %s", account_id)
+        if refresh_vod:
+            queue_vod_refresh(account_id)
+
+
 @plugin_callable_task
 @shared_task(time_limit=3600, soft_time_limit=3500)
 @skip_periodic_refresh("Scheduled M3U refresh skipped in safe mode.")
@@ -3537,8 +3555,11 @@ def refresh_single_m3u_account(account_id):
 
     _release_task_db_connection()
 
+    # The implementation marks these as work becomes eligible. Queue once after
+    # it returns or fails, so profile requests cannot overlap live XC requests.
+    continuation = {"profiles": False, "vod": False}
     try:
-        return _refresh_single_m3u_account_impl(account_id)
+        return _refresh_single_m3u_account_impl(account_id, continuation)
     except Exception as e:
         logger.error(
             f"refresh_single_m3u_account failed for account {account_id}: {e}",
@@ -3562,13 +3583,15 @@ def refresh_single_m3u_account(account_id):
             ws_error=str(e)[:500],
         )
     finally:
+        if continuation["profiles"]:
+            queue_xc_refresh_continuation(account_id, continuation["vod"])
         _ensure_m3u_refresh_terminal_status(account_id)
         _release_task_db_connection()
         lock_renewer.stop()
         release_task_lock("refresh_single_m3u_account", account_id)
 
 
-def _refresh_single_m3u_account_impl(account_id):
+def _refresh_single_m3u_account_impl(account_id, continuation=None):
     """Implementation of M3U account refresh with guaranteed memory cleanup."""
     # Record start time
     refresh_start_timestamp = timezone.now()  # For the cleanup function
@@ -3584,6 +3607,9 @@ def _refresh_single_m3u_account_impl(account_id):
         if not account.is_active:
             logger.debug(f"Account {account_id} is not active, skipping.")
             return
+
+        if continuation is not None and account.account_type == M3UAccount.Types.XC:
+            continuation["profiles"] = True
 
         # Set status to fetching and replace stale completion messages.
         _set_m3u_account_status(
@@ -4080,13 +4106,10 @@ def _refresh_single_m3u_account_impl(account_id):
 
         # Trigger VOD refresh if enabled and account is XtreamCodes type
         if vod_enabled and account.account_type == M3UAccount.Types.XC:
-            logger.info(f"VOD is enabled for account {account_id}, triggering VOD refresh")
-            try:
-                from apps.vod.tasks import refresh_vod_content
-                refresh_vod_content.delay(account_id)
-                logger.info(f"VOD refresh task queued for account {account_id}")
-            except Exception as e:
-                logger.error(f"Failed to queue VOD refresh for account {account_id}: {str(e)}")
+            if continuation is not None:
+                continuation["vod"] = True
+            else:
+                queue_xc_refresh_continuation(account_id, refresh_vod=True)
 
     except Exception as e:
         logger.error(f"Error processing M3U for account {account_id}: {str(e)}")
