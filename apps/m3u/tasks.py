@@ -27,6 +27,8 @@ from core.utils import (
     ACCEPT_M3U,
     acquire_task_lock,
     release_task_lock,
+    acquire_owned_task_lock,
+    release_owned_task_lock,
     TaskLockRenewer,
     natural_sort_key,
     log_system_event,
@@ -3544,21 +3546,19 @@ def queue_xc_refresh_continuation(account_id, refresh_vod=False):
 @skip_periodic_refresh("Scheduled M3U refresh skipped in safe mode.")
 def refresh_single_m3u_account(account_id):
     """Splits M3U processing into chunks and dispatches them as parallel tasks."""
-    if not acquire_task_lock("refresh_single_m3u_account", account_id):
+    lock_token = acquire_owned_task_lock("refresh_single_m3u_account", account_id)
+    if not lock_token:
         return f"Task already running for account_id={account_id}."
 
     # Keep the lock alive while this long-running task is working.
     # Without renewal, the 300s lock TTL can expire during large
     # downloads/parses, allowing duplicate tasks to start.
-    lock_renewer = TaskLockRenewer("refresh_single_m3u_account", account_id)
-    lock_renewer.start()
-
-    _release_task_db_connection()
-
-    # The implementation marks these as work becomes eligible. Queue once after
-    # it returns or fails, so profile requests cannot overlap live XC requests.
+    lock_renewer = None
     continuation = {"profiles": False, "vod": False}
     try:
+        lock_renewer = TaskLockRenewer("refresh_single_m3u_account", account_id, expected_value=lock_token)
+        lock_renewer.start()
+        _release_task_db_connection()
         return _refresh_single_m3u_account_impl(account_id, continuation)
     except Exception as e:
         logger.error(
@@ -3583,12 +3583,17 @@ def refresh_single_m3u_account(account_id):
             ws_error=str(e)[:500],
         )
     finally:
-        if continuation["profiles"]:
-            queue_xc_refresh_continuation(account_id, continuation["vod"])
-        _ensure_m3u_refresh_terminal_status(account_id)
-        _release_task_db_connection()
-        lock_renewer.stop()
-        release_task_lock("refresh_single_m3u_account", account_id)
+        try:
+            if continuation["profiles"]:
+                queue_xc_refresh_continuation(account_id, continuation["vod"])
+            _ensure_m3u_refresh_terminal_status(account_id)
+            _release_task_db_connection()
+        finally:
+            try:
+                if lock_renewer is not None:
+                    lock_renewer.stop()
+            finally:
+                release_owned_task_lock("refresh_single_m3u_account", account_id, lock_token)
 
 
 def _refresh_single_m3u_account_impl(account_id, continuation=None):

@@ -4,6 +4,7 @@ import logging
 import time
 import os
 import threading
+import uuid
 from pathlib import Path
 import re
 
@@ -431,6 +432,36 @@ def release_task_lock(task_name, id):
     redis_client.delete(lock_id)
 
 
+def acquire_owned_task_lock(task_name, id):
+    """Acquire a task lock with a unique owner, or return None if held."""
+    token = uuid.uuid4().hex
+    client = RedisClient.get_client()
+    if client.set(f"task_lock_{task_name}_{id}", token, ex=300, nx=True):
+        return token
+    logger.info("Lock for %s and id=%s already acquired.", task_name, id)
+    return None
+
+
+def renew_owned_task_lock(task_name, id, token, ttl=300):
+    return bool(RedisClient.get_client().eval(
+        """if redis.call('GET', KEYS[1]) == ARGV[1] then
+            return redis.call('EXPIRE', KEYS[1], ARGV[2])
+        end
+        return 0""",
+        1, f"task_lock_{task_name}_{id}", token, ttl,
+    ))
+
+
+def release_owned_task_lock(task_name, id, token):
+    return RedisClient.get_client().eval(
+        """if redis.call('GET', KEYS[1]) == ARGV[1] then
+            return redis.call('DEL', KEYS[1])
+        end
+        return 0""",
+        1, f"task_lock_{task_name}_{id}", token,
+    )
+
+
 def is_task_lock_held(task_name, id):
     """Return True when another worker holds the task lock (read-only check)."""
     redis_client = RedisClient.get_client()
@@ -468,6 +499,13 @@ class TaskLockRenewer:
         """Background loop that extends the lock TTL until stopped."""
         while not self._stop_event.wait(self.renewal_interval):
             try:
+                if self.expected_value is not None:
+                    if not renew_owned_task_lock(
+                        self.task_name, self.id, self.expected_value, self.ttl
+                    ):
+                        logger.warning("Lock %s lost, stopping renewal", self.lock_id)
+                        break
+                    continue
                 redis_client = RedisClient.get_client()
                 current = redis_client.get(self.lock_id)
                 if isinstance(current, bytes):

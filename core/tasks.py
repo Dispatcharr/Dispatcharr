@@ -10,6 +10,8 @@ import uuid
 from core.utils import (
     RedisClient,
     TaskLockRenewer,
+    renew_owned_task_lock,
+    release_owned_task_lock,
     send_websocket_update,
 )
 from apps.proxy.live_proxy.channel_status import build_live_channel_stats_data
@@ -508,22 +510,8 @@ REHASH_LOCK_HANDOFF_TTL = 2 * 60 * 60
 # Once the task is running, locks use the same 300 second TTL as an M3U
 # refresh and TaskLockRenewer keeps them alive.
 REHASH_LOCK_TTL = 300
-_RELEASE_REHASH_LOCK_SCRIPT = """
-if redis.call('get', KEYS[1]) == ARGV[1] then
-    return redis.call('del', KEYS[1])
-end
-return 0
-"""
-
-
 def _rehash_lock_key(account_id):
     return f"task_lock_refresh_single_m3u_account_{account_id}"
-
-
-def _decode_lock_value(value):
-    if isinstance(value, bytes):
-        return value.decode()
-    return value
 
 
 def try_acquire_rehash_locks(account_id=None):
@@ -567,12 +555,7 @@ def release_rehash_locks(account_ids, token):
         return
     for aid in account_ids:
         try:
-            redis_client.eval(
-                _RELEASE_REHASH_LOCK_SCRIPT,
-                1,
-                _rehash_lock_key(aid),
-                token,
-            )
+            release_owned_task_lock("refresh_single_m3u_account", aid, token)
         except Exception:
             logger.exception(
                 "Failed to release rehash lock for account %s", aid
@@ -598,16 +581,12 @@ def confirm_preacquired_rehash_locks(account_ids, token):
     blocked = []
     for aid in account_ids:
         lock_key = _rehash_lock_key(aid)
-        current = _decode_lock_value(redis_client.get(lock_key))
-        if current == token:
+        if renew_owned_task_lock("refresh_single_m3u_account", aid, token, REHASH_LOCK_TTL):
             # Shrink the handoff TTL down to the running-task TTL before
             # the renewer takes over.
-            redis_client.expire(lock_key, REHASH_LOCK_TTL)
             owned.append(aid)
             continue
-        if current is None and redis_client.set(
-            lock_key, token, ex=REHASH_LOCK_TTL, nx=True
-        ):
+        if redis_client.set(lock_key, token, ex=REHASH_LOCK_TTL, nx=True):
             owned.append(aid)
             continue
         blocked.append(aid)

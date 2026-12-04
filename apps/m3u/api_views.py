@@ -513,14 +513,15 @@ class M3UAccountViewSet(viewsets.ModelViewSet):
 
         from apps.channels.models import ChannelGroupM3UAccount
         from apps.channels.compact_numbering import repack_group as _repack
-        from core.utils import acquire_task_lock, release_task_lock
+        from core.utils import acquire_owned_task_lock, release_owned_task_lock
 
         # Share the lock that wraps the entire refresh-plus-sync pipeline
         # (`refresh_single_m3u_account`). The narrower
         # `refresh_m3u_account_groups` lock is released before
         # `sync_auto_channels` runs, so it would not protect this writer
         # from racing against the channel_number writes inside sync.
-        if not acquire_task_lock("refresh_single_m3u_account", account.id):
+        lock_token = acquire_owned_task_lock("refresh_single_m3u_account", account.id)
+        if not lock_token:
             return Response(
                 {"detail": "An M3U refresh is in progress for this account."},
                 status=status.HTTP_409_CONFLICT,
@@ -541,7 +542,7 @@ class M3UAccountViewSet(viewsets.ModelViewSet):
             result = _repack(group_relation)
         finally:
             try:
-                release_task_lock("refresh_single_m3u_account", account.id)
+                release_owned_task_lock("refresh_single_m3u_account", account.id, lock_token)
             except Exception as e:
                 logger.warning(
                     f"Failed to release repack lock for account "

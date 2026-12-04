@@ -57,8 +57,8 @@ class RefreshTaskDbStartupTests(SimpleTestCase):
 
     @patch("apps.m3u.tasks._ensure_m3u_refresh_terminal_status")
     @patch("apps.m3u.tasks._refresh_single_m3u_account_impl")
-    @patch("apps.m3u.tasks.release_task_lock")
-    @patch("apps.m3u.tasks.acquire_task_lock", return_value=True)
+    @patch("apps.m3u.tasks.release_owned_task_lock")
+    @patch("apps.m3u.tasks.acquire_owned_task_lock", return_value="test-token")
     @patch("apps.m3u.tasks.TaskLockRenewer")
     @patch("apps.m3u.tasks._release_task_db_connection")
     def test_refresh_releases_db_connection_before_impl(
