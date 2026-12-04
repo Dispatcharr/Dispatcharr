@@ -76,7 +76,7 @@ class PluginServiceRunner:
                             plugin_key,
                             service_name,
                         )
-                except Exception:
+                except BaseException:
                     with self._lock:
                         service.state = "failed" if not stop_event.is_set() else "stopped"
                     self._logger.exception(
@@ -93,7 +93,11 @@ class PluginServiceRunner:
             thread.name = f"plugin-service:{plugin_key}:{service_name}"
             service = PluginService(service_name, stop_event, thread)
             self._services[plugin_key] = service
-            thread.start()
+            try:
+                thread.start()
+            except BaseException:
+                self._services.pop(plugin_key, None)
+                raise
             return service
 
     def stop(self, plugin_key: str) -> None:

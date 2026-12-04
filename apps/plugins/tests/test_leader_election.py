@@ -72,10 +72,10 @@ class LeaderElectionRedisPrimitiveTests(SimpleTestCase):
         self.assertTrue(pm.try_acquire_leadership("p"))
         client.eval.assert_called_once()
 
-    def test_acquire_with_no_redis_always_succeeds(self):
+    def test_acquire_with_no_redis_fails_closed(self):
         pm = PluginManager()
         pm._leader_redis_client = MagicMock(return_value=None)
-        self.assertTrue(pm.try_acquire_leadership("p"))
+        self.assertFalse(pm.try_acquire_leadership("p"))
 
     def test_extend_succeeds_when_still_owner(self):
         client = MagicMock()
@@ -149,7 +149,8 @@ class LeaderElectionTransitionTests(SimpleTestCase):
         pm._service_runner.state = MagicMock(return_value="failed")
         pm._release_plugin_leadership = MagicMock()
         pm.extend_leadership = MagicMock()
-        pm._leadership_tick()
+        with patch.object(pm, "discover_plugins"), patch.object(pm, "_plugin_revision_current", return_value=True):
+            pm._leadership_tick()
         pm._release_plugin_leadership.assert_called_once_with("svc", lp)
         pm.extend_leadership.assert_not_called()
         self.assertEqual(pm._service_failures["svc"], 1)
@@ -192,6 +193,8 @@ class LeaderElectionTransitionTests(SimpleTestCase):
 
         self.assertEqual(pm._leadership_state["k"], "follower")
         pm.release_leadership.assert_called_once_with("k")
+        instance.on_leader_lost.assert_called_once()
+        self.assertGreater(pm._service_retry_at["k"], 0)
 
     def test_reacquiring_after_lost_calls_acquired_again(self):
         """Failback: losing then re-acquiring must re-run on_leader_acquired,
@@ -209,6 +212,7 @@ class LeaderElectionTransitionTests(SimpleTestCase):
     def test_losing_leadership_stops_service_before_lost_hook(self):
         pm = PluginManager()
         lp, instance = _plugin_with_leader_hooks()
+        pm._registry[lp.key] = lp
         native_event = _native_threading_type("Event")
         started = native_event()
         stopped = native_event()
@@ -277,6 +281,14 @@ class LeadershipTickTests(SimpleTestCase):
         self.reload_token = patch.object(PluginManager, "_get_reload_token", return_value=0.0)
         self.reload_token.start()
         self.addCleanup(self.reload_token.stop)
+        # These tests exercise tick transitions with synthetic registry entries,
+        # not filesystem discovery. Real refreshes are covered separately.
+        discovery = patch.object(PluginManager, "discover_plugins")
+        discovery.start()
+        self.addCleanup(discovery.stop)
+        revisions = patch.object(PluginManager, "_plugin_revision_current", return_value=True)
+        revisions.start()
+        self.addCleanup(revisions.stop)
 
     def test_plugin_without_hook_is_never_touched(self):
         pm = PluginManager()
@@ -390,7 +402,7 @@ class LeadershipTickTests(SimpleTestCase):
         self.assertEqual(pm._leadership_state["svc"], "follower")
         pm.release_leadership.assert_called_once_with("svc")
 
-    def test_unchanged_reload_token_skips_rediscovery(self):
+    def test_unchanged_reload_token_still_checks_revisions(self):
         pm = PluginManager()
         lp, instance = _plugin_with_leader_hooks("svc")
         pm._registry = {"svc": lp}
@@ -402,7 +414,7 @@ class LeadershipTickTests(SimpleTestCase):
 
         pm._leadership_tick()
 
-        pm.discover_plugins.assert_not_called()
+        pm.discover_plugins.assert_called_once_with(sync_db=False, use_cache=True, wait_for_reload=False)
         instance.on_leader_lost.assert_not_called()
 
     def test_one_plugin_exception_does_not_stop_others(self):
@@ -460,7 +472,8 @@ class ReleasePluginLeadershipTests(SimpleTestCase):
         pm.release_leadership.assert_called_once_with("svc")
         self.assertEqual(pm._leadership_state["svc"], "follower")
 
-        pm._leadership_tick()
+        with patch.object(pm, "discover_plugins"), patch.object(pm, "_plugin_revision_current", return_value=True):
+            pm._leadership_tick()
 
         new_instance.on_leader_acquired.assert_called_once()
         self.assertEqual(pm._leadership_state["svc"], "leader")

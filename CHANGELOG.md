@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Changing one plugin no longer refreshes unrelated plugins or interrupts their persistent services.** Workers track per-plugin revisions, including multiple pending changes and deletions. Reloads can use existing readable lock files without write access, and inaccessible locks return an actionable API error. Failed service startup and unexpected thread exits release leadership for recovery.
 - **Open your user profile from the sidebar avatar.** Click the avatar to edit the current user whether the sidebar is collapsed or expanded. - Thanks [@subzero79](https://github.com/subzero79)
 - **EPG sources no longer show an old error after a successful refresh.** - Thanks [@svbfromnl](https://github.com/svbfromnl)
 - **Docker containers retain nginx IPv6 listening when IPv6 is available.** Startup no longer depends on the missing `ip` command to detect IPv6. (Closes #2048) - Thanks [@ramcguire](https://github.com/ramcguire)
