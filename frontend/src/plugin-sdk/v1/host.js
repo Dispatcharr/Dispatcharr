@@ -16,6 +16,13 @@ export function createHostUi({ pluginKey, pluginName, actions }) {
       const tasks = await API.getPluginTaskHistory(pluginKey);
       return tasks.find((task) => task.task_id === taskId) || null;
     },
+    loadImage: async (source) => {
+      const result = await API.loadPluginImage(pluginKey, source);
+      if (typeof result?.src !== 'string' || result.src.length > 1400000 || !/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/.test(result.src)) {
+        throw new Error('Invalid image response');
+      }
+      return result.src;
+    },
     downloadFile: (filename, content, options = {}) => {
       if (typeof filename !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,199}$/.test(filename)) {
         throw new Error('Invalid download filename');

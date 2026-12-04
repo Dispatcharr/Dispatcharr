@@ -2502,6 +2502,12 @@ export default class API {
     }
   }
 
+  static async loadPluginImage(key, source) {
+    return request(`${host}/api/plugins/plugins/${encodeURIComponent(key)}/frontend/image/`, {
+      method: 'POST', body: source,
+    });
+  }
+
   // Response is either {success, result} (synchronous) or
   // {success, status: 'started', task_id} (async; see plugin_task_progress/
   // plugin_task_complete in WebSocket.jsx).

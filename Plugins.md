@@ -242,6 +242,14 @@ The contract is implemented under `frontend/src/plugin-sdk/v1/`. It provides:
   message limit. This does not grant access to host files. A plugin page can
   read a user-selected file with a normal browser file input. A plugin can
   initiate a download, so treat its frontend code as executable content.
+- `ui.loadImage(source)`: asynchronously return a raster image data URL for an
+  `<img>` element. Use `{type: 'logo', id: 123}` for a Dispatcharr logo, or
+  `{type: 'url', url: 'https://example.com/image.png'}` for public HTTP(S)
+  artwork. URL sources cannot target private or non-global addresses and each
+  redirect is checked again. Logo references use the existing logo proxy and
+  can therefore resolve configured local artwork. Only PNG, JPEG, GIF, and
+  WebP images up to 1 MiB are returned. SVG and other formats are rejected.
+  Catch failures and render a fallback. Do not insert image data as HTML.
 - `ui.notify(options)`: show a host notification. The supported options are
   string `message`, `title`, and `color` values. It returns a promise.
 

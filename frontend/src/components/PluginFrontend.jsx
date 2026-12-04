@@ -104,6 +104,8 @@ export default function PluginFrontend({ pluginKey, pluginName, actions, page, c
               result = await sdkRef.current.request(command, params);
             } else if (data.method === 'taskStatus') {
               result = await sdkRef.current.getTask(data.payload?.taskId);
+            } else if (data.method === 'loadImage') {
+              result = await sdkRef.current.loadImage(data.payload?.source);
             } else if (data.method === 'downloadFile') {
               result = sdkRef.current.downloadFile(data.payload?.filename, data.payload?.content, data.payload?.options);
             } else if (data.method === 'loadModule') {
