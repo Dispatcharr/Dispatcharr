@@ -155,6 +155,7 @@ def validate_outbound_http_url(
     *,
     allow_private: bool = False,
     allow_loopback: bool = False,
+    require_global: bool = False,
 ) -> list[str]:
     """Raise ValueError if *url* must not be fetched; otherwise return safe IPs.
 
@@ -162,6 +163,8 @@ def validate_outbound_http_url(
     that are link-local, reserved, unspecified, or multicast are always
     rejected. Loopback and RFC1918-style private addresses are rejected
     unless explicitly allowed via *allow_loopback* / *allow_private*.
+    ``require_global`` additionally rejects non-global ranges such as shared
+    address space, even if they are not classified as private by Python.
 
     Image proxies typically set ``allow_private=True`` so LAN-hosted artwork
     still works, while plugin installs keep the stricter default.
@@ -194,6 +197,9 @@ def validate_outbound_http_url(
             ip = ipaddress.ip_address(addr_str)
         except ValueError:
             continue
+
+        if require_global and not ip.is_global:
+            raise ValueError(f"URL resolves to a non-public address ({addr_str}) and cannot be fetched.")
 
         # Classify loopback/private carefully:
         # link-local (including cloud metadata 169.254.0.0/16) must stay blocked
@@ -234,6 +240,7 @@ def get_ssrf_safe(
     timeout: float | tuple[float, float] = 15,
     allow_private: bool = False,
     allow_loopback: bool = False,
+    require_global: bool = False,
     stream: bool = False,
     headers: dict[str, str] | None = None,
     session: Any | None = None,
@@ -260,6 +267,7 @@ def get_ssrf_safe(
             url,
             allow_private=allow_private,
             allow_loopback=allow_loopback,
+            require_global=require_global,
         )
     )
     parsed = urlparse(url)

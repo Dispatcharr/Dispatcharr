@@ -5,7 +5,7 @@ import { createHostUi } from '../../plugin-sdk/v1/host';
 import API from '../../api';
 import { refreshAfterPluginAction, usePluginStore } from '../../store/plugins';
 
-vi.mock('../../api', () => ({ default: { getPluginFrontendSource: vi.fn(), runPluginAction: vi.fn(), requestPluginPage: vi.fn(), getPluginTaskHistory: vi.fn() } }));
+vi.mock('../../api', () => ({ default: { getPluginFrontendSource: vi.fn(), runPluginAction: vi.fn(), requestPluginPage: vi.fn(), getPluginTaskHistory: vi.fn(), loadPluginImage: vi.fn() } }));
 vi.mock('@mantine/core', () => ({
   Alert: ({ title, children }) => <div>{title}: {children}</div>,
   Center: ({ children, ...props }) => <div role={props.role}>{children}</div>,
@@ -72,6 +72,15 @@ describe('PluginFrontend', () => {
     expect(await ui.getTask('missing')).toBeNull();
     expect(API.getPluginTaskHistory).toHaveBeenCalledWith('example');
     await expect(ui.getTask('')).rejects.toThrow('Invalid task ID');
+  });
+
+  it('returns only raster data URLs from the image bridge', async () => {
+    const ui = createHostUi({ pluginKey: 'example', actions: [] });
+    API.loadPluginImage.mockResolvedValueOnce({ src: 'data:image/png;base64,YQ==' });
+    expect(await ui.loadImage({ type: 'logo', id: 4 })).toBe('data:image/png;base64,YQ==');
+    expect(API.loadPluginImage).toHaveBeenCalledWith('example', { type: 'logo', id: 4 });
+    API.loadPluginImage.mockResolvedValueOnce({ src: 'data:image/svg+xml,<svg onload=alert(1)>' });
+    await expect(ui.loadImage({ type: 'logo', id: 4 })).rejects.toThrow('Invalid image response');
   });
 
   it('downloads a file using a safe filename and content type', () => {
