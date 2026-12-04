@@ -21,6 +21,18 @@ USER_AGENT_PATCH = patch(
 
 
 class EmptyVODCategoriesGuardTests(TransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        # refresh_vod_content takes a Redis lock; these tests run without Redis.
+        for target, kwargs in (
+            ("apps.vod.tasks.acquire_task_lock", {"return_value": True}),
+            ("apps.vod.tasks.release_task_lock", {}),
+            ("apps.vod.tasks.TaskLockRenewer", {}),
+        ):
+            patcher = patch(target, **kwargs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def _setup_xc_account_with_movie_category(self):
         account = M3UAccount.objects.create(
             name="Test XC Provider",

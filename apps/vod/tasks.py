@@ -7,7 +7,12 @@ from django.db.models.functions import Coalesce, Lower
 from apps.m3u.models import M3UAccount
 from apps.m3u.utils import parse_is_adult
 from core.xtream_codes import Client as XtreamCodesClient
-from core.utils import truncate_with_warning
+from core.utils import (
+    truncate_with_warning,
+    acquire_task_lock,
+    release_task_lock,
+    TaskLockRenewer,
+)
 from .models import (
     VODCategory, Series, Movie, Episode, VODLogo,
     M3USeriesRelation, M3UMovieRelation, M3UEpisodeRelation, M3UVODCategoryRelation
@@ -96,6 +101,21 @@ def lookup_by_name_year(model, name_year_language_keys):
 
 @shared_task
 def refresh_vod_content(account_id):
+    """Refresh VOD content for an M3U account, one refresh per account at a time."""
+    if not acquire_task_lock("refresh_vod_content", account_id):
+        return f"VOD refresh already running for account_id={account_id}."
+
+    # The lock's 300s TTL is shorter than a large catalogue's refresh.
+    lock_renewer = TaskLockRenewer("refresh_vod_content", account_id)
+    lock_renewer.start()
+    try:
+        return _refresh_vod_content_impl(account_id)
+    finally:
+        lock_renewer.stop()
+        release_task_lock("refresh_vod_content", account_id)
+
+
+def _refresh_vod_content_impl(account_id):
     """Refresh VOD content for an M3U account with batch processing for improved performance"""
     # Import here to avoid circular import
     from apps.m3u.tasks import send_m3u_update
