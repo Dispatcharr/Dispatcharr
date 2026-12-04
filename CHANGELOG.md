@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Plugin service leadership is isolated across threads and forked workers.** Concurrent manager initialization now shares one instance per process, and forked children create their own manager and lease identity instead of inheriting the parent's leadership state. This prevents managers from treating another instance's lease as their own.
 - **Changing one plugin no longer refreshes unrelated plugins or interrupts their persistent services.** Workers track per-plugin revisions, including multiple pending changes and deletions. Reloads can use existing readable lock files without write access, and inaccessible locks return an actionable API error. Failed service startup and unexpected thread exits release leadership for recovery.
 - **Open your user profile from the sidebar avatar.** Click the avatar to edit the current user whether the sidebar is collapsed or expanded. - Thanks [@subzero79](https://github.com/subzero79)
 - **EPG sources no longer show an old error after a successful refresh.** - Thanks [@svbfromnl](https://github.com/svbfromnl)

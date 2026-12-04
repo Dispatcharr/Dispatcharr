@@ -44,6 +44,7 @@ from .version_utils import get_plugin_status
 from version import __timestamp__, __version__
 
 logger = logging.getLogger(__name__)
+_manager_lock_type = threading.Lock
 
 
 class PluginRefreshError(OSError):
@@ -224,6 +225,7 @@ class PluginManager:
     """Singleton manager that discovers and runs plugins from /data/plugins."""
 
     _instance: Optional["PluginManager"] = None
+    _instance_lock = _manager_lock_type()
 
     # Leader-election tuning (see apps/plugins/loader.py leadership methods
     # below). 30s TTL / 10s renewal mirrors apps/proxy/live_proxy/server.py's
@@ -239,9 +241,17 @@ class PluginManager:
 
     @classmethod
     def get(cls) -> "PluginManager":
-        if not cls._instance:
-            cls._instance = PluginManager()
-        return cls._instance
+        with cls._instance_lock:
+            if cls._instance is None:
+                cls._instance = cls()
+            return cls._instance
+
+    @classmethod
+    def _after_fork_child(cls) -> None:
+        # Never release the parent's lease or stop its services from the child.
+        # A lock held by another parent thread cannot be reused after fork.
+        cls._instance = None
+        cls._instance_lock = _manager_lock_type()
 
     def __init__(self) -> None:
         self.plugins_dir = os.environ.get("DISPATCHARR_PLUGINS_DIR", "/data/plugins")
@@ -262,9 +272,9 @@ class PluginManager:
         # Leader-election state, all process-local. `_leadership_state` maps
         # plugin_key -> "leader"/"follower"; only keys with a value are
         # tracked at all, and only plugins defining on_leader_acquired ever
-        # get an entry. worker_id identifies this OS process for the Redis
-        # lease, matching ProxyServer's `f"{hostname}:{pid}"` scheme.
-        self.worker_id = f"{socket.gethostname()}:{os.getpid()}"
+        # get an entry. The instance token prevents two managers in the same
+        # process from mistaking one another's Redis lease for their own.
+        self.worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex}"
         self._leadership_state: Dict[str, str] = {}
         self._leadership_lock = threading.RLock()
         self._leadership_thread_started = False
@@ -2298,3 +2308,7 @@ class PluginManager:
                             break
             except Exception:
                 continue
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=PluginManager._after_fork_child)
