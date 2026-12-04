@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, Mock, patch
@@ -70,6 +71,8 @@ class FrontendCommandWorkerTests(TestCase):
         manager = object.__new__(PluginManager)
         manager.plugins_dir = '/unused'
         manager.discover_plugins = Mock()
+        manager._configs_available = True
+        manager._plugin_revision_current = Mock(return_value=True)
         manager._build_context = Mock(return_value={})
         guard = MagicMock()
         handler = Mock(return_value={'ok': True})
@@ -91,6 +94,8 @@ class FrontendCommandWorkerTests(TestCase):
         manager = object.__new__(PluginManager)
         manager.plugins_dir = '/unused'
         manager.discover_plugins = Mock()
+        manager._configs_available = True
+        manager._plugin_revision_current = Mock(return_value=True)
         manager._build_context = Mock(return_value={'context': True})
         handler = Mock(return_value={'answer': 42})
         plugin = SimpleNamespace(loaded=True, instance=SimpleNamespace(handle_ui_request=handler),
@@ -116,10 +121,67 @@ class FrontendCommandWorkerTests(TestCase):
             self.assertEqual(run_plugin_ui_request_task.run('example', 'data', {}), payload)
             get_manager.return_value.reload_plugin.assert_not_called()
 
+    def test_page_command_discovers_outside_lock_and_rechecks_revision(self):
+        manager = object.__new__(PluginManager)
+        manager.plugins_dir = '/unused'
+        manager._configs_available = True
+        held = []
+        def discover(**kwargs):
+            self.assertFalse(held, 'discovery must not run under the shared reload lock')
+        manager.discover_plugins = Mock(side_effect=discover)
+        manager._plugin_revision_current = Mock(side_effect=[False, True])
+        manager._build_context = Mock(return_value={})
+        handler = Mock(return_value={'ok': True})
+        manager.get_plugin = Mock(return_value=SimpleNamespace(
+            loaded=True, instance=SimpleNamespace(handle_ui_request=handler), manifest_compatible=True,
+            manifest_schema_version=2, frontend={'pages': [{'id': 'home'}]}, capabilities=[]))
+        cfg = SimpleNamespace(enabled=True, acknowledged_capabilities=['plugin_frontend'])
+        @contextmanager
+        def lock(*args, **kwargs):
+            self.assertTrue(kwargs['shared'])
+            held.append(True)
+            try:
+                yield
+            finally:
+                held.pop()
+        with patch('apps.plugins.loader._plugin_reload_lock', lock), \
+             patch('apps.plugins.loader.require_plugins_allowed'), \
+             patch('apps.plugins.loader.PluginConfig.objects.get', return_value=cfg), \
+             patch('apps.plugins.loader.close_old_connections'):
+            self.assertEqual(manager.run_ui_request('example', 'test', {}), {'ok': True})
+        self.assertEqual(manager.discover_plugins.call_count, 2)
+        handler.assert_called_once()
+
+    def test_page_command_fails_closed_when_configs_are_unavailable(self):
+        manager = object.__new__(PluginManager)
+        manager.plugins_dir = '/unused'
+        manager._configs_available = False
+        manager.discover_plugins = Mock()
+        with patch('apps.plugins.loader.require_plugins_allowed'), \
+             patch('apps.plugins.loader.close_old_connections'):
+            with self.assertRaisesRegex(RuntimeError, 'configuration is unavailable'):
+                manager.run_ui_request('example', 'test', {})
+
+    def test_page_command_rechecks_safe_mode_after_acquiring_lock(self):
+        manager = object.__new__(PluginManager)
+        manager.plugins_dir = '/unused'
+        manager._configs_available = True
+        manager.discover_plugins = Mock()
+        manager._plugin_revision_current = Mock(return_value=True)
+        manager.get_plugin = Mock()
+        with patch('apps.plugins.loader._plugin_reload_lock'), \
+             patch('apps.plugins.loader.require_plugins_allowed', side_effect=[None, PermissionError('safe mode')]), \
+             patch('apps.plugins.loader.close_old_connections'):
+            with self.assertRaises(PermissionError):
+                manager.run_ui_request('example', 'test', {})
+        manager.get_plugin.assert_not_called()
+
     def test_handler_can_dispatch_declared_action_via_context(self):
         manager = object.__new__(PluginManager)
         manager.plugins_dir = '/unused'
         manager.discover_plugins = Mock()
+        manager._configs_available = True
+        manager._plugin_revision_current = Mock(return_value=True)
         dispatch = Mock(return_value='task-123')
         manager._build_context = Mock(return_value={'dispatch_task': dispatch})
         plugin = SimpleNamespace(
