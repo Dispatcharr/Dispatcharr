@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An empty movie or series list from a provider no longer deletes the existing catalogue.** When a VOD refresh gets zero movies or zero series for an account that already has them, cleanup of that type is skipped and a warning is logged, so a transient empty provider response no longer deletes everything and recreates it with new ids on the next refresh. Normal catalogue churn is still cleaned up right away. (Fixes #968)
 - **VOD refreshes no longer overlap for the same account.** Duplicate refreshes are skipped while an account's VOD scan is running. M3U and VOD refresh locks also use owner tokens to avoid releasing a successor's lock. (Closes #2072)
 - **Xtream Codes refreshes no longer start profile and playlist requests together.** Profile refresh follows live refresh and precedes automatic VOD refresh. Transient provider 404 and 429 responses are retried with bounded delays. (Closes #1994)
 - **Plugin service leadership is isolated across threads and forked workers.** Concurrent manager initialization now shares one instance per process, and forked children create their own manager and lease identity instead of inheriting the parent's leadership state. This prevents managers from treating another instance's lease as their own.
