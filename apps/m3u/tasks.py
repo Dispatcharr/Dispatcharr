@@ -958,6 +958,7 @@ def collect_xc_streams(account_id, enabled_groups):
     account = M3UAccount.objects.select_related("user_agent").get(id=account_id)
     all_streams = []
     filtered_count = 0
+    group_sort_counters = {}
 
     # Create a mapping from category_id to group info for filtering
     enabled_category_ids = {}
@@ -1030,10 +1031,14 @@ def collect_xc_streams(account_id, enabled_groups):
                         ] and v is not None
                     },
                 }
+                group_name = group_info["name"]
+                sort_index = group_sort_counters.get(group_name, 0)
+                group_sort_counters[group_name] = sort_index + 1
                 all_streams.append({
                     "name": stream_name,
                     "url": f"{stream_url_prefix}{stream_id}.ts",
                     "attributes": attributes,
+                    "provider_sort_index": sort_index,
                 })
                 filtered_count += 1
 
@@ -1064,6 +1069,126 @@ def _compile_m3u_stream_filters(filter_queryset):
     return compiled
 
 
+def stream_provider_sort_key(stream):
+    """Sort key for provider (playlist) order within a channel group."""
+    psi = stream.provider_sort_index
+    primary = psi if psi is not None else stream.id
+    return (primary, stream.id)
+
+
+def _assign_provider_sort_indices(stream_infos, enabled_group_names):
+    """Annotate stream_info dicts with per-group playlist order (pre-batch)."""
+    counters = {}
+    for stream_info in stream_infos:
+        group_title = get_case_insensitive_attr(
+            stream_info["attributes"], "group-title", "Default Group"
+        )
+        if group_title not in enabled_group_names:
+            continue
+        idx = counters.get(group_title, 0)
+        stream_info["provider_sort_index"] = idx
+        counters[group_title] = idx + 1
+
+
+def _catalog_stream_hash(account_id, account, stream_info, group_title, hash_keys):
+    """Generate the same stream_hash the batch importer uses for a catalog row."""
+    name, url = stream_info["name"], stream_info["url"]
+    tvg_id, _tvg_logo = get_case_insensitive_attr(
+        stream_info["attributes"], "tvg-id", ""
+    ), get_case_insensitive_attr(stream_info["attributes"], "tvg-logo", "")
+    provider_stream_id = None
+    account_type_for_hash = None
+    if account.account_type == M3UAccount.Types.XC:
+        account_type_for_hash = "XC"
+        raw_stream_id = stream_info["attributes"].get("stream_id", "")
+        if raw_stream_id:
+            try:
+                provider_stream_id = int(raw_stream_id)
+            except (ValueError, TypeError):
+                pass
+    return Stream.generate_hash_key(
+        name,
+        url,
+        tvg_id,
+        hash_keys,
+        m3u_id=account_id,
+        group=group_title,
+        account_type=account_type_for_hash,
+        stream_id=provider_stream_id,
+    )
+
+
+def _flush_provider_sort_indices_from_catalog(
+    account_id, stream_infos, groups, hash_keys, compiled_filters
+):
+    """Write playlist positions to the DB once, after parallel batch imports.
+
+    Parallel workers can leave Postgres visibility quirks on the main
+    connection; a single-threaded pass keyed by stream_hash makes
+    auto-sync's provider-order sort correct on the first refresh.
+    """
+    if not stream_infos:
+        return 0
+
+    account = M3UAccount.objects.only("id", "account_type").get(id=account_id)
+    if compiled_filters is None:
+        compiled_filters = []
+
+    group_counters = {}
+    hash_to_index = {}
+
+    for stream_info in stream_infos:
+        try:
+            name, url = stream_info["name"], stream_info["url"]
+            group_title = get_case_insensitive_attr(
+                stream_info["attributes"], "group-title", "Default Group"
+            )
+            if group_title not in groups:
+                continue
+            if compiled_filters and not _stream_passes_m3u_filters(
+                name, url, group_title, compiled_filters,
+            ):
+                continue
+            idx = group_counters.get(group_title, 0)
+            group_counters[group_title] = idx + 1
+            stream_hash = _catalog_stream_hash(
+                account_id, account, stream_info, group_title, hash_keys,
+            )
+            hash_to_index[stream_hash] = idx
+        except Exception as e:
+            logger.warning(
+                "Skipping provider_sort_index flush for catalog row: %s", e
+            )
+
+    if not hash_to_index:
+        return 0
+
+    to_update = []
+    hash_items = list(hash_to_index.items())
+    for offset in range(0, len(hash_items), 500):
+        chunk = dict(hash_items[offset : offset + 500])
+        streams = Stream.objects.filter(
+            m3u_account_id=account_id,
+            stream_hash__in=chunk.keys(),
+        ).only("id", "stream_hash", "provider_sort_index")
+        for stream in streams:
+            new_index = chunk.get(stream.stream_hash)
+            if new_index is not None and stream.provider_sort_index != new_index:
+                stream.provider_sort_index = new_index
+                to_update.append(stream)
+
+    if to_update:
+        Stream.objects.bulk_update(
+            to_update, ["provider_sort_index"], batch_size=500,
+        )
+    logger.info(
+        "Flushed provider_sort_index for %s stream(s) on account %s",
+        len(to_update),
+        account_id,
+    )
+    return len(to_update)
+
+
 def _stream_passes_m3u_filters(name, url, group_title, compiled_filters):
     """Return False when the first matching filter excludes the stream."""
     for pattern, filter_obj in compiled_filters:
@@ -1088,7 +1213,8 @@ _STREAM_TOUCH_FIELDS = ("last_seen", "is_stale")
 _STREAM_CHANGED_FIELDS = (
     "name", "url", "logo_url", "tvg_id", "custom_properties", "is_adult",
     "last_seen", "updated_at", "is_stale", "stream_id", "stream_chno",
-    "channel_group_id", "is_catchup", "catchup_days", "is_radio",
+    "provider_sort_index", "channel_group_id", "is_catchup", "catchup_days",
+    "is_radio",
 )
 
 
@@ -1136,6 +1262,8 @@ def process_xc_category_direct(account_id, batch, groups, hash_keys):
     streams_to_update = []
     streams_to_touch = []
     stream_hashes = {}
+
+    group_sort_counters = {}
 
     try:
         with XCClient(
@@ -1214,6 +1342,9 @@ def process_xc_category_direct(account_id, batch, groups, hash_keys):
                         except (TypeError, ValueError):
                             _catchup_days = 0
 
+                        sort_index = group_sort_counters.get(group_name, 0)
+                        group_sort_counters[group_name] = sort_index + 1
+
                         stream_props = {
                             "name": name,
                             "url": url,
@@ -1227,6 +1358,7 @@ def process_xc_category_direct(account_id, batch, groups, hash_keys):
                             "is_stale": False,
                             "stream_id": provider_stream_id,
                             "stream_chno": stream_chno,
+                            "provider_sort_index": sort_index,
                             "is_catchup": _is_catchup,
                             "catchup_days": _catchup_days,
                         }
@@ -1243,7 +1375,7 @@ def process_xc_category_direct(account_id, batch, groups, hash_keys):
         existing_streams = {
             s.stream_hash: s
             for s in Stream.objects.filter(stream_hash__in=stream_hashes.keys()).select_related('m3u_account').only(
-                'id', 'stream_hash', 'name', 'url', 'logo_url', 'tvg_id', 'custom_properties', 'last_seen', 'updated_at', 'm3u_account', 'stream_id', 'stream_chno', 'channel_group_id', 'is_catchup', 'catchup_days'
+                'id', 'stream_hash', 'name', 'url', 'logo_url', 'tvg_id', 'custom_properties', 'last_seen', 'updated_at', 'm3u_account', 'stream_id', 'stream_chno', 'provider_sort_index', 'channel_group_id', 'is_catchup', 'catchup_days'
             )
         }
 
@@ -1260,6 +1392,7 @@ def process_xc_category_direct(account_id, batch, groups, hash_keys):
                     obj.is_adult != stream_props["is_adult"] or
                     obj.stream_id != stream_props["stream_id"] or
                     obj.stream_chno != stream_props["stream_chno"] or
+                    obj.provider_sort_index != stream_props.get("provider_sort_index") or
                     obj.channel_group_id != stream_props["channel_group_id"] or
                     obj.is_catchup != stream_props["is_catchup"] or
                     obj.catchup_days != stream_props["catchup_days"]
@@ -1456,6 +1589,10 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
                 "catchup_days": _catchup_days_m3u,
                 "is_radio": _is_radio_m3u,
             }
+            if "provider_sort_index" in stream_info:
+                stream_props["provider_sort_index"] = stream_info[
+                    "provider_sort_index"
+                ]
 
             if stream_hash not in stream_hashes:
                 stream_hashes[stream_hash] = stream_props
@@ -1466,13 +1603,14 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
     existing_streams = {
         s.stream_hash: s
         for s in Stream.objects.filter(stream_hash__in=stream_hashes.keys()).select_related('m3u_account').only(
-            'id', 'stream_hash', 'name', 'url', 'logo_url', 'tvg_id', 'custom_properties', 'last_seen', 'updated_at', 'm3u_account', 'stream_id', 'stream_chno', 'channel_group_id', 'is_catchup', 'catchup_days', 'is_radio'
+            'id', 'stream_hash', 'name', 'url', 'logo_url', 'tvg_id', 'custom_properties', 'last_seen', 'updated_at', 'm3u_account', 'stream_id', 'stream_chno', 'provider_sort_index', 'channel_group_id', 'is_catchup', 'catchup_days', 'is_radio'
         )
     }
 
     for stream_hash, stream_props in stream_hashes.items():
         if stream_hash in existing_streams:
             obj = existing_streams[stream_hash]
+            props_psi = stream_props.get("provider_sort_index", obj.provider_sort_index)
             # Optimized field comparison
             changed = (
                 obj.name != stream_props["name"] or
@@ -1483,6 +1621,10 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
                 obj.is_adult != stream_props["is_adult"] or
                 obj.stream_id != stream_props["stream_id"] or
                 obj.stream_chno != stream_props["stream_chno"] or
+                (
+                    "provider_sort_index" in stream_props
+                    and obj.provider_sort_index != props_psi
+                ) or
                 obj.channel_group_id != stream_props["channel_group_id"] or
                 obj.is_catchup != stream_props["is_catchup"] or
                 obj.catchup_days != stream_props["catchup_days"] or
@@ -1501,6 +1643,8 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
                 obj.is_adult = stream_props["is_adult"]
                 obj.stream_id = stream_props["stream_id"]
                 obj.stream_chno = stream_props["stream_chno"]
+                if "provider_sort_index" in stream_props:
+                    obj.provider_sort_index = stream_props["provider_sort_index"]
                 obj.channel_group_id = stream_props["channel_group_id"]
                 obj.is_catchup = stream_props["is_catchup"]
                 obj.catchup_days = stream_props["catchup_days"]
@@ -2414,24 +2558,22 @@ def sync_auto_channels(account_id, scan_start_time=None):
                     logger.warning(
                         f"Unknown channel_sort_order '{channel_sort_order}' for group '{channel_group.name}'. Using provider order."
                     )
-                    if streams_is_list:
-                        current_streams.sort(
-                            key=lambda s: s.id,
-                            reverse=channel_sort_reverse,
-                        )
-                    else:
-                        order_prefix = "-" if channel_sort_reverse else ""
-                        current_streams = current_streams.order_by(f"{order_prefix}id")
-            else:
-                # Provider order (default) - can still be reversed
-                if streams_is_list:
+                    if not streams_is_list:
+                        current_streams = list(current_streams)
+                        streams_is_list = True
                     current_streams.sort(
-                        key=lambda s: s.id,
+                        key=stream_provider_sort_key,
                         reverse=channel_sort_reverse,
                     )
-                else:
-                    order_prefix = "-" if channel_sort_reverse else ""
-                    current_streams = current_streams.order_by(f"{order_prefix}id")
+            else:
+                # Provider order (default) - playlist position within the group
+                if not streams_is_list:
+                    current_streams = list(current_streams)
+                    streams_is_list = True
+                current_streams.sort(
+                    key=stream_provider_sort_key,
+                    reverse=channel_sort_reverse,
+                )
 
             # Scoped to this group so the loop below runs in O(group size).
             # Multi-stream channels are deduped by channel_id so every
@@ -3059,6 +3201,9 @@ def sync_auto_channels(account_id, scan_start_time=None):
 
                 channels_created += len(channel_objs)
 
+                for ch_obj, stream in zip(channel_objs, streams_for_new):
+                    existing_channel_map[stream.id] = ch_obj
+
                 from apps.epg.tasks import dispatch_program_refresh_for_epg_ids
 
                 unique_epg_ids = {
@@ -3179,6 +3324,66 @@ def sync_auto_channels(account_id, scan_start_time=None):
                 logger.debug(
                     f"Deleted {deleted_count} auto channels for removed streams"
                 )
+
+            # Final renumber pass: new channels now exist in
+            # existing_channel_map and provider_sort_index was flushed after
+            # the parse batches, so one pass aligns channel_number with
+            # playlist order without requiring a second refresh.
+            if not compact_mode and has_streams and streams_is_list:
+                index_by_id = dict(
+                    Stream.objects.filter(
+                        id__in=[s.id for s in current_streams],
+                    ).values_list("id", "provider_sort_index")
+                )
+                for stream in current_streams:
+                    if stream.id in index_by_id:
+                        stream.provider_sort_index = index_by_id[stream.id]
+                current_streams.sort(
+                    key=stream_provider_sort_key,
+                    reverse=channel_sort_reverse,
+                )
+                for stream in current_streams:
+                    channel = existing_channel_map.get(stream.id)
+                    if (
+                        channel
+                        and channel.channel_number is not None
+                    ):
+                        used_numbers.discard(channel.channel_number)
+                final_renumber = []
+                temp_channel_number = start_number
+                for stream in current_streams:
+                    if stream.id not in existing_channel_map:
+                        continue
+                    channel = existing_channel_map[stream.id]
+                    target_number = _pick_target_number(
+                        channel_numbering_mode,
+                        stream,
+                        used_numbers,
+                        temp_channel_number,
+                        channel_numbering_fallback,
+                        end_number=end_number,
+                    )
+                    if target_number is None:
+                        if channel.channel_number is not None:
+                            used_numbers.add(channel.channel_number)
+                        continue
+                    used_numbers.add(target_number)
+                    if channel.channel_number != target_number:
+                        channel.channel_number = target_number
+                        final_renumber.append(channel)
+                    if channel_numbering_mode == "fixed":
+                        temp_channel_number += 1.0
+                        if temp_channel_number % 1 != 0:
+                            temp_channel_number = int(temp_channel_number) + 1.0
+                if final_renumber:
+                    Channel.objects.bulk_update(
+                        final_renumber, ["channel_number"], batch_size=500,
+                    )
+                    logger.info(
+                        "Final renumber pass aligned %s channels in group '%s'",
+                        len(final_renumber),
+                        channel_group.name,
+                    )
 
             # Compact-mode pack: hidden channels release their number and
             # visible channels pack contiguously into [start, end]. Runs
@@ -3824,6 +4029,7 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
             logger.debug(
                 f"Processing Standard account ({account_id}) with groups: {existing_groups}"
             )
+            _assign_provider_sort_indices(extinf_data, set(existing_groups.keys()))
             # Break into batches and process with threading - use global batch size
             batches = [
                 extinf_data[i : i + BATCH_SIZE]
@@ -3849,6 +4055,14 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
             )
 
             logger.info(f"Thread-based processing completed for account {account_id}")
+
+            _flush_provider_sort_indices_from_catalog(
+                account_id,
+                extinf_data,
+                existing_groups,
+                hash_keys,
+                compiled_stream_filters,
+            )
 
             # Parsed catalog is no longer needed; drop before stale cleanup / auto-sync.
             del extinf_data, batches
@@ -3920,8 +4134,7 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
 
                 logger.info(f"Processing {len(all_xc_streams)} XC streams in {len(batches)} batches")
 
-                # Free the original list; batches hold independent sliced copies
-                del all_xc_streams
+                xc_stream_catalog = all_xc_streams
 
                 # Use threading for XC stream processing - now with consistent batch sizes
                 max_workers = min(4, len(batches))
@@ -3943,7 +4156,14 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
 
                 logger.info(f"XC thread-based processing completed for account {account_id}")
 
-                del batches
+                _flush_provider_sort_indices_from_catalog(
+                    account_id,
+                    xc_stream_catalog,
+                    existing_groups,
+                    hash_keys,
+                    compiled_stream_filters,
+                )
+                del xc_stream_catalog, batches
                 gc.collect()
 
         if failed_batch_count:
@@ -4008,6 +4228,9 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
         auto_sync_message = ""
         auto_sync_result = {}
         try:
+            from django.db import connections
+
+            connections.close_all()
             auto_sync_result = sync_auto_channels(
                 account_id, scan_start_time=str(refresh_start_timestamp)
             ) or {}
