@@ -159,6 +159,15 @@ class Stream(models.Model):
         db_index=True,
         help_text="Provider channel number (XC num or M3U tvg-chno) for ordering - supports decimals like 2.1"
     )
+    provider_sort_index = models.IntegerField(
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text=(
+            "Position in the provider catalog within this stream's channel group; "
+            "updated on each M3U/XC refresh"
+        ),
+    )
 
     # Stream statistics fields
     stream_stats = models.JSONField(

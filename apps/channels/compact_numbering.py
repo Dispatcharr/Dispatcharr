@@ -24,8 +24,8 @@ import logging
 
 from django.db import transaction
 
-from .models import Channel, ChannelOverride, ChannelGroupM3UAccount
-from apps.m3u.tasks import _next_available_number
+from .models import Channel, ChannelOverride, ChannelGroupM3UAccount, ChannelStream
+from apps.m3u.tasks import _next_available_number, stream_provider_sort_key
 from core.utils import ensure_custom_properties_dict
 from core.utils import (
     acquire_task_lock,
@@ -325,11 +325,8 @@ def _repack_inner(group_relation):
     # into the SAME target group, their channels are indistinguishable
     # here (channels carry no source-group back-reference), so each repack
     # renumbers the shared target's channels into its own range.
-    # order_by("id") makes the pack deterministic. Without it the query
-    # returns rows in unspecified physical order, which shifts after the
-    # renumber's own UPDATEs and autovacuum, so the default "provider" sort
-    # below would repack channels into different numbers on every sync.
-    # id order is creation order, which tracks the provider stream order.
+    # order_by("id") makes the initial load deterministic; the default
+    # "provider" sort below follows playlist position on linked stream(s).
     channels = list(
         Channel.objects.filter(
             auto_created=True,
@@ -337,6 +334,19 @@ def _repack_inner(group_relation):
             channel_group_id__in=group_ids,
         ).select_related("override").order_by("id")
     )
+    channel_ids = [ch.id for ch in channels]
+    stream_sort_by_channel = {}
+    if channel_ids:
+        for cs in (
+            ChannelStream.objects.filter(channel_id__in=channel_ids)
+            .select_related("stream")
+            .only("channel_id", "stream__id", "stream__provider_sort_index")
+        ):
+            stream = cs.stream
+            entry = stream_sort_by_channel.get(cs.channel_id)
+            key = stream_provider_sort_key(stream)
+            if entry is None or key < entry[0]:
+                stream_sort_by_channel[cs.channel_id] = (key, cs.channel_id)
 
     visible = []
     hidden = []
@@ -350,7 +360,7 @@ def _repack_inner(group_relation):
             visible.append(ch)
 
     # Sort the visible set by the group's configured channel_sort_order.
-    # Provider order (the default) keeps the id order from the query above.
+    # Provider order (the default) follows provider_sort_index on linked streams.
     # Each explicit sort carries c.id as a secondary key so equal values
     # (e.g. blank tvg_id) break ties deterministically instead of churning.
     if sort_order == "name":
@@ -366,6 +376,13 @@ def _repack_inner(group_relation):
     elif sort_order == "updated_at":
         visible.sort(
             key=lambda c: (c.updated_at, c.id),
+            reverse=sort_reverse,
+        )
+    else:
+        visible.sort(
+            key=lambda c: stream_sort_by_channel.get(
+                c.id, ((2**31, c.id), c.id)
+            )[0],
             reverse=sort_reverse,
         )
 

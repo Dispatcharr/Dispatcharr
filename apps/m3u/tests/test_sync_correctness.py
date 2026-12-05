@@ -24,7 +24,11 @@ from apps.channels.models import (
     Stream,
 )
 from apps.m3u.models import M3UAccount
-from apps.m3u.tasks import sync_auto_channels
+from apps.m3u.tasks import (
+    _assign_provider_sort_indices,
+    process_m3u_batch_direct,
+    sync_auto_channels,
+)
 
 
 def _make_account(name="Test Provider", custom_properties=None):
@@ -50,7 +54,14 @@ def _attach_group_to_account(account, group, custom_properties=None):
     )
 
 
-def _make_stream(account, group, name="ESPN", tvg_id="espn", stream_chno=None):
+def _make_stream(
+    account,
+    group,
+    name="ESPN",
+    tvg_id="espn",
+    stream_chno=None,
+    provider_sort_index=None,
+):
     return Stream.objects.create(
         name=name,
         url=f"http://example.com/{name.lower()}.m3u8",
@@ -58,6 +69,7 @@ def _make_stream(account, group, name="ESPN", tvg_id="espn", stream_chno=None):
         channel_group=group,
         tvg_id=tvg_id,
         stream_chno=stream_chno,
+        provider_sort_index=provider_sort_index,
         last_seen=timezone.now(),
     )
 
@@ -3168,3 +3180,128 @@ class CrossModeNumberingFieldTests(TestCase):
             ).count(),
             5,
         )
+
+
+class ProviderPlaylistOrderTests(TestCase):
+    """
+    Provider Order (Default) must follow playlist position within the M3U group,
+    not Stream.id (creation order).
+    """
+
+    def test_assign_provider_sort_indices_per_group(self):
+        rows = [
+            {
+                "name": "A",
+                "url": "http://example.com/a.ts",
+                "attributes": {"group-title": "G1"},
+            },
+            {
+                "name": "B",
+                "url": "http://example.com/b.ts",
+                "attributes": {"group-title": "G2"},
+            },
+            {
+                "name": "C",
+                "url": "http://example.com/c.ts",
+                "attributes": {"group-title": "G1"},
+            },
+        ]
+        _assign_provider_sort_indices(rows, {"G1", "G2"})
+        self.assertEqual(rows[0]["provider_sort_index"], 0)
+        self.assertEqual(rows[1]["provider_sort_index"], 0)
+        self.assertEqual(rows[2]["provider_sort_index"], 1)
+
+    @patch("apps.m3u.signals.refresh_m3u_groups.delay")
+    def test_process_m3u_batch_persists_provider_sort_index(self, _mock_refresh_delay):
+        account = _make_account()
+        group = _make_group(name="Sports")
+        ChannelGroupM3UAccount.objects.create(
+            m3u_account=account,
+            channel_group=group,
+            enabled=True,
+        )
+        streams = [
+            {
+                "name": "First",
+                "url": "http://example.com/first.ts",
+                "attributes": {
+                    "group-title": group.name,
+                    "tvg-id": "first",
+                },
+                "provider_sort_index": 0,
+            },
+            {
+                "name": "Second",
+                "url": "http://example.com/second.ts",
+                "attributes": {
+                    "group-title": group.name,
+                    "tvg-id": "second",
+                },
+                "provider_sort_index": 1,
+            },
+        ]
+        with patch("django.db.connections"):
+            process_m3u_batch_direct(
+                account.id,
+                streams,
+                {group.name: group.id},
+                ["name", "url", "tvg-id", "group-title"],
+                compiled_filters=[],
+            )
+        first = Stream.objects.get(m3u_account=account, tvg_id="first")
+        second = Stream.objects.get(m3u_account=account, tvg_id="second")
+        self.assertEqual(first.provider_sort_index, 0)
+        self.assertEqual(second.provider_sort_index, 1)
+
+    @patch("apps.m3u.signals.refresh_m3u_groups.delay")
+    def test_sync_default_sort_uses_provider_sort_index(self, _mock_refresh_delay):
+        account = _make_account()
+        group = _make_group(name="Sports")
+        _attach_group_to_account(account, group)
+        # Create in reverse id order but playlist order A, B, C via indices.
+        _make_stream(account, group, name="C", tvg_id="c", provider_sort_index=2)
+        _make_stream(account, group, name="A", tvg_id="a", provider_sort_index=0)
+        _make_stream(account, group, name="B", tvg_id="b", provider_sort_index=1)
+
+        _sync(account)
+
+        channels = list(
+            Channel.objects.filter(
+                auto_created=True,
+                auto_created_by=account,
+                channel_group=group,
+            ).order_by("channel_number")
+        )
+        self.assertEqual([c.name for c in channels], ["A", "B", "C"])
+        self.assertEqual([c.channel_number for c in channels], [100, 101, 102])
+
+    @patch("apps.m3u.signals.refresh_m3u_groups.delay")
+    def test_reordered_indices_renumber_on_resync_without_delete(self, _mock_refresh_delay):
+        account = _make_account()
+        group = _make_group(name="Sports")
+        _attach_group_to_account(account, group)
+        s_a = _make_stream(
+            account, group, name="A", tvg_id="a", provider_sort_index=0
+        )
+        s_b = _make_stream(
+            account, group, name="B", tvg_id="b", provider_sort_index=1
+        )
+        _sync(account)
+
+        Stream.objects.filter(pk=s_a.pk).update(provider_sort_index=1)
+        Stream.objects.filter(pk=s_b.pk).update(provider_sort_index=0)
+        for stream in (s_a, s_b):
+            stream.last_seen = timezone.now()
+            stream.save(update_fields=["last_seen"])
+
+        _sync(account)
+
+        channels = list(
+            Channel.objects.filter(
+                auto_created=True,
+                auto_created_by=account,
+                channel_group=group,
+            ).order_by("channel_number")
+        )
+        self.assertEqual([c.name for c in channels], ["B", "A"])
+        self.assertEqual(Channel.objects.filter(auto_created_by=account).count(), 2)
