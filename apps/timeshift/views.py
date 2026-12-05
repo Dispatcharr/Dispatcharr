@@ -333,6 +333,11 @@ def catchup_proxy(request, channel_id):
             JsonResponse({"error": "Authentication required"}, status=401)
         )
 
+    if not network_access_allowed(request, "STREAMS", user):
+        return _finalize_timeshift_response(
+            JsonResponse({"error": "Forbidden"}, status=403)
+        )
+
     if session_channel is not None:
         channel = session_channel
     else:

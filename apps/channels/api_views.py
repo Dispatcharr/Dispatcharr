@@ -37,6 +37,7 @@ from apps.accounts.permissions import (
 )
 from apps.channels.access import (
     channels_queryset_for_user,
+    get_channel_for_user,
     is_admin_user,
     scope_by_channel_access,
     user_may_use_profile,
@@ -3122,11 +3123,11 @@ class LogoViewSet(RawImageContentNegotiationMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         """Optimize queryset with prefetch and add filtering"""
-        # Annotate channel_count and prefetch channels to avoid N+1 in LogoSerializer.
+        visible_channels = channels_queryset_for_user(Channel.objects.all(), self.request.user)
         queryset = (
             Logo.objects
-            .annotate(channel_count=Count('channels'))
-            .prefetch_related('channels')
+            .annotate(channel_count=Count('channels', filter=Q(channels__in=visible_channels)))
+            .prefetch_related(Prefetch('channels', queryset=visible_channels))
             .order_by('name')
         )
 
@@ -3471,7 +3472,10 @@ class UpdateChannelMembershipAPIView(APIView):
         else:
             profiles = user.channel_profiles.all()
         channel_profile = get_object_or_404(profiles, id=profile_id)
-        channel = get_object_or_404(Channel, id=channel_id)
+        channel = get_object_or_404(
+            channels_queryset_for_user(Channel.objects.all(), user, profiles=False),
+            id=channel_id,
+        )
         try:
             membership = ChannelProfileMembership.objects.get(
                 channel_profile=channel_profile, channel=channel
@@ -4482,8 +4486,7 @@ class SeriesRulesAPIView(APIView):
                 pinned_channel_id = int(channel_id)
             except (TypeError, ValueError):
                 return Response({"error": "channel_id must be an integer"}, status=status.HTTP_400_BAD_REQUEST)
-            from .models import Channel
-            if not Channel.objects.filter(id=pinned_channel_id).exists():
+            if get_channel_for_user(request.user, id=pinned_channel_id) is None:
                 return Response({"error": "channel_id does not exist"}, status=status.HTTP_400_BAD_REQUEST)
 
         untagged_is_new = bool(data.get("untagged_is_new"))

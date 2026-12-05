@@ -25,7 +25,7 @@ from django.urls import reverse
 from rest_framework import serializers
 from django.utils import timezone
 from core.utils import validate_flexible_url, build_absolute_uri_with_port, truncate_with_warning
-from apps.channels.access import user_can_access_channel
+from apps.channels.access import channels_queryset_for_user, user_can_access_channel
 from apps.channels.utils import coerce_channel_profile_ids
 
 
@@ -111,7 +111,14 @@ class LogoSerializer(serializers.ModelSerializer):
         annotated = getattr(obj, "channel_count", None)
         if annotated is not None:
             return annotated
-        return obj.channels.count()
+        return self._channels(obj).count()
+
+    def _channels(self, obj):
+        channels = obj.channels.all()
+        user = getattr(self.context.get("request"), "user", None)
+        if user is not None:
+            channels = channels_queryset_for_user(channels, user)
+        return channels
 
     def get_is_used(self, obj):
         """Check if this logo is used by any channels"""
@@ -123,7 +130,10 @@ class LogoSerializer(serializers.ModelSerializer):
 
         # When LogoViewSet.get_queryset() prefetches `channels`, iterating
         # obj.channels.all() reuses the cached set; slicing happens in Python.
-        channels = list(obj.channels.all()[:5])
+        if getattr(obj, "channel_count", None) is not None:
+            channels = list(obj.channels.all()[:5])
+        else:
+            channels = list(self._channels(obj)[:5])
         for channel in channels:
             names.append(f"Channel: {channel.name}")
 
@@ -648,7 +658,7 @@ class ChannelSerializer(serializers.ModelSerializer):
         return [cs.stream_id for cs in obj.channelstream_set.all()]
 
     def get_logo(self, obj):
-        return LogoSerializer(obj.logo).data
+        return LogoSerializer(obj.logo, context=self.context).data
 
     def get_streams(self, obj):
         """Retrieve ordered streams for GET requests using prefetched channelstream_set."""
