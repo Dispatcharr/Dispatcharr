@@ -80,55 +80,44 @@ class LockReleaseTests(SimpleTestCase):
     """Verify task lock is released on all exit paths."""
 
     @patch("apps.m3u.tasks.delete_m3u_refresh_task_by_id", return_value=False)
-    def test_lock_released_on_account_not_found(self, mock_delete):
-        """release_task_lock must be called when account does not exist."""
-        with patch(
-            "apps.m3u.tasks.acquire_task_lock", return_value=True
-        ), patch("apps.m3u.tasks.release_task_lock") as mock_release, patch(
-            "apps.m3u.tasks.TaskLockRenewer"
-        ):
-            with patch(
-                "apps.m3u.tasks.M3UAccount.objects.get",
-                side_effect=M3UAccount.DoesNotExist,
-            ):
-                from apps.m3u.tasks import refresh_single_m3u_account
+    @patch("apps.m3u.tasks._ensure_m3u_refresh_terminal_status")
+    @patch("apps.m3u.tasks._release_task_db_connection")
+    @patch("apps.m3u.tasks._get_active_m3u_account", side_effect=M3UAccount.DoesNotExist)
+    @patch("apps.m3u.tasks.TaskLockRenewer")
+    @patch("apps.m3u.tasks.release_owned_task_lock")
+    @patch("apps.m3u.tasks.acquire_owned_task_lock", return_value="token")
+    def test_lock_released_on_account_not_found(
+        self, mock_acquire, mock_release, mock_renewer, mock_get,
+        mock_db_release, mock_terminal, mock_delete,
+    ):
+        """The owned lock is released when the account does not exist."""
+        from apps.m3u.tasks import refresh_single_m3u_account
 
-                refresh_single_m3u_account(99999)
+        refresh_single_m3u_account(99999)
 
-            mock_release.assert_called_once_with(
-                "refresh_single_m3u_account", 99999
-            )
+        mock_get.assert_called_once_with(99999)
+        mock_delete.assert_called_once_with(99999)
+        mock_renewer.return_value.stop.assert_called_once()
+        mock_release.assert_called_once_with("refresh_single_m3u_account", 99999, "token")
 
     def test_lock_released_on_exception(self):
-        """release_task_lock must be called when an exception is raised."""
-        mock_account = MagicMock()
-        mock_account.is_active = True
-        mock_account.account_type = "STD"
-        mock_account.custom_properties = {}
-        mock_account.filters.all.return_value = []
-        mock_account.status = MagicMock()
+        """The owned lock is released when refresh raises an exception."""
+        from apps.m3u.tasks import refresh_single_m3u_account
 
-        with patch(
-            "apps.m3u.tasks.acquire_task_lock", return_value=True
-        ), patch("apps.m3u.tasks.release_task_lock") as mock_release, patch(
-            "apps.m3u.tasks.TaskLockRenewer"
-        ):
-            with patch(
-                "apps.m3u.tasks.M3UAccount.objects.get", return_value=mock_account
-            ):
-                with patch("os.path.exists", return_value=False):
-                    with patch(
-                        "apps.m3u.tasks.refresh_m3u_groups",
-                        side_effect=RuntimeError("test"),
-                    ):
-                        from apps.m3u.tasks import refresh_single_m3u_account
+        with patch("apps.m3u.tasks.acquire_owned_task_lock", return_value="token"), \
+             patch("apps.m3u.tasks.release_owned_task_lock") as mock_release, \
+             patch("apps.m3u.tasks.TaskLockRenewer") as mock_renewer, \
+             patch("apps.m3u.tasks._release_task_db_connection"), \
+             patch("apps.m3u.tasks._ensure_m3u_refresh_terminal_status"), \
+             patch("apps.m3u.tasks._set_m3u_account_status") as mock_status, \
+             patch("apps.m3u.tasks.M3UAccount.objects.filter"), \
+             patch("apps.m3u.tasks._refresh_single_m3u_account_impl", side_effect=RuntimeError("test")) as mock_impl:
+            refresh_single_m3u_account(1)
 
-                        try:
-                            refresh_single_m3u_account(1)
-                        except RuntimeError:
-                            pass
-
-            mock_release.assert_called_once_with("refresh_single_m3u_account", 1)
+        mock_impl.assert_called_once()
+        mock_status.assert_called_once()
+        mock_renewer.return_value.stop.assert_called_once()
+        mock_release.assert_called_once_with("refresh_single_m3u_account", 1, "token")
 
 
 class XCCategoryCleanupTests(SimpleTestCase):
