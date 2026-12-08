@@ -1308,6 +1308,30 @@ class XcLiveCategoriesSortOrderTests(OutputEndpointTestMixin, TestCase):
         )
 
 
+    def test_category_export_query_count_stays_constant_for_profile_user(self):
+        profile = self._create_isolated_profile("xc-query-count")
+        self.user.user_level = 1
+        self.user.channel_profiles.add(profile)
+
+        group = ChannelGroup.objects.create(name="First group", sort_order=0)
+        self._add_channel_to_profile(
+            profile, group, name="First channel", channel_number=1
+        )
+        with self.assertNumQueries(1):
+            self.assertEqual(len(xc_get_live_categories(self.user)), 1)
+
+        for index in range(2, 22):
+            group = ChannelGroup.objects.create(
+                name=f"Group {index}", sort_order=index
+            )
+            self._add_channel_to_profile(
+                profile, group, name=f"Channel {index}", channel_number=index
+            )
+
+        with self.assertNumQueries(1):
+            self.assertEqual(len(xc_get_live_categories(self.user)), 21)
+
+
 class XcLiveStreamsCatchupAdvertisingTests(TestCase):
     """XC live streams omit tv_archive when catchup is disabled for the user."""
 
