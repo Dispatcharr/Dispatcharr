@@ -191,6 +191,19 @@ def clamp_int(value, default, lo, hi):
         return default
 
 
+def is_uuid(value):
+    """True when ``uuid.UUID`` can parse ``str(value)``.
+
+    Live proxy ids are either a channel UUID or a stream-preview worker id
+    built from a stream hash. Use this to tell them apart without a lookup.
+    """
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return True
+
+
 def truncate_with_warning(value, max_length, *, label):
     """Clamp a string to ``max_length``, logging a warning when truncated.
 

@@ -9,6 +9,7 @@ import json
 import gevent
 from django.db import close_old_connections
 from apps.channels.models import Channel, Stream
+from core.utils import is_uuid
 from ..server import ProxyServer
 from ..redis_keys import RedisKeys
 from ..constants import EventType, ChannelState, ChannelMetadataField, REDIS_TTL_MEDIUM
@@ -151,7 +152,8 @@ class ChannelService:
             if proxy_server.redis_client.exists(stop_key):
                 proxy_server.redis_client.delete(stop_key)
 
-            if ChannelService._channel_proxy_is_active(
+            # Slot recovery needs a Channel row; a stream preview has none.
+            if is_uuid(channel_id) and ChannelService._channel_proxy_is_active(
                 proxy_server.redis_client, channel_id
             ):
                 from apps.channels.models import Channel

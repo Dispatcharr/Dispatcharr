@@ -10,7 +10,7 @@ import re
 from django.db import connection, close_old_connections
 from apps.proxy.config import TSConfig as Config
 from apps.channels.models import Channel
-from core.utils import log_system_event
+from ..utils import log_system_event
 from .ingest_lag import (
     ADOPT_CUSHION_SECONDS,
     CLUSTER_GAP_SECONDS,

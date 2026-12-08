@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Stream previews can be reopened while their channel is shutting down.** Reopening a stream preview while it is still running no longer fails with a 503. That includes the shutdown delay, and a zero delay: the preview keeps its provider connection until the channel actually stops. A preview no longer logs an invalid UUID error for each system event. Stream previews are still not recorded in the system event history. A preview whose stream fails no longer logs `Stream is not a channel` as an error. (Fixes #1960)
 - **VOD refreshes no longer overlap for the same account.** Duplicate refreshes are skipped while an account's VOD scan is running. M3U and VOD refresh locks also use owner tokens to avoid releasing a successor's lock. (Closes #2072)
 - **Xtream Codes refreshes no longer start profile and playlist requests together.** Profile refresh follows live refresh and precedes automatic VOD refresh. Transient provider 404 and 429 responses are retried with bounded delays. (Closes #1994)
 - **Plugin service leadership is isolated across threads and forked workers.** Concurrent manager initialization now shares one instance per process, and forked children create their own manager and lease identity instead of inheriting the parent's leadership state. This prevents managers from treating another instance's lease as their own.

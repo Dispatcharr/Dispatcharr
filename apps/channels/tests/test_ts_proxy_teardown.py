@@ -13,6 +13,7 @@ from apps.proxy.live_proxy.services.channel_service import ChannelService
 
 
 CHANNEL_ID = "00000000-0000-0000-0000-000000000099"
+PREVIEW_WORKER_ID = "a" * 64 + ".p74"
 
 
 def _configure_ownership_pipeline(
@@ -88,6 +89,50 @@ class ChannelTeardownAvailabilityTests(TestCase):
         self.assertTrue(ChannelService.cancel_pending_shutdown(CHANNEL_ID))
         redis.delete.assert_any_call(RedisKeys.last_client_disconnect(CHANNEL_ID))
 
+    def _active_channel_in_grace(self, mock_get_instance):
+        redis = MagicMock()
+        redis.exists.return_value = True
+        redis.get.return_value = None
+        redis.hget.return_value = ChannelState.ACTIVE.encode()
+        mock_get_instance.return_value = _mock_proxy_server(redis)
+        return redis
+
+    @patch("apps.channels.models.Channel.objects")
+    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
+    def test_cancel_pending_shutdown_recovers_slot_for_a_channel(
+        self, mock_get_instance, mock_channel_objects
+    ):
+        redis = self._active_channel_in_grace(mock_get_instance)
+        channel = MagicMock()
+        channel.id = 7
+        channel.get_stream.return_value = (11, 3, None, True)
+        mock_channel_objects.filter.return_value.first.return_value = channel
+
+        self.assertTrue(ChannelService.cancel_pending_shutdown(CHANNEL_ID))
+
+        mock_channel_objects.filter.assert_called_once_with(uuid=CHANNEL_ID)
+        channel.get_stream.assert_called_once_with()
+        redis.hset.assert_any_call(
+            RedisKeys.channel_metadata(CHANNEL_ID),
+            mapping={
+                ChannelMetadataField.STREAM_ID: "11",
+                ChannelMetadataField.M3U_PROFILE: "3",
+            },
+        )
+
+    @patch("apps.channels.models.Channel.objects")
+    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
+    def test_cancel_pending_shutdown_for_stream_preview_skips_channel_lookup(
+        self, mock_get_instance, mock_channel_objects
+    ):
+        redis = self._active_channel_in_grace(mock_get_instance)
+
+        self.assertTrue(ChannelService.cancel_pending_shutdown(PREVIEW_WORKER_ID))
+
+        redis.delete.assert_any_call(RedisKeys.last_client_disconnect(PREVIEW_WORKER_ID))
+        mock_channel_objects.filter.assert_not_called()
+        redis.hset.assert_not_called()
+
     @patch("apps.proxy.live_proxy.services.channel_service.ConfigHelper.channel_shutdown_delay")
     @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
     def test_cancel_pending_shutdown_skips_during_active_stop(self, mock_get_instance, mock_delay):
@@ -147,6 +192,27 @@ class ClientManagerAddClientTests(TestCase):
         mapping = redis.hset.call_args[1]["mapping"]
         self.assertEqual(mapping["ip_address"], "10.0.2.163")
         self.assertEqual(mapping["user_agent"], "VLC/3.0.21")
+
+    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
+    @patch("apps.proxy.live_proxy.client_manager.send_websocket_update")
+    def test_add_client_rejoins_stream_preview_during_shutdown_delay(
+        self, _mock_ws, mock_get_instance
+    ):
+        from apps.proxy.live_proxy.client_manager import ClientManager
+
+        redis = MagicMock()
+        redis.exists.return_value = True
+        redis.get.return_value = None
+        redis.hget.return_value = ChannelState.ACTIVE.encode()
+        mock_get_instance.return_value = _mock_proxy_server(redis)
+        cm = ClientManager(PREVIEW_WORKER_ID, redis_client=redis, worker_id="worker-1")
+        self.addCleanup(cm.stop)
+        cm.proxy_server = MagicMock()
+
+        result = cm.add_client("client-1", "10.0.2.163")
+
+        self.assertEqual(result, 1)
+        redis.delete.assert_any_call(RedisKeys.last_client_disconnect(PREVIEW_WORKER_ID))
 
 
 class LocalStreamActivityTests(TestCase):

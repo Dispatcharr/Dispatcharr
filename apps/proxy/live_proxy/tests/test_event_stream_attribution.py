@@ -447,9 +447,9 @@ class AlternateStreamSkipTests(SimpleTestCase):
     @patch("apps.proxy.live_proxy.url_utils.close_old_connections")
     @patch("core.utils.RedisClient.get_client", return_value=None)
     @patch("apps.channels.models.Stream.objects")
-    @patch("apps.proxy.live_proxy.url_utils.get_stream_object")
+    @patch("apps.proxy.live_proxy.url_utils.Channel.objects")
     def test_skip_captures_current_stream_name_and_provider(
-        self, mock_get_object, stream_objects, _redis, _close
+        self, channel_objects, stream_objects, _redis, _close
     ):
         current = MagicMock()
         current.id = 100
@@ -470,7 +470,7 @@ class AlternateStreamSkipTests(SimpleTestCase):
         streams_qs.__iter__ = lambda self: iter([current, alternate])
         channel = MagicMock()
         channel.streams.select_related.return_value.order_by.return_value = streams_qs
-        mock_get_object.return_value = channel
+        channel_objects.filter.return_value.first.return_value = channel
 
         from apps.proxy.live_proxy.url_utils import get_alternate_streams
 

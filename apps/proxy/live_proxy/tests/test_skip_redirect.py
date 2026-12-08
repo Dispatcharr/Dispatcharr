@@ -8,8 +8,10 @@ from django.test import RequestFactory, SimpleTestCase
 from apps.accounts.models import User
 from apps.channels.models import Channel, Stream
 from apps.proxy.live_proxy.url_utils import (
+    get_alternate_streams,
     parse_preview_worker_id,
     preview_worker_id,
+    release_worker_stream,
 )
 
 
@@ -49,6 +51,66 @@ class PreviewWorkerIdHelpersTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 404)
         mock_get_stream_object.assert_not_called()
+
+
+class StreamPreviewWorkerTests(SimpleTestCase):
+    """Worker ids that are not a channel UUID must not be treated as channels."""
+
+    channel_id = "11111111-2222-3333-4444-555555555555"
+    stream_hash = "a" * 64
+
+    def test_stream_preview_has_no_alternate_streams(self):
+        for worker_id in (preview_worker_id(self.stream_hash, 74), self.stream_hash):
+            with self.subTest(worker_id=worker_id), patch(
+                "apps.proxy.live_proxy.url_utils.Channel.objects"
+            ) as channel_objects, self.assertNoLogs(
+                "live_proxy.url_utils", level="ERROR"
+            ):
+                self.assertEqual(get_alternate_streams(worker_id, current_stream_id=1), [])
+
+                channel_objects.filter.assert_not_called()
+
+    @patch("apps.proxy.live_proxy.url_utils.Stream.objects")
+    @patch("apps.proxy.live_proxy.url_utils.Channel.objects")
+    def test_release_worker_stream_releases_a_channel_by_uuid(
+        self, channel_objects, stream_objects
+    ):
+        channel_objects.get.return_value.release_stream.return_value = True
+
+        self.assertTrue(release_worker_stream(self.channel_id))
+
+        channel_objects.get.assert_called_once_with(uuid=self.channel_id)
+        stream_objects.get.assert_not_called()
+
+    @patch("apps.proxy.live_proxy.url_utils.Stream.objects")
+    @patch("apps.proxy.live_proxy.url_utils.Channel.objects")
+    def test_release_worker_stream_releases_a_scoped_preview_by_hash(
+        self, channel_objects, stream_objects
+    ):
+        stream = stream_objects.get.return_value
+        stream.release_stream.return_value = True
+
+        self.assertTrue(
+            release_worker_stream(preview_worker_id(self.stream_hash, 74))
+        )
+
+        channel_objects.get.assert_not_called()
+        stream_objects.get.assert_called_once_with(stream_hash=self.stream_hash)
+        stream.release_stream.assert_called_once_with(m3u_profile_id=74)
+
+    @patch("apps.proxy.live_proxy.url_utils.Stream.objects")
+    @patch("apps.proxy.live_proxy.url_utils.Channel.objects")
+    def test_release_worker_stream_releases_a_default_preview_by_hash(
+        self, channel_objects, stream_objects
+    ):
+        stream = stream_objects.get.return_value
+        stream.release_stream.return_value = True
+
+        self.assertTrue(release_worker_stream(self.stream_hash))
+
+        channel_objects.get.assert_not_called()
+        stream_objects.get.assert_called_once_with(stream_hash=self.stream_hash)
+        stream.release_stream.assert_called_once_with(m3u_profile_id=None)
 
 
 class PickStreamM3UProfileIdTests(SimpleTestCase):

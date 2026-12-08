@@ -14,7 +14,8 @@ import os
 import json
 import gevent
 from apps.proxy.config import TSConfig as Config
-from core.utils import RedisClient, log_system_event
+from core.utils import RedisClient, is_uuid
+from .utils import log_system_event
 from django.db import close_old_connections
 from redis.exceptions import ConnectionError, TimeoutError
 from .input.manager import StreamManager
@@ -2379,8 +2380,6 @@ class ProxyServer:
         if not self.redis_client:
             return False
 
-        from uuid import UUID
-
         from apps.channels.models import Stream
 
         from .slot_release import claim_and_release_profile_slot
@@ -2418,14 +2417,7 @@ class ProxyServer:
             except (TypeError, ValueError):
                 stream_id = None
 
-        is_channel_uuid = False
-        try:
-            UUID(str(channel_id))
-            is_channel_uuid = True
-        except (ValueError, TypeError):
-            pass
-
-        if is_channel_uuid:
+        if is_uuid(channel_id):
             # Channel workers own bare stream_profile / channel_stream keys.
             if meta_channel_id:
                 self.redis_client.delete(f"channel_stream:{meta_channel_id}")

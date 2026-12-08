@@ -7,9 +7,13 @@ import time
 import gevent
 from apps.proxy.config import TSConfig as Config
 from django.db import close_old_connections
-from core.utils import log_system_event
 from ...server import ProxyServer
-from ...utils import create_ts_packet, get_logger, resolve_channel_display_name
+from ...utils import (
+    create_ts_packet,
+    get_logger,
+    log_system_event,
+    resolve_channel_display_name,
+)
 from ...redis_keys import RedisKeys
 from ...constants import ChannelMetadataField
 from ...config_helper import ConfigHelper
@@ -626,19 +630,25 @@ class StreamGenerator:
                 try:
                     if self.channel_id in proxy_server.client_managers:
                         client_count = proxy_server.client_managers[self.channel_id].get_total_client_count()
-                        # Pool slots are global; the last client on any worker must release.
-                        # During shutdown_delay, keep the slot until coordinated stop runs.
-                        if client_count <= 1 and ConfigHelper.channel_shutdown_delay() <= 0:
-                            try:
-                                from ...url_utils import release_worker_stream
+                        # Channels with no shutdown delay release here. Previews,
+                        # and every worker during the delay, wait for coordinated stop.
+                        if client_count <= 1:
+                            from ...url_utils import (
+                                last_client_releases_slot,
+                                release_worker_stream,
+                            )
 
-                                stream_released = release_worker_stream(self.channel_id)
-                                if stream_released:
-                                    logger.debug(f"[{self.client_id}] Released stream for channel {self.channel_id}")
-                                else:
-                                    logger.warning(f"[{self.client_id}] release_stream found no keys for channel {self.channel_id}")
-                            except Exception as e:
-                                logger.error(f"[{self.client_id}] Error releasing stream for channel {self.channel_id}: {e}")
+                            if last_client_releases_slot(
+                                self.channel_id, ConfigHelper.channel_shutdown_delay()
+                            ):
+                                try:
+                                    stream_released = release_worker_stream(self.channel_id)
+                                    if stream_released:
+                                        logger.debug(f"[{self.client_id}] Released stream for channel {self.channel_id}")
+                                    else:
+                                        logger.warning(f"[{self.client_id}] release_stream found no keys for channel {self.channel_id}")
+                                except Exception as e:
+                                    logger.error(f"[{self.client_id}] Error releasing stream for channel {self.channel_id}: {e}")
                 except Exception as e:
                     logger.error(f"[{self.client_id}] Error checking stream data for release: {e}")
 
