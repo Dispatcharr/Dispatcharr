@@ -22,6 +22,7 @@ const StreamSettingsForm = lazy(() => import('../components/forms/settings/Strea
 const ProxySettingsForm = lazy(() => import('../components/forms/settings/ProxySettingsForm.jsx'));
 const StreamProfilesTable = lazy(() => import('../components/tables/StreamProfilesTable.jsx'));
 const OutputProfilesTable = lazy(() => import('../components/tables/OutputProfilesTable.jsx'));
+const DrmSettingsForm = lazy(() => import('../components/forms/settings/DrmSettingsForm.jsx'));
 const DvrSettingsForm = lazy(() => import('../components/forms/settings/DvrSettingsForm.jsx'));
 const EpgSettingsForm = lazy(() => import('../components/forms/settings/EpgSettingsForm.jsx'));
 const UserAgentsTable = lazy(() => import('../components/tables/UserAgentsTable.jsx'));
@@ -53,6 +54,7 @@ export const SETTINGS_GROUPS = [
       { id: 'proxy-settings', label: 'Proxy Settings', icon: ArrowLeftRight, Component: ProxySettingsForm },
       { id: 'stream-profiles', label: 'Stream Profiles', icon: SlidersHorizontal, Component: StreamProfilesTable },
       { id: 'output-profiles', label: 'Output Profiles', icon: FileOutput, Component: OutputProfilesTable },
+      { id: 'drm-settings', label: 'DRM Settings', icon: KeyRound, Component: DrmSettingsForm },
     ],
   },
   {
