@@ -203,6 +203,7 @@ def fetch_m3u_lines(account, use_cache=False):
 
     if account.server_url:
         if not use_cache or not os.path.exists(file_path):
+            response = None
             try:
                 # Try to get account-specific user agent first
                 user_agent = account.get_user_agent_string()
@@ -274,7 +275,10 @@ def fetch_m3u_lines(account, use_cache=False):
                 # Only call raise_for_status if we have a success code (this should not raise now)
                 response.raise_for_status()
 
-                total_size = int(response.headers.get("Content-Length", 0))
+                try:
+                    total_size = int(response.headers.get("Content-Length", 0))
+                except (TypeError, ValueError):
+                    total_size = 0
                 downloaded = 0
                 start_time = time.time()
                 last_update_time = start_time
@@ -352,16 +356,13 @@ def fetch_m3u_lines(account, use_cache=False):
                     try:
                         with open(temp_path, "rb") as vf:
                             head_bytes = vf.read(VALIDATION_READ_SIZE)
-                        head_str = head_bytes.decode('utf-8', errors='ignore')
+                        head_str = head_bytes.decode('utf-8-sig', errors='ignore')
                         head_lines = head_str.strip().split('\n')
 
                         # Count total lines efficiently without loading full file
                         with open(temp_path, "rb") as vf:
                             total_lines = sum(1 for _ in vf)
 
-                        # Log first few lines for debugging (be careful not to log too much)
-                        preview_lines = head_lines[:5]
-                        logger.info(f"Content preview (first 5 lines): {preview_lines}")
                         logger.info(f"Total lines in content: {total_lines}")
 
                         # Check if it's a valid M3U file (should start with #EXTM3U or contain M3U-like content)
@@ -521,6 +522,10 @@ def fetch_m3u_lines(account, use_cache=False):
                 )
                 return None, False
 
+            finally:
+                if response is not None:
+                    response.close()
+
         # Check if the file exists and is not empty (fallback check - should not happen with new validation)
         if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
             error_msg = f"M3U file is unexpectedly missing or empty after validation: {file_path}"
@@ -670,18 +675,20 @@ def iter_m3u_entries(lines):
       attribute was present on the ``#EXTINF`` line (explicit attribute wins).
     - ``#EXTVLCOPT`` — stored as a list under the ``vlc_opts`` key.
 
-    Unknown directives (``#KODIPROP``, etc.) and blank lines are
+    - ``#KODIPROP:inputstream.adaptive.*`` — stored under ``kodi_props``.
+
+    Other directives and blank lines are
     silently skipped while keeping the pending entry intact.  A second ``#EXTINF``
     before a URL discards the first entry with a warning.  A trailing ``#EXTINF``
     at end-of-file with no URL is also discarded.
 
-    Adding support for a new directive requires only a new ``elif`` branch here;
-    no other code needs to change.
     """
     pending = None
     pending_line_num = None
     for line_num, raw_line in enumerate(lines, 1):
         line = raw_line.strip()
+        if line_num == 1:
+            line = line.lstrip("\ufeff")
         if not line:
             continue
 
@@ -707,6 +714,9 @@ def iter_m3u_entries(lines):
             if pending is not None:
                 pending.setdefault("vlc_opts", []).append(line[len("#EXTVLCOPT:"):])
             # else: #EXTVLCOPT outside an entry — silently skip
+
+        elif line.startswith("#KODIPROP:inputstream.adaptive.") and pending is not None:
+            pending.setdefault("kodi_props", []).append(line)
 
         elif pending is not None and line.startswith(("http", "rtsp", "rtp", "udp")):
             pending["url"] = normalize_stream_url(line) if line.startswith("udp") else line
@@ -1431,6 +1441,12 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
                 or str(_attrs.get("stream_type", "")).lower() == "radio_streams"
             )
 
+            custom_properties = dict(_attrs)
+            custom_properties.pop("kodi_props", None)
+            for key in ("vlc_opts", "kodi_props"):
+                if key in stream_info:
+                    custom_properties[key] = stream_info[key]
+
             stream_props = {
                 "name": name,
                 "url": url,
@@ -1439,7 +1455,7 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
                 "m3u_account": account,
                 "channel_group_id": int(groups.get(group_title)),
                 "stream_hash": stream_hash,
-                "custom_properties": {**_attrs, "vlc_opts": stream_info["vlc_opts"]} if "vlc_opts" in stream_info else _attrs,
+                "custom_properties": custom_properties,
                 "is_adult": parse_is_adult(_attrs.get("is_adult", 0)),
                 "is_stale": False,
                 "stream_id": provider_stream_id,
