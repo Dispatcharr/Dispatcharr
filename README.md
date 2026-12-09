@@ -130,6 +130,20 @@ If you are running a Debian-based OS, use the `debian_install.sh` script. For ot
 
 ---
 
+## DRM Passthrough for Live TV
+
+DRM Passthrough lets a compatible player open the provider's original live stream and handle DRM using the provider's playback information.
+
+1. Go to **Settings → Streaming → Stream Settings** and set **Default Stream Profile** to **Proxy** or **Redirect**. A channel with a profile override must also use Proxy or Redirect.
+2. Open **Settings → Streaming → DRM Settings** below **Output Profiles**.
+3. Turn on **Enable DRM Passthrough** and confirm in the popup.
+4. Refresh the M3U source in Dispatcharr to import the provider's `#KODIPROP:inputstream.adaptive.*` directives. Then refresh the playlist in your player.
+
+**URL exposure.** Enabling DRM Passthrough exposes the original streaming URL to the player in Proxy and Redirect modes. This URL may contain provider credentials.
+
+**M3U** exports the original manifest URL and DRM directives for eligible live channels. **Xtream Codes** passthrough is available to admin accounts on eligible live channels. Playback depends on the player's support for the provider's DRM and playback directives.
+
+
 ## 🤝 Want to Contribute?
 
 We welcome **PRs, issues, ideas, and suggestions**!
