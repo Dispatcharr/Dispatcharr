@@ -18,7 +18,8 @@ from ipaddress import ip_address
 import base64
 import logging
 from django.db.models.functions import Lower
-from apps.m3u.utils import calculate_tuner_count
+from apps.m3u.drm import drm_default_profile, drm_source
+from apps.m3u.utils import calculate_tuner_count, get_allowed_m3u_profiles
 from apps.proxy.utils import get_user_active_connections
 from core.utils import log_system_event, build_absolute_uri_with_port
 import hashlib
@@ -53,6 +54,15 @@ def get_client_identifier(request):
     client_id_hash = hashlib.md5(client_str.encode()).hexdigest()[:12]
 
     return client_id_hash, client_ip, user_agent
+
+
+def _prefetch_ordered_streams(channels):
+    return channels.prefetch_related(
+        Prefetch(
+            "streams",
+            queryset=Stream.objects.select_related("m3u_account").order_by("channelstream__order"),
+        )
+    )
 
 
 def _direct_m3u_provider_url(streams, allowed_m3u_profiles):
@@ -173,7 +183,8 @@ def generate_m3u(request, profile_name=None, user=None):
         f"{profile_name or 'all'}:{user.username if user else 'anonymous'}"
         f":{request.GET.urlencode()}:origin={request_origin}"
     )
-    content_cache_key = f"m3u_content:{cache_params}"
+    drm_profile = drm_default_profile()
+    content_cache_key = f"m3u_content:{cache_params}:drm={drm_profile.pk if drm_profile else 0}"
 
     cached_content = cache.get(content_cache_key)
     if cached_content:
@@ -242,22 +253,15 @@ def generate_m3u(request, profile_name=None, user=None):
         not is_xc_request
         or (user is not None and user.user_level >= 10)
     )
+    allow_drm_urls = drm_profile is not None and (
+        not is_xc_request or user.user_level >= 10
+    )
     allowed_m3u_profiles = None
-    if use_direct_urls and user is not None:
-        from apps.m3u.utils import get_allowed_m3u_profiles
-
+    if (use_direct_urls or allow_drm_urls) and user is not None:
         allowed_m3u_profiles = get_allowed_m3u_profiles(user)
 
-    # Prefetch streams only when direct URLs are requested (avoids N+1 per channel)
-    if use_direct_urls:
-        channels = channels.prefetch_related(
-            Prefetch(
-                'streams',
-                queryset=Stream.objects.select_related('m3u_account').order_by(
-                    'channelstream__order'
-                ),
-            )
-        )
+    if use_direct_urls or allow_drm_urls:
+        channels = _prefetch_ordered_streams(channels)
 
     if is_xc_request:
         # This is an XC API request - use XC-style EPG URL
@@ -328,6 +332,7 @@ def generate_m3u(request, profile_name=None, user=None):
     # Start building M3U content
     channel_count = 0
     for channel in channels:
+        drm = drm_source(channel, drm_profile, allowed_m3u_profiles) if allow_drm_urls else None
         direct_provider_url = None
         direct_stream_is_catchup = False
         direct_stream_catchup_days = 0
@@ -388,7 +393,7 @@ def generate_m3u(request, profile_name=None, user=None):
         # provider URL, channel rollup for /live/ (same as XC tv_archive),
         # nothing for the proxy fallback.
         catchup_attrs = ""
-        if catchup_allowed:
+        if catchup_allowed and drm is None:
             catchup_days = 0
             if use_direct_urls:
                 if direct_provider_url and direct_stream_is_catchup:
@@ -435,6 +440,9 @@ def generate_m3u(request, profile_name=None, user=None):
             # Standard behavior - use proxy URL
             stream_url = f"{_stream_url_prefix}{channel.uuid}{proxy_qs_suffix}"
 
+        if drm is not None:
+            stream_url, directives = drm
+            extinf_line += "\n".join(directives) + "\n"
         m3u_lines.append(extinf_line + stream_url + "\n")
 
     m3u_content = "".join(m3u_lines)
@@ -734,6 +742,7 @@ def _xc_channel_entry(
     _logo_url_suffix,
     *,
     catchup_allowed=True,
+    drm=None,
 ):
     channel_num_int = channel_num_map.get(channel.id)
     if channel_num_int is None:
@@ -745,7 +754,7 @@ def _xc_channel_entry(
     effective_group = channel.effective_channel_group_obj
     group_id = effective_group.id if effective_group else _get_default_group_id()
 
-    if catchup_allowed and channel.is_catchup:
+    if catchup_allowed and drm is None and channel.is_catchup:
         tv_archive = 1
         tv_archive_duration = channel.catchup_days
     else:
@@ -768,38 +777,41 @@ def _xc_channel_entry(
         "category_ids": [group_id],
         "custom_sid": "",
         "tv_archive": tv_archive,
-        "direct_source": "",
+        "direct_source": drm[0] if drm is not None else "",
         "tv_archive_duration": tv_archive_duration,
+        **({"kodi_props": drm[1]} if drm is not None else {}),
     }
 
 
-def xc_get_live_streams(request, user, category_id=None):
-    channels, channel_num_map, _get_default_group_id, _logo_url_prefix, _logo_url_suffix = \
+def _xc_live_stream_entries(request, user, category_id):
+    channels, channel_num_map, default_group_id, logo_prefix, logo_suffix = (
         _xc_live_streams_setup(request, user, category_id)
+    )
     catchup_allowed = is_catchup_enabled(user=user)
-    return [
-        _xc_channel_entry(
-            ch, channel_num_map, _get_default_group_id, _logo_url_prefix, _logo_url_suffix,
+    drm_profile = drm_default_profile() if user.user_level >= 10 else None
+    allowed_profiles = None
+    if drm_profile is not None:
+        channels = _prefetch_ordered_streams(channels)
+        allowed_profiles = get_allowed_m3u_profiles(user)
+
+    for channel in channels:
+        yield _xc_channel_entry(
+            channel, channel_num_map, default_group_id, logo_prefix, logo_suffix,
             catchup_allowed=catchup_allowed,
+            drm=drm_source(channel, drm_profile, allowed_profiles),
         )
-        for ch in channels
-    ]
+
+
+def xc_get_live_streams(request, user, category_id=None):
+    return list(_xc_live_stream_entries(request, user, category_id))
 
 
 def _xc_stream_live_streams(request, user, category_id=None):
-    channels, channel_num_map, _get_default_group_id, _logo_url_prefix, _logo_url_suffix = \
-        _xc_live_streams_setup(request, user, category_id)
-    catchup_allowed = is_catchup_enabled(user=user)
     yield "["
-    sep = ""
-    for channel in channels:
-        yield sep + json.dumps(
-            _xc_channel_entry(
-                channel, channel_num_map, _get_default_group_id, _logo_url_prefix, _logo_url_suffix,
-                catchup_allowed=catchup_allowed,
-            )
-        )
-        sep = ","
+    separator = ""
+    for entry in _xc_live_stream_entries(request, user, category_id):
+        yield separator + json.dumps(entry)
+        separator = ","
     yield "]"
 
 
