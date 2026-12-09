@@ -2006,8 +2006,9 @@ class GenerateM3UCacheKeyTests(SimpleTestCase):
     def setUp(self):
         self.factory = RequestFactory()
 
+    @patch("apps.output.views.drm_default_profile", return_value=None)
     @patch("django.core.cache.cache")
-    def test_m3u_cache_key_includes_request_origin(self, mock_cache):
+    def test_m3u_cache_key_includes_request_origin(self, mock_cache, _drm_profile):
         from apps.output.views import generate_m3u
 
         mock_cache.get.return_value = "#EXTM3U\n"
