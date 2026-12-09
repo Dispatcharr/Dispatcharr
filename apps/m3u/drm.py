@@ -1,3 +1,4 @@
+#It checks whether DRM passthrough is enabled and whether the default and channel stream profiles allow it. It then returns the original provider URL and #KODIPROP DRM directives from the same stream, while respecting the user’s allowed M3U profiles.
 from core.models import CoreSettings, StreamProfile
 
 
