@@ -545,6 +545,7 @@ class CoreSettings(models.Model):
         return cls._get_group(STREAM_SETTINGS_KEY, {
             "default_user_agent": None,
             "default_stream_profile": None,
+            "drm_passthrough": False,
             "m3u_hash_key": "",
             "default_output_format": "mpegts",
             "hdhr_output_profile_id": None,
