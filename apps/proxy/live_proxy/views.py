@@ -1157,6 +1157,30 @@ def stream_xc(request, username, password, channel_id):
         if error is not None:
             return error
 
+        if request.method == "GET" and user.user_level >= 10:
+            from apps.m3u.drm import drm_default_profile, drm_source
+            from apps.m3u.utils import get_allowed_m3u_profiles
+
+            default_profile = drm_default_profile()
+            if default_profile is not None:
+                drm = drm_source(
+                    channel,
+                    default_profile,
+                    get_allowed_m3u_profiles(user),
+                    ordered_streams=channel.streams.select_related("m3u_account").order_by(
+                        "channelstream__order"
+                    ),
+                )
+                if drm is not None:
+                    media_id = str(channel.uuid)
+                    if not check_user_stream_limits(user, "xc-drm", media_id=media_id):
+                        return _stream_limit_response(user)
+                    if ChannelService.is_channel_unavailable_for_new_clients(media_id):
+                        return _channel_stopping_response()
+                    response = HttpResponseRedirect(drm[0])
+                    response["Cache-Control"] = "private, no-store"
+                    return response
+
         if extension.lower() == '.mp4':
             force_format = 'fmp4'
         elif extension.lower() == '.ts':
