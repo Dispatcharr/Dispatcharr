@@ -8,6 +8,8 @@ import {
   Heart,
   HelpCircle,
   LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { getVisibleSettingsGroups } from '../config/settingsNav';
 import { buildPluginsNavEntries } from '../config/pluginsNav';
@@ -533,15 +535,17 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
         flexDirection: 'column',
       }}
     >
-      {/* Brand: click to toggle collapse */}
+      {/* Brand: click anywhere to toggle collapse. The buttons inside have no
+          onClick of their own; their clicks bubble up to this row. */}
       <Group
         onClick={toggleDrawer}
+        wrap="nowrap"
         style={{
           cursor: 'pointer',
           display: 'flex',
           alignItems: 'center',
           gap: 12,
-          padding: '16px 12px',
+          padding: collapsed ? '16px 0' : '16px 4px 16px 12px',
           fontSize: 18,
           fontWeight: 600,
           color: '#FFFFFF',
@@ -549,18 +553,45 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
           whiteSpace: 'nowrap',
         }}
       >
-        <img width={30} src={logo} alt="Dispatcharr" />
-        {!collapsed && (
-          <Text
-            style={{
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              minWidth: 150,
-            }}
-          >
-            Dispatcharr
-          </Text>
+        {collapsed ? (
+          <Tooltip label="Expand sidebar" position="right" withArrow>
+            <UnstyledButton
+              className="sidebar-expand"
+              aria-label="Expand sidebar"
+            >
+              <img
+                className="sidebar-expand-logo"
+                width={30}
+                src={logo}
+                alt=""
+              />
+              <PanelLeftOpen className="sidebar-expand-icon" size={22} />
+            </UnstyledButton>
+          </Tooltip>
+        ) : (
+          <>
+            <img width={30} src={logo} alt="Dispatcharr" />
+            <Text
+              style={{
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                flex: 1,
+                minWidth: 0,
+              }}
+            >
+              Dispatcharr
+            </Text>
+            <Tooltip label="Collapse sidebar" position="right" withArrow>
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                aria-label="Collapse sidebar"
+              >
+                <PanelLeftClose size={20} />
+              </ActionIcon>
+            </Tooltip>
+          </>
         )}
       </Group>
 

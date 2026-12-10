@@ -106,12 +106,7 @@ vi.mock('@mantine/core', async () => {
       const Component = component || 'button';
 
       return (
-        <Component
-          onClick={onClick}
-          to={to}
-          className={className}
-          {...rest}
-        >
+        <Component onClick={onClick} to={to} className={className} {...rest}>
           {children}
         </Component>
       );
@@ -232,6 +227,30 @@ describe('Sidebar', () => {
       fireEvent.click(brand);
 
       expect(toggleDrawer).toHaveBeenCalledTimes(1);
+    });
+
+    it('should toggle drawer once from the collapse button', () => {
+      const toggleDrawer = vi.fn();
+      renderSidebar({ toggleDrawer });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+
+      expect(toggleDrawer).toHaveBeenCalledTimes(1);
+      expect(
+        screen.queryByRole('button', { name: 'Expand sidebar' })
+      ).not.toBeInTheDocument();
+    });
+
+    it('should toggle drawer once from the expand button when collapsed', () => {
+      const toggleDrawer = vi.fn();
+      renderSidebar({ collapsed: true, toggleDrawer });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+
+      expect(toggleDrawer).toHaveBeenCalledTimes(1);
+      expect(
+        screen.queryByRole('button', { name: 'Collapse sidebar' })
+      ).not.toBeInTheDocument();
     });
   });
 

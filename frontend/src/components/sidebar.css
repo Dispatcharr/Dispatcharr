@@ -41,4 +41,28 @@
   justify-content: flex-start;
 }
 
+/* Collapsed brand: logo swaps to an "expand" icon on hover or keyboard focus */
+.sidebar-expand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
+}
 
+.sidebar-expand .sidebar-expand-icon,
+.sidebar-expand:hover .sidebar-expand-logo,
+.sidebar-expand:focus-visible .sidebar-expand-logo {
+  display: none;
+}
+
+.sidebar-expand:hover,
+.sidebar-expand:focus-visible {
+  background-color: #2a2f34;
+}
+
+.sidebar-expand:hover .sidebar-expand-icon,
+.sidebar-expand:focus-visible .sidebar-expand-icon {
+  display: block;
+}
