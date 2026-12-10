@@ -236,7 +236,7 @@ const LoginForm = () => {
                 position: 'relative',
                 height: '0',
                 overflow: 'visible',
-                marginBottom: '-4px',
+                marginBottom: '4px',
               }}
             >
               {savePassword && (
