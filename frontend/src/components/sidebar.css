@@ -41,28 +41,25 @@
   justify-content: flex-start;
 }
 
-/* Collapsed brand: logo swaps to an "expand" icon on hover or keyboard focus */
-.sidebar-expand {
+.sidebar-toggle {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 6px;
 }
 
-.sidebar-expand .sidebar-expand-icon,
-.sidebar-expand:hover .sidebar-expand-logo,
-.sidebar-expand:focus-visible .sidebar-expand-logo {
+.sidebar-toggle-collapsed {
+  width: 30px;
+  height: 30px;
+}
+
+.sidebar-toggle-expand,
+.sidebar-toggle-collapsed:hover .sidebar-toggle-logo,
+.sidebar-toggle-collapsed:focus-visible .sidebar-toggle-logo {
   display: none;
 }
 
-.sidebar-expand:hover,
-.sidebar-expand:focus-visible {
-  background-color: #2a2f34;
-}
-
-.sidebar-expand:hover .sidebar-expand-icon,
-.sidebar-expand:focus-visible .sidebar-expand-icon {
+.sidebar-toggle-collapsed:hover .sidebar-toggle-expand,
+.sidebar-toggle-collapsed:focus-visible .sidebar-toggle-expand {
   display: block;
 }

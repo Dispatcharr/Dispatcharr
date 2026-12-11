@@ -87,6 +87,12 @@ vi.mock('@mantine/core', async () => ({
   Image: ({ src, alt }) => <img src={src} alt={alt} />,
   Group: ({ children }) => <div>{children}</div>,
   Divider: () => <hr />,
+  Alert: ({ children, icon }) => (
+    <div role="alert">
+      {icon}
+      {children}
+    </div>
+  ),
   Modal: ({ children, opened, onClose, title }) =>
     opened ? (
       <div data-testid="modal">
@@ -206,6 +212,20 @@ describe('LoginForm', () => {
         fireEvent.click(screen.getByLabelText(/remember me/i));
         expect(screen.getByLabelText(/save password/i)).toBeInTheDocument();
       });
+    });
+
+    it('shows the password warning only while save password is selected', () => {
+      setupMocks();
+      renderLoginForm();
+
+      const warning = /password will be stored locally without encryption/i;
+      expect(screen.queryByText(warning)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByLabelText(/remember me/i));
+      fireEvent.click(screen.getByLabelText(/save password/i));
+      expect(screen.getByText(warning)).toBeInTheDocument();
+      expect(screen.getByRole('alert').querySelector('svg')).toBeInTheDocument();
+      fireEvent.click(screen.getByLabelText(/save password/i));
+      expect(screen.queryByText(warning)).not.toBeInTheDocument();
     });
 
     it('renders version info when version is available', () => {

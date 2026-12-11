@@ -535,13 +535,9 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
         flexDirection: 'column',
       }}
     >
-      {/* Brand: click anywhere to toggle collapse. The buttons inside have no
-          onClick of their own; their clicks bubble up to this row. */}
       <Group
-        onClick={toggleDrawer}
         wrap="nowrap"
         style={{
-          cursor: 'pointer',
           display: 'flex',
           alignItems: 'center',
           gap: 12,
@@ -553,22 +549,7 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
           whiteSpace: 'nowrap',
         }}
       >
-        {collapsed ? (
-          <Tooltip label="Expand sidebar" position="right" withArrow>
-            <UnstyledButton
-              className="sidebar-expand"
-              aria-label="Expand sidebar"
-            >
-              <img
-                className="sidebar-expand-logo"
-                width={30}
-                src={logo}
-                alt=""
-              />
-              <PanelLeftOpen className="sidebar-expand-icon" size={22} />
-            </UnstyledButton>
-          </Tooltip>
-        ) : (
+        {!collapsed && (
           <>
             <img width={30} src={logo} alt="Dispatcharr" />
             <Text
@@ -582,17 +563,29 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
             >
               Dispatcharr
             </Text>
-            <Tooltip label="Collapse sidebar" position="right" withArrow>
-              <ActionIcon
-                variant="subtle"
-                color="gray"
-                aria-label="Collapse sidebar"
-              >
-                <PanelLeftClose size={20} />
-              </ActionIcon>
-            </Tooltip>
           </>
         )}
+        <Tooltip
+          label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          position="right"
+          withArrow
+        >
+          <UnstyledButton
+            className={`sidebar-toggle${collapsed ? ' sidebar-toggle-collapsed' : ''}`}
+            onClick={toggleDrawer}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!collapsed}
+          >
+            {collapsed ? (
+              <>
+                <img className="sidebar-toggle-logo" width={30} src={logo} alt="" />
+                <PanelLeftOpen className="sidebar-toggle-expand" size={20} />
+              </>
+            ) : (
+              <PanelLeftClose size={20} style={{ opacity: 0.5 }} />
+            )}
+          </UnstyledButton>
+        </Tooltip>
       </Group>
 
       <SafeModeSidebar collapsed={collapsed} />

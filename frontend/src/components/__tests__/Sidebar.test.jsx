@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { BrowserRouter } from 'react-router-dom';
 import Sidebar from '../Sidebar';
 import useChannelsStore from '../../store/channels';
@@ -217,16 +219,22 @@ describe('Sidebar', () => {
     it('should hide brand name when collapsed', () => {
       renderSidebar({ collapsed: true });
       expect(screen.queryByText('Dispatcharr')).not.toBeInTheDocument();
+      const toggle = screen.getByRole('button', { name: 'Expand sidebar' });
+      expect(toggle.querySelector('img')).toHaveAttribute(
+        'src',
+        '/src/images/logo.png'
+      );
+      expect(toggle.querySelector('.sidebar-toggle-expand')).toBeInTheDocument();
     });
 
-    it('should toggle drawer when brand is clicked', () => {
+    it('does not toggle the expanded sidebar when the brand is clicked', () => {
       const toggleDrawer = vi.fn();
       renderSidebar({ toggleDrawer });
 
       const brand = screen.getByText('Dispatcharr').closest('div');
       fireEvent.click(brand);
 
-      expect(toggleDrawer).toHaveBeenCalledTimes(1);
+      expect(toggleDrawer).not.toHaveBeenCalled();
     });
 
     it('should toggle drawer once from the collapse button', () => {
@@ -251,6 +259,43 @@ describe('Sidebar', () => {
       expect(
         screen.queryByRole('button', { name: 'Collapse sidebar' })
       ).not.toBeInTheDocument();
+    });
+
+    it('keeps keyboard focus on the toggle in both states', async () => {
+      const user = userEvent.setup();
+      const StatefulSidebar = () => {
+        const [collapsed, setCollapsed] = useState(false);
+        return (
+          <Sidebar
+            collapsed={collapsed}
+            toggleDrawer={() => setCollapsed((value) => !value)}
+            drawerWidth={250}
+            miniDrawerWidth={80}
+          />
+        );
+      };
+
+      render(
+        <BrowserRouter>
+          <StatefulSidebar />
+        </BrowserRouter>
+      );
+
+      const toggle = screen.getByRole('button', { name: 'Collapse sidebar' });
+      toggle.focus();
+      await user.keyboard('{Enter}');
+      expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBe(
+        toggle
+      );
+      expect(toggle).toHaveFocus();
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+      await user.keyboard(' ');
+      expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBe(
+        toggle
+      );
+      expect(toggle).toHaveFocus();
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
     });
   });
 
