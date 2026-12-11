@@ -1347,6 +1347,33 @@ class GenerateM3UCatchupExtinfTests(OutputEndpointTestMixin, TestCase):
         self.assertNotIn("catchup=", content)
         self.assertNotIn("catchup-timezone=", content)
 
+    def test_plain_m3u_advertises_standard_catchup_with_proxied_live_url(self):
+        from apps.channels.models import ChannelStream, Stream
+        from apps.m3u.models import M3UAccount
+        from apps.output.views import generate_m3u
+
+        live_url = "https://provider.example/live/619.m3u8"
+        replay_url = "https://provider.example/catchup/iptv/619.m3u8?utc={utc}"
+        account = M3UAccount.objects.create(name="Standard archive", server_url="https://provider.example")
+        stream = Stream.objects.create(
+            name="Archive",
+            url=live_url,
+            m3u_account=account,
+            custom_properties={
+                "catchup": "default",
+                "catchup-days": "7",
+                "catchup-source": replay_url,
+            },
+        )
+        ChannelStream.objects.create(channel=self.channel, stream=stream, order=0)
+
+        request = self.factory.get("/output/m3u")
+        content = _response_text(generate_m3u(request, None, None))
+
+        self.assertIn(f'catchup="default" catchup-days="7" catchup-source="{replay_url}"', content)
+        self.assertIn(f"/proxy/ts/stream/{self.channel.uuid}", content)
+        self.assertNotIn(live_url, content)
+
     def test_plain_m3u_advertises_catchup_for_drm_passthrough(self):
         from apps.output.views import generate_m3u
 
