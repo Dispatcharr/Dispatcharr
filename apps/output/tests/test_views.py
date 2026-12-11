@@ -1260,6 +1260,78 @@ class XcLiveCategoriesProfileUserLevelTests(OutputEndpointTestMixin, TestCase):
         )
 
 
+class XcLiveCategoriesSortOrderTests(OutputEndpointTestMixin, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.user = User.objects.create_user(
+            username=f"xc-order-{uuid4().hex[:8]}",
+            password="pass",
+            user_level=10,
+        )
+
+    def test_explicit_group_order_precedes_channel_number_order(self):
+        low_number = ChannelGroup.objects.create(
+            name="Low Number", sort_order=20
+        )
+        high_number = ChannelGroup.objects.create(
+            name="High Number", sort_order=10
+        )
+        default_order = ChannelGroup.objects.create(name="Default Order")
+        Channel.objects.create(
+            name="Channel 1", channel_number=1, channel_group=low_number
+        )
+        Channel.objects.create(
+            name="Channel 50", channel_number=50, channel_group=high_number
+        )
+        Channel.objects.create(
+            name="Channel 100", channel_number=100, channel_group=default_order
+        )
+
+        categories = xc_get_live_categories(self.user)
+
+        self.assertEqual(
+            [category["category_name"] for category in categories],
+            ["High Number", "Low Number", "Default Order"],
+        )
+
+    def test_groups_without_explicit_order_keep_channel_number_order(self):
+        later = ChannelGroup.objects.create(name="Later")
+        earlier = ChannelGroup.objects.create(name="Earlier")
+        Channel.objects.create(name="Channel 20", channel_number=20, channel_group=later)
+        Channel.objects.create(name="Channel 5", channel_number=5, channel_group=earlier)
+
+        categories = xc_get_live_categories(self.user)
+
+        self.assertEqual(
+            [category["category_name"] for category in categories],
+            ["Earlier", "Later"],
+        )
+
+
+    def test_category_export_query_count_stays_constant_for_profile_user(self):
+        profile = self._create_isolated_profile("xc-query-count")
+        self.user.user_level = 1
+        self.user.channel_profiles.add(profile)
+
+        group = ChannelGroup.objects.create(name="First group", sort_order=0)
+        self._add_channel_to_profile(
+            profile, group, name="First channel", channel_number=1
+        )
+        with self.assertNumQueries(1):
+            self.assertEqual(len(xc_get_live_categories(self.user)), 1)
+
+        for index in range(2, 22):
+            group = ChannelGroup.objects.create(
+                name=f"Group {index}", sort_order=index
+            )
+            self._add_channel_to_profile(
+                profile, group, name=f"Channel {index}", channel_number=index
+            )
+
+        with self.assertNumQueries(1):
+            self.assertEqual(len(xc_get_live_categories(self.user)), 21)
+
+
 class XcLiveStreamsCatchupAdvertisingTests(TestCase):
     """XC live streams omit tv_archive when catchup is disabled for the user."""
 
