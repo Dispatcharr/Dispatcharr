@@ -109,6 +109,26 @@ def _direct_m3u_provider_url(streams, allowed_m3u_profiles):
         return (stream.url, *_catchup(stream, stream.m3u_account))
     return None, False, 0
 
+def _drm_catchup_attributes(drm):
+    live_url, _, properties = drm
+    source = properties.get("catchup-source")
+    if properties.get("catchup") != "default" or not isinstance(source, str):
+        return ""
+    if "{utc}" not in source or any(char.isspace() or char == '"' for char in source):
+        return ""
+
+    try:
+        replay = urlparse(source)
+        live = urlparse(live_url)
+        days = int(properties.get("catchup-days", 0))
+    except (TypeError, ValueError):
+        return ""
+    if days <= 0 or (replay.scheme, replay.netloc) != (live.scheme, live.netloc):
+        return ""
+
+    return f'catchup="default" catchup-days="{days}" catchup-source="{source}" '
+
+
 def m3u_endpoint(request, profile_name=None, user=None):
     logger.debug("m3u_endpoint called: method=%s, profile=%s", request.method, profile_name)
     if not network_access_allowed(request, "M3U_EPG"):
@@ -393,7 +413,9 @@ def generate_m3u(request, profile_name=None, user=None):
         # provider URL, channel rollup for /live/ (same as XC tv_archive),
         # nothing for the proxy fallback.
         catchup_attrs = ""
-        if catchup_allowed and drm is None:
+        if catchup_allowed and drm is not None and not is_xc_request:
+            catchup_attrs = _drm_catchup_attributes(drm)
+        elif catchup_allowed and drm is None:
             catchup_days = 0
             if use_direct_urls:
                 if direct_provider_url and direct_stream_is_catchup:
@@ -441,7 +463,7 @@ def generate_m3u(request, profile_name=None, user=None):
             stream_url = f"{_stream_url_prefix}{channel.uuid}{proxy_qs_suffix}"
 
         if drm is not None:
-            stream_url, directives = drm
+            stream_url, directives, _ = drm
             extinf_line += "\n".join(directives) + "\n"
         m3u_lines.append(extinf_line + stream_url + "\n")
 
