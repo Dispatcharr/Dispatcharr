@@ -1347,6 +1347,28 @@ class GenerateM3UCatchupExtinfTests(OutputEndpointTestMixin, TestCase):
         self.assertNotIn("catchup=", content)
         self.assertNotIn("catchup-timezone=", content)
 
+    def test_plain_m3u_advertises_catchup_for_drm_passthrough(self):
+        from apps.output.views import generate_m3u
+
+        live_url = "https://provider.example/live/mpd/619"
+        replay_url = "https://provider.example/catchup/iptv/619.mpd?utc={utc}"
+        directive = "#KODIPROP:inputstream.adaptive.manifest_type=mpd"
+        drm = (live_url, [directive], {
+            "catchup": "default",
+            "catchup-days": "7",
+            "catchup-source": replay_url,
+        })
+        request = self.factory.get("/output/m3u")
+        with (
+            patch("apps.output.views.drm_default_profile") as profile,
+            patch("apps.output.views.drm_source", return_value=drm),
+        ):
+            profile.return_value.pk = 1
+            content = _response_text(generate_m3u(request, None, None))
+
+        self.assertIn(f'catchup="default" catchup-days="7" catchup-source="{replay_url}"', content)
+        self.assertIn(f"{directive}\n{live_url}\n", content)
+
     def test_catchup_omitted_when_channel_is_not_catchup(self):
         from apps.output.views import generate_m3u
 

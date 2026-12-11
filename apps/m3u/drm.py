@@ -15,7 +15,7 @@ def drm_default_profile():
 
 
 def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=None):
-    """Return the provider URL and player directives for the selected source."""
+    """Return the provider URL, player directives, and metadata for the selected source."""
     if default_profile is None:
         return None
     profile = channel.effective_stream_profile_obj or default_profile
@@ -57,6 +57,6 @@ def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=No
             "#KODIPROP:inputstream.adaptive.license_",
             "#KODIPROP:inputstream.adaptive.drm",
         )) for line in directives):
-            return url, directives
+            return url, directives, properties
         return None
     return None
