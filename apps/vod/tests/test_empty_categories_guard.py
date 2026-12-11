@@ -58,6 +58,29 @@ class EmptyVODCategoriesGuardTests(TransactionTestCase):
         )
         return account, category, relation
 
+    @patch("apps.m3u.tasks.send_m3u_update")
+    @patch("apps.vod.tasks.cleanup_orphaned_vod_content")
+    @patch("apps.vod.tasks.XtreamCodesClient")
+    def test_queued_refresh_rechecks_disabled_vod_without_changing_data(
+        self, client, cleanup, notify,
+    ):
+        account, _category, relation = self._setup_xc_account_with_movie_category()
+        M3UAccount.objects.filter(pk=account.pk).update(
+            custom_properties={"enable_vod": False}
+        )
+
+        result = refresh_vod_content(account.id)
+
+        self.assertEqual(result, "VOD refresh skipped: VOD scanning is disabled")
+        client.assert_not_called()
+        cleanup.assert_not_called()
+        notify.assert_not_called()
+        self.assertTrue(
+            M3UVODCategoryRelation.objects.filter(pk=relation.pk, enabled=True).exists()
+        )
+        account.refresh_from_db()
+        self.assertEqual(account.custom_properties, {"enable_vod": False})
+
     def test_empty_movie_categories_with_existing_relations_aborts(self):
         account, _category, _relation = self._setup_xc_account_with_movie_category()
         client = MagicMock()
@@ -127,6 +150,8 @@ class EmptyVODCategoriesGuardTests(TransactionTestCase):
         mock_cleanup, _mock_ws, mock_batch_create,
     ):
         account, category, relation = self._setup_xc_account_with_movie_category()
+        mock_refresh_movies.return_value = 1
+        mock_refresh_series.return_value = 0
         mock_client = MagicMock()
         mock_client.get_vod_categories.return_value = [
             {"category_id": "1", "category_name": "NETFLIX MOVIES"},
@@ -142,6 +167,9 @@ class EmptyVODCategoriesGuardTests(TransactionTestCase):
         mock_refresh_movies.assert_called_once()
         mock_refresh_series.assert_called_once()
         mock_cleanup.assert_called_once()
+        account.refresh_from_db()
+        self.assertEqual(account.custom_properties["vod_catalog_counts"]["movies"]["provider_total"], 1)
+        self.assertIn("vod_seconds", account.custom_properties["refresh_timings"])
         self.assertTrue(
             M3UVODCategoryRelation.objects.filter(pk=relation.pk, enabled=True).exists()
         )
