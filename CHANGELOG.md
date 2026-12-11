@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Sidebar collapse controls are easier to find.** A button beside the Dispatcharr name collapses the sidebar, and the logo shows an expand icon on hover or keyboard focus when collapsed. (Closes #1646) - Thanks [@nick4810](https://github.com/nick4810)
 - **Outbound provider and API requests send explicit Accept headers.** M3U and XMLTV refreshes advertise the playlist and EPG types Dispatcharr can parse. Xtream Codes, Schedules Direct, artwork/IP lookups, and Dispatcharr's shared HTTP helper prefer `application/json` (or `image/*` for posters and the image proxy). Recording poster URL checks send `image/*` plus the Dispatcharr User-Agent. Plugin repo manifests request JSON; managed plugin ZIP downloads advertise `application/zip` (with `application/octet-stream` fallback). Live HTTP streamer and timeshift advertise MPEG-TS only; the HLS proxy advertises playlists and segments; stream validation picks based on the URL; VOD advertises generic media types. Every list of media types keeps a low-priority `*/*` fallback so odd providers still work, instead of relying on the library default alone. Schedules Direct GET and HEAD requests also stop sending a `Content-Type` header, since they have no body.
 - **Intel GPU startup checks no longer advertise QSV on pre-Gen12 hardware.** QSV is reported for Gen12+/Arc only (oneVPL / `libmfx-gen`). Gen8-Gen11, including Coffee Lake and Skylake, are pointed at iHD VAAPI instead of i965. Xeon iGPUs are no longer treated as Xe. (See #2002)
 - **Experimental ingest buffer detection defaults to on.** Fresh installs and missing proxy settings get the PTS/PCR path without flipping the switch. Installs that already saved the setting keep that value.
@@ -41,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The saved-password warning no longer overlaps the Login button.** The warning now appears in a red alert that expands to fit its text. - Thanks [@nick4810](https://github.com/nick4810)
 - **Stream previews can be reopened while their channel is shutting down.** Reopening a stream preview while it is still running no longer fails with a 503. That includes the shutdown delay, and a zero delay: the preview keeps its provider connection until the channel actually stops. A preview no longer logs an invalid UUID error for each system event. Stream previews are still not recorded in the system event history. A preview whose stream fails no longer logs `Stream is not a channel` as an error. (Fixes #1960)
 - **VOD refreshes no longer overlap for the same account.** Duplicate refreshes are skipped while an account's VOD scan is running. M3U and VOD refresh locks also use owner tokens to avoid releasing a successor's lock. (Closes #2072)
 - **Xtream Codes refreshes no longer start profile and playlist requests together.** Profile refresh follows live refresh and precedes automatic VOD refresh. Transient provider 404 and 429 responses are retried with bounded delays. (Closes #1994)
