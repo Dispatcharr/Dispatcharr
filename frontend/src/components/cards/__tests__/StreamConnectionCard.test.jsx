@@ -86,9 +86,18 @@ vi.mock('../../LazyLogo.jsx', () => ({
 
 // ── Mantine core ──────────────────────────────────────────────────────────────
 vi.mock('@mantine/core', () => ({
-  ActionIcon: ({ children, onClick, color, disabled }) => (
+  ActionIcon: ({
+    children,
+    onClick,
+    color,
+    disabled,
+    'aria-label': ariaLabel,
+    'aria-expanded': ariaExpanded,
+  }) => (
     <button
       data-testid="action-icon"
+      aria-label={ariaLabel}
+      aria-expanded={ariaExpanded}
       data-color={color}
       onClick={onClick}
       disabled={disabled}
@@ -101,8 +110,8 @@ vi.mock('@mantine/core', () => ({
       {children}
     </span>
   ),
-  Box: ({ children, style, pos }) => (
-    <div style={style} data-pos={pos}>
+  Box: ({ children, style, pos, 'data-testid': testId }) => (
+    <div style={style} data-pos={pos} data-testid={testId}>
       {children}
     </div>
   ),
@@ -112,7 +121,11 @@ vi.mock('@mantine/core', () => ({
     </div>
   ),
   Center: ({ children }) => <div data-testid="center">{children}</div>,
-  Group: ({ children }) => <div data-testid="group">{children}</div>,
+  Group: ({ children, onClick }) => (
+    <div data-testid="group" onClick={onClick}>
+      {children}
+    </div>
+  ),
   Progress: ({ value, size, color }) => (
     <div
       data-testid="progress"
@@ -420,6 +433,71 @@ describe('StreamConnectionCard', () => {
     });
   });
 
+  // ── Client list collapse / scroll ──────────────────────────────────────────
+
+  describe('client list', () => {
+    const manyClients = (n) =>
+      Array.from({ length: n }, (_, i) => ({
+        client_id: `client-${i}`,
+        channel: { channel_id: 'ch-uuid-1', uuid: 'ch-uuid-1' },
+        ip_address: `10.0.0.${i}`,
+        user_id: i % 2 === 0 ? '1' : '2',
+        connected_at: Date.now() / 1000 - 60,
+        streams: [],
+      }));
+
+    it('shows the client count and unique user count in the header', () => {
+      render(
+        <StreamConnectionCard {...defaultProps({ clients: manyClients(4) })} />
+      );
+      expect(screen.getByText('Clients (4)')).toBeInTheDocument();
+      expect(screen.getByText('2 users')).toBeInTheDocument();
+    });
+
+    it('counts clients without a user as one anonymous user', () => {
+      render(<StreamConnectionCard {...defaultProps()} />);
+      expect(screen.getByText('Clients (1)')).toBeInTheDocument();
+      expect(screen.getByText('1 user')).toBeInTheDocument();
+    });
+
+    it('is expanded and scrollable when there are few clients', () => {
+      render(
+        <StreamConnectionCard {...defaultProps({ clients: manyClients(3) })} />
+      );
+      const area = screen.getByTestId('clients-scroll-area');
+      expect(area.style.overflowY).toBe('auto');
+      expect(area.style.maxHeight).toBeTruthy();
+      expect(screen.getByTestId('custom-table')).toBeInTheDocument();
+    });
+
+    it('starts collapsed when there are many clients', () => {
+      render(
+        <StreamConnectionCard {...defaultProps({ clients: manyClients(4) })} />
+      );
+      expect(screen.queryByTestId('custom-table')).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Expand clients')).toHaveAttribute(
+        'aria-expanded',
+        'false'
+      );
+    });
+
+    it('expands and collapses when the header is toggled', () => {
+      render(
+        <StreamConnectionCard {...defaultProps({ clients: manyClients(4) })} />
+      );
+      fireEvent.click(screen.getByLabelText('Expand clients'));
+      expect(screen.getByTestId('custom-table')).toBeInTheDocument();
+      fireEvent.click(screen.getByLabelText('Collapse clients'));
+      expect(screen.queryByTestId('custom-table')).not.toBeInTheDocument();
+    });
+
+    it('lets the user collapse a list that started expanded', () => {
+      render(<StreamConnectionCard {...defaultProps()} />);
+      fireEvent.click(screen.getByLabelText('Collapse clients'));
+      expect(screen.queryByTestId('custom-table')).not.toBeInTheDocument();
+    });
+  });
+
   // ── Long names (#1981) ─────────────────────────────────────────────────────
 
   describe('long names', () => {
@@ -638,8 +716,9 @@ describe('StreamConnectionCard', () => {
         .closest('button');
       fireEvent.click(chevronBtn);
       expect(screen.getByText('Daily news broadcast.')).toBeInTheDocument();
+      // The program chevron renders before the clients-list chevron.
       const chevronDownBtn = screen
-        .getByTestId('icon-chevron-down')
+        .getAllByTestId('icon-chevron-down')[0]
         .closest('button');
       fireEvent.click(chevronDownBtn);
       expect(

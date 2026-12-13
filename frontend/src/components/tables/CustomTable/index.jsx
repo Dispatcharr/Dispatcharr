@@ -563,7 +563,8 @@ const useTable = ({
       expandedRowRenderer,
       setSelectedTableIds,
       handleRowClickRef,
-      headerPinned,
+      // An explicit per-table option wins over the user's global preference.
+      headerPinned: options.headerPinned ?? headerPinned,
       setHeaderPinned,
       tableSize,
       setTableSize,
