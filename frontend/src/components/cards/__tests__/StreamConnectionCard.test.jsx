@@ -142,9 +142,11 @@ vi.mock('@mantine/core', () => ({
     </select>
   ),
   Stack: ({ children }) => <div data-testid="stack">{children}</div>,
-  Text: ({ children, size, c, fw, style }) => (
+  Text: ({ children, size, c, fw, style, lineClamp, truncate }) => (
     <span
       data-testid="text"
+      data-line-clamp={lineClamp}
+      data-truncate={truncate ? 'true' : undefined}
       data-size={size}
       data-color={c}
       data-fw={fw}
@@ -415,6 +417,61 @@ describe('StreamConnectionCard', () => {
         />
       );
       expect(screen.getByText('Unknown M3U Profile')).toBeInTheDocument();
+    });
+  });
+
+  // ── Long names (#1981) ─────────────────────────────────────────────────────
+
+  describe('long names', () => {
+    const longName =
+      'UEFANL | Germany vs Netherlands | Nov 16 @ 19:45 GMT | Extra long event title';
+    const longProfile =
+      'Secondary (DIR) - 1st Account - Very Long Profile Name';
+
+    it('clamps a long channel name and exposes the full text in a tooltip', () => {
+      render(
+        <StreamConnectionCard
+          {...defaultProps({ channel: makeChannel({ name: longName }) })}
+        />
+      );
+      const name = screen.getByText(longName);
+      expect(name).toHaveAttribute('data-line-clamp', '2');
+      expect(name.closest('[data-tooltip]')).toHaveAttribute(
+        'data-tooltip',
+        longName
+      );
+    });
+
+    it('truncates a long M3U profile name and exposes it in a tooltip', () => {
+      render(
+        <StreamConnectionCard
+          {...defaultProps({
+            channel: makeChannel({ m3u_profile: { name: longProfile } }),
+          })}
+        />
+      );
+      const profile = screen.getByText(longProfile);
+      expect(profile).toHaveAttribute('data-truncate', 'true');
+      expect(profile.closest('[data-tooltip]')).toHaveAttribute(
+        'data-tooltip',
+        `Current M3U Profile: ${longProfile}`
+      );
+    });
+
+    it('truncates a long stream profile name and exposes it in a tooltip', () => {
+      render(
+        <StreamConnectionCard
+          {...defaultProps({
+            channel: makeChannel({ stream_profile: { name: longProfile } }),
+          })}
+        />
+      );
+      const profile = screen.getByText(longProfile);
+      expect(profile).toHaveAttribute('data-truncate', 'true');
+      expect(profile.closest('[data-tooltip]')).toHaveAttribute(
+        'data-tooltip',
+        `Active Stream Profile: ${longProfile}`
+      );
     });
   });
 

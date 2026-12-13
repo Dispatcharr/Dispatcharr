@@ -57,6 +57,9 @@ import {
 import useVideoStore from '../../store/useVideoStore';
 import { buildLiveStreamUrl } from '../../utils/components/FloatingVideoUtils.js';
 
+// Max width of the right-hand Stream/M3U profile column on the card header.
+const PROFILE_COLUMN_WIDTH = 180;
+
 // Create a separate component for each channel card to properly handle the hook
 const StreamConnectionCard = ({
   channel,
@@ -600,28 +603,49 @@ const StreamConnectionCard = ({
         </Group>
 
         {/* Stream Profile on right - absolutely positioned */}
-        <Box pos="absolute" top={65} right={16} style={{ zIndex: 1 }}>
-          <Tooltip label="Active Stream Profile">
-            <Group gap={5}>
-              <Video size="18" />
-              {streamProfileName}
+        <Box
+          pos="absolute"
+          top={65}
+          right={16}
+          maw={PROFILE_COLUMN_WIDTH}
+          style={{ zIndex: 1 }}
+        >
+          <Tooltip label={`Active Stream Profile: ${streamProfileName}`}>
+            <Group gap={5} wrap="nowrap">
+              <Video size="18" style={{ flexShrink: 0 }} />
+              <Text size="sm" truncate>
+                {streamProfileName}
+              </Text>
             </Group>
           </Tooltip>
         </Box>
 
         {/* M3U Profile on right - absolutely positioned */}
-        <Box pos="absolute" top={95} right={16} style={{ zIndex: 1 }}>
-          <Group gap={5}>
-            <HardDriveUpload size="18" />
-            <Tooltip label="Current M3U Profile">
-              <Text size="xs">{m3uProfileName}</Text>
-            </Tooltip>
-          </Group>
+        <Box
+          pos="absolute"
+          top={95}
+          right={16}
+          maw={PROFILE_COLUMN_WIDTH}
+          style={{ zIndex: 1 }}
+        >
+          <Tooltip label={`Current M3U Profile: ${m3uProfileName}`}>
+            <Group gap={5} wrap="nowrap">
+              <HardDriveUpload size="18" style={{ flexShrink: 0 }} />
+              <Text size="xs" truncate>
+                {m3uProfileName}
+              </Text>
+            </Group>
+          </Tooltip>
         </Box>
 
         {/* Channel Name on left */}
-        <Box mt={4}>
-          <Text fw={500}>{channelName}</Text>
+        {/* Reserve the profile column's width so the name never runs under it */}
+        <Box mt={4} pr={PROFILE_COLUMN_WIDTH + 8}>
+          <Tooltip label={channelName} multiline maw={400} openDelay={300}>
+            <Text fw={500} lineClamp={2} style={{ wordBreak: 'break-word' }}>
+              {channelName}
+            </Text>
+          </Tooltip>
         </Box>
 
         {/* Display current program on its own line */}
