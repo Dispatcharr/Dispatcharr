@@ -111,11 +111,6 @@ def stop_timeshift_client(redis_client, stats_channel_id, client_id):
         _unregister_stats_client(redis_client, stats_channel_id, client_id)
         _cleanup_all_stream_generations(redis_client, client_id)
         _finalize_playback_session_auth(redis_client, client_id)
-        try:
-            from apps.timeshift.views import _superseded_pool_key
-            redis_client.delete(_superseded_pool_key(client_id))
-        except Exception:
-            pass
     except Exception as exc:
         logger.error(
             "Timeshift admin stop failed for %s on %s: %s",
