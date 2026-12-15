@@ -27,7 +27,6 @@ from apps.channels.dvr_ts import (
     video_entries,
 )
 from apps.channels.tests.test_dvr_remux_recovery import (
-    _capture_joined_clips,
     _ff,
     _freeze_pmt,
     _have_ffmpeg,
@@ -418,18 +417,40 @@ class ScanSegmentTests(SimpleTestCase):
         self.assertEqual(scan.tail[pid], Shape("ac3", 6, 48000))
 
     def test_a_splice_inside_a_segment_shows_at_its_two_ends(self):
+        """Head and tail disagree when one file holds both codecs under one PMT.
+
+        Current FFmpeg cuts HLS on a discontinuity, so a joined capture no
+        longer leaves this splice inside a segment. Build the mixed file
+        directly: AC-3 frames, then AAC frames under the AC-3 program map.
+        The AAC half is slightly longer so a mid-file split lands on the splice
+        (the tail window reports the first frame it sees).
+        """
         with tempfile.TemporaryDirectory() as tmp:
-            pl = _capture_joined_clips(Path(tmp) / "swap", [("ac3", 6, 10), ("aac", 2, 10)])
-            scans = [
-                scan_segment(str(p)) for p in sorted(pl.parent.glob("seg_*.ts"))
-            ]
-        mixed = [s for s in scans if s.head != s.tail]
-        self.assertEqual(len(mixed), 1)
-        pid = next(iter(mixed[0].head))
-        self.assertEqual(mixed[0].head[pid].codec, "ac3")
-        self.assertEqual(mixed[0].tail[pid].codec, "aac")
-        # Every segment carries the first clip's label.
-        self.assertEqual(len({s.pmt.entries for s in scans}), 1)
+            root = Path(tmp)
+            parts = []
+            for name, codec, channels, seconds in (
+                ("ac3.ts", "ac3", 6, 4),
+                ("aac.ts", "aac", 2, 5),
+            ):
+                path = root / name
+                result = _ff([
+                    "-f", "lavfi", "-i", "testsrc2=rate=25:size=64x64",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                    "-t", str(seconds), "-c:v", "libx264", "-preset", "ultrafast",
+                    "-g", "25", "-c:a", codec, "-ac", str(channels), "-b:a", "192k",
+                    "-f", "mpegts", str(path),
+                ])
+                self.assertEqual(result.returncode, 0, result.stderr[-300:])
+                parts.append(path)
+            self.assertGreater(parts[1].stat().st_size, parts[0].stat().st_size)
+            _freeze_pmt([parts[1]], parts[0])
+            mixed = root / "mixed.ts"
+            mixed.write_bytes(parts[0].read_bytes() + parts[1].read_bytes())
+            scan = scan_segment(str(mixed))
+        pid = audio_entries(scan.pmt)[0].pid
+        self.assertEqual(scan.head[pid].codec, "ac3")
+        self.assertEqual(scan.tail[pid].codec, "aac")
+        self.assertNotEqual(scan.head, scan.tail)
 
     def test_a_track_with_no_frames_reads_as_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
