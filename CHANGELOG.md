@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **New Client Buffer defaults to 6 seconds** (was 5). Existing saved proxy settings are unchanged.
 - **System Events formats experimental buffering context fields.** `channel_buffering` details show **Speed**, **Empty for**, and **Since last buffering** with units instead of raw keys.
 - **Program details show guide dates in your date format.** **Original Air** and **First aired** follow Settings → UI Settings → Date format instead of showing the stored guide value, such as `20240111000000` or `20060112060000 +0000`.
+- Dependency updates:
+  - `Django` 6.0.10 → 6.0.11 (security patch; see Security section). Still not upgrading to 6.1.x: `django-celery-beat` 2.9.0 still requires `Django<6.1`.
+  - `rapidfuzz` 3.14.6 → 3.14.7
+  - `lxml` 6.1.3 → 6.2.1
 
 ### Fixed
 
@@ -71,6 +75,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Schedules Direct credential fingerprints are now keyed.** Fingerprints used for authentication lockouts and cached tokens are protected with the application secret rather than a plain hash. Existing lockouts are upgraded without retrying rejected credentials; cached tokens are refreshed as needed. Reported by [@PiratesIRC](https://github.com/PiratesIRC).
 - **OpenAPI schema requests no longer retain unbounded cached results.** Requests with language or version parameters are served without caching, and completed in-process builds are released after waiting requests receive their results. Schema requests are limited to 50 per minute per client IP. Reported by [@PiratesIRC](https://github.com/PiratesIRC).
 - **The plugin list API no longer returns stored settings to Standard users.** This changes the API response, not the frontend. Other plugin list fields and administrator responses are unchanged. Reported by [@PiratesIRC](https://github.com/PiratesIRC).
+- Updated `Django` 6.0.10 → 6.0.11, resolving the following CVEs:
+  - **CVE-2026-124827**: Server-side file-write via `RasterField` assignment (high).
+  - **CVE-2026-132092**: Potential SQL injection in `range` and `in` lookups (high).
+  - **CVE-2026-115868**: Potential cross-site scripting vulnerability in `truncatechars_html` (moderate).
+  - **CVE-2026-125673**: Potential cache poisoning via dot segments in request paths (low).
+  - **CVE-2026-119642**: Information leakage in admin changelist via "pk" alias for `OneToOneField` (low).
+  - **CVE-2026-127929**: Information leakage in admin changelist via reverse relations (low).
+  - **CVE-2026-132809**: Heap buffer overflow in `OGRGeometry.wkb` (low).
 
 ## [0.34.1] - 2026-11-17
 
