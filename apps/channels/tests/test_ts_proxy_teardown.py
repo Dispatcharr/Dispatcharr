@@ -444,11 +444,11 @@ class StopChannelTeardownTests(TestCase):
         server.release_ownership = MagicMock()
         return server
 
-    @patch.object(ProxyServer, "_spawn_channel_stop_event")
+    @patch.object(ProxyServer, "_log_channel_stop_event")
     @patch.object(ProxyServer, "_clean_redis_keys")
     @patch.object(ProxyServer, "_stop_local_stream_activity")
     def test_stop_channel_cleans_redis_before_blocking_local_stop(
-        self, mock_stop_local, mock_clean_redis, mock_spawn_event
+        self, mock_stop_local, mock_clean_redis, mock_stop_event
     ):
         server = self._make_server()
         call_order = []
@@ -465,13 +465,13 @@ class StopChannelTeardownTests(TestCase):
         server.stop_channel(CHANNEL_ID)
 
         self.assertEqual(call_order, ["redis", "local"])
-        mock_spawn_event.assert_called_once_with(None)
+        mock_stop_event.assert_called_once_with(None)
 
-    @patch.object(ProxyServer, "_spawn_channel_stop_event")
+    @patch.object(ProxyServer, "_log_channel_stop_event")
     @patch.object(ProxyServer, "_clean_redis_keys")
     @patch.object(ProxyServer, "_stop_local_stream_activity", side_effect=RuntimeError("boom"))
     def test_stop_channel_cleans_redis_in_finally_when_local_stop_fails(
-        self, mock_stop_local, mock_clean_redis, mock_spawn_event
+        self, mock_stop_local, mock_clean_redis, mock_stop_event
     ):
         server = self._make_server()
 
@@ -479,14 +479,14 @@ class StopChannelTeardownTests(TestCase):
 
         self.assertFalse(result)
         mock_clean_redis.assert_called_once_with(CHANNEL_ID)
-        mock_spawn_event.assert_not_called()
+        mock_stop_event.assert_not_called()
         self.assertNotIn(CHANNEL_ID, server._stopping_channels)
 
-    @patch.object(ProxyServer, "_spawn_channel_stop_event")
+    @patch.object(ProxyServer, "_log_channel_stop_event")
     @patch.object(ProxyServer, "_clean_redis_keys")
     @patch.object(ProxyServer, "_stop_local_stream_activity")
     def test_stop_channel_owner_releases_after_redis_cleanup(
-        self, mock_stop_local, mock_clean_redis, mock_spawn_event
+        self, mock_stop_local, mock_clean_redis, mock_stop_event
     ):
         server = self._make_server()
         server.am_i_owner.return_value = True
@@ -511,7 +511,7 @@ class StopChannelTeardownTests(TestCase):
 
         self.assertEqual(call_order, ["redis", "release", "local"])
         server._collect_channel_stop_event_data.assert_called_once_with(CHANNEL_ID)
-        mock_spawn_event.assert_called_once_with(stop_data)
+        mock_stop_event.assert_called_once_with(stop_data)
 
 
 class CleanRedisKeysOrderTests(TestCase):

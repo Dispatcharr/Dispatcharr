@@ -1,3 +1,4 @@
+import copy
 import json
 import redis
 import logging
@@ -5,6 +6,7 @@ import time
 import os
 import threading
 import uuid
+from collections import namedtuple
 from pathlib import Path
 import re
 
@@ -1045,9 +1047,209 @@ def _dispatch_system_event_integrations(
         _run()
 
 
+_SystemEvent = namedtuple("_SystemEvent", "event_type channel_id channel_name details")
+
+# Upper bound on events waiting for the writer. Far above any real burst; it only
+# fills when the database has stalled, and then new events are dropped, not queued
+# without limit.
+_SYSTEM_EVENT_QUEUE_SIZE = 1000
+# Events written per round of database work when a burst has queued up.
+_SYSTEM_EVENT_BATCH_SIZE = 50
+_SYSTEM_EVENT_DROP_LOG_INTERVAL = 10.0
+
+
+def _system_events_use_gevent_writer():
+    """True where a queued system event will actually be written (uWSGI gevent workers).
+
+    Celery workers can inherit gevent patching without a running hub, so a
+    greenlet queued there would never run. Tests and management commands are not
+    patched at all. Both write inline.
+    """
+    return _is_gevent_monkey_patched() and not _is_celery_worker_context()
+
+
+class _SystemEventWriter:
+    """One greenlet per process that persists queued system events.
+
+    Bounded on purpose. A single writer holds at most one pooled DB connection,
+    and only while it is writing, so a burst of events cannot compete with
+    request handlers for the small per-worker connection pool the way one
+    spawned greenlet per event would. Events are written in the order they were
+    logged, and events that pile up while a write is in flight go out together.
+    """
+
+    def __init__(self):
+        self._pid = None
+        self._queue = None
+        self._greenlet = None
+        self._dropped = 0
+        self._last_drop_log = None
+
+    def submit(self, event):
+        """Queue an event for the writer without touching the database."""
+        import gevent.queue
+
+        queue = self._ensure_running()
+        try:
+            queue.put_nowait(event)
+        except gevent.queue.Full:
+            self._note_dropped()
+
+    def _ensure_running(self):
+        import gevent
+        import gevent.queue
+
+        pid = os.getpid()
+        if self._queue is None or self._pid != pid:
+            # First use, or a forked worker: the parent's queue and greenlet do
+            # not run in this process.
+            self._queue = gevent.queue.Queue(maxsize=_SYSTEM_EVENT_QUEUE_SIZE)
+            self._greenlet = None
+            self._pid = pid
+        if self._greenlet is None or self._greenlet.dead:
+            self._greenlet = gevent.spawn(self._run, self._queue)
+        return self._queue
+
+    def _note_dropped(self):
+        self._dropped += 1
+        now = time.monotonic()
+        if (
+            self._last_drop_log is None
+            or now - self._last_drop_log >= _SYSTEM_EVENT_DROP_LOG_INTERVAL
+        ):
+            logger.warning(
+                "System event queue is full (%d); dropped %d event(s)",
+                _SYSTEM_EVENT_QUEUE_SIZE,
+                self._dropped,
+            )
+            self._dropped = 0
+            self._last_drop_log = now
+
+    @staticmethod
+    def _run(queue):
+        import gevent.queue
+
+        while True:
+            batch = [queue.get()]
+            while len(batch) < _SYSTEM_EVENT_BATCH_SIZE:
+                try:
+                    batch.append(queue.get_nowait())
+                except gevent.queue.Empty:
+                    break
+            try:
+                _write_system_events(batch)
+            except Exception:
+                # _write_system_events already contains database errors. This
+                # only guarantees that nothing can end the writer.
+                logger.exception("System event writer failed")
+
+
+_system_event_writer = _SystemEventWriter()
+
+
+def _insert_system_events(events):
+    """Insert events and return the ones that were stored.
+
+    A batch goes in with one statement. If that fails, events are retried one at
+    a time so a single malformed event (bad UUID, detail that is not JSON) does
+    not cost the rest of its batch.
+    """
+    from core.models import SystemEvent
+
+    def _row(event):
+        return SystemEvent(
+            event_type=event.event_type,
+            channel_id=event.channel_id,
+            channel_name=event.channel_name,
+            details=event.details,
+        )
+
+    if len(events) > 1:
+        try:
+            SystemEvent.objects.bulk_create([_row(event) for event in events])
+            return list(events)
+        except Exception as e:
+            logger.warning(
+                "Batch insert of %d system events failed (%s); retrying individually",
+                len(events),
+                e,
+            )
+
+    stored = []
+    for event in events:
+        try:
+            SystemEvent.objects.create(
+                event_type=event.event_type,
+                channel_id=event.channel_id,
+                channel_name=event.channel_name,
+                details=event.details,
+            )
+            stored.append(event)
+        except Exception as e:
+            logger.error(f"Failed to log system event {event.event_type}: {e}")
+    return stored
+
+
+def _trim_system_events():
+    """Delete events beyond the configured max_system_events history."""
+    from core.models import SystemEvent, CoreSettings
+
+    # Get max events from settings (default 100)
+    try:
+        max_events = int(
+            CoreSettings.get_system_settings().get("max_system_events", 100) or 100
+        )
+    except Exception:
+        max_events = 100
+
+    # Delete old events beyond the limit (keep it efficient with a single query)
+    total_count = SystemEvent.objects.count()
+    if total_count > max_events:
+        # Get the ID of the event at the cutoff point
+        cutoff_event = SystemEvent.objects.values_list('id', flat=True)[max_events]
+        # Delete all events with ID less than cutoff (older events)
+        SystemEvent.objects.filter(id__lt=cutoff_event).delete()
+
+
+def _write_system_events(events):
+    """Persist events, trim the history, then hand them to Connect and plugins."""
+    from django.db import close_old_connections
+
+    try:
+        stored = _insert_system_events(events)
+
+        # Connect integrations and plugin event hooks (non-blocking on gevent uWSGI)
+        for event in stored:
+            _dispatch_system_event_integrations(
+                event.event_type,
+                channel_id=event.channel_id,
+                channel_name=event.channel_name,
+                **event.details,
+            )
+
+        if stored:
+            _trim_system_events()
+
+    except Exception as e:
+        # Don't let event logging break the main application
+        logger.error(f"Failed to log system events: {e}")
+    finally:
+        # geventpool keeps checked-out connections until close(); release promptly
+        # when logging from proxy greenlets/threads outside a normal request cycle.
+        if _is_gevent_monkey_patched():
+            close_old_connections()
+
+
 def log_system_event(event_type, channel_id=None, channel_name=None, **details):
     """
     Log a system event and maintain the configured max history.
+
+    Safe to call from any hot path (request handlers, streaming generators, the
+    stream manager thread). On uWSGI gevent workers the event is queued and
+    written by a background greenlet, so the caller never waits on the database
+    and the call cannot raise. The event time is when it was written, which is
+    normally immediately. Celery workers, management commands and tests write
+    inline.
 
     Args:
         event_type: Type of event (e.g., 'channel_start', 'client_connect')
@@ -1059,51 +1261,22 @@ def log_system_event(event_type, channel_id=None, channel_name=None, **details):
         log_system_event('channel_start', channel_id=uuid, channel_name='CNN',
                         stream_url='http://...', user='admin')
     """
-    from core.models import SystemEvent, CoreSettings
-    from django.db import close_old_connections
-
-    try:
-        # Create the event
-        SystemEvent.objects.create(
-            event_type=event_type,
-            channel_id=channel_id,
-            channel_name=channel_name,
-            details=details
-        )
-
-        # Connect integrations and plugin event hooks (non-blocking on gevent uWSGI)
-        _dispatch_system_event_integrations(
-            event_type,
-            channel_id=channel_id,
-            channel_name=channel_name,
-            **details,
-        )
-
-        # Get max events from settings (default 100)
+    if _system_events_use_gevent_writer():
         try:
-            from .models import CoreSettings
-            max_events = int(
-                CoreSettings.get_system_settings().get("max_system_events", 100) or 100
+            # Snapshot so later changes by the caller cannot alter a queued event.
+            try:
+                queued_details = copy.deepcopy(details)
+            except Exception:
+                queued_details = details
+            _system_event_writer.submit(
+                _SystemEvent(event_type, channel_id, channel_name, queued_details)
             )
-        except Exception:
-            max_events = 100
+            return
+        except Exception as e:
+            # Queueing failed; fall back to writing here rather than losing the event.
+            logger.error(f"Could not queue system event {event_type}: {e}")
 
-        # Delete old events beyond the limit (keep it efficient with a single query)
-        total_count = SystemEvent.objects.count()
-        if total_count > max_events:
-            # Get the ID of the event at the cutoff point
-            cutoff_event = SystemEvent.objects.values_list('id', flat=True)[max_events]
-            # Delete all events with ID less than cutoff (older events)
-            SystemEvent.objects.filter(id__lt=cutoff_event).delete()
-
-    except Exception as e:
-        # Don't let event logging break the main application
-        logger.error(f"Failed to log system event {event_type}: {e}")
-    finally:
-        # geventpool keeps checked-out connections until close(); release promptly
-        # when logging from proxy greenlets/threads outside a normal request cycle.
-        if _is_gevent_monkey_patched():
-            close_old_connections()
+    _write_system_events([_SystemEvent(event_type, channel_id, channel_name, details)])
 
 
 def _send_async(channel_layer, group, message):

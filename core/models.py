@@ -995,7 +995,7 @@ class SystemEvent(models.Model):
     details = models.JSONField(default=dict, blank=True)
 
     class Meta:
-        ordering = ['-timestamp']
+        ordering = ['-timestamp', '-id']
         indexes = [
             models.Index(fields=['-timestamp']),
             models.Index(fields=['event_type', '-timestamp']),

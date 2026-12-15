@@ -639,8 +639,8 @@ def get_system_events(request):
         limit = min(int(request.GET.get('limit', 100)), 1000)
         offset = int(request.GET.get('offset', 0))
 
-        # Start with all events
-        events = SystemEvent.objects.all()
+        # Newest first. id breaks ties when timestamps match.
+        events = SystemEvent.objects.order_by('-timestamp', '-id')
 
         # Filter by event_type if provided
         event_type = request.GET.get('event_type')

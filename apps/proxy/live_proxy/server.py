@@ -786,7 +786,8 @@ class ProxyServer:
             logger.info(f"Created StreamManager for channel {channel_id} with stream ID {channel_stream_id}")
             self.stream_managers[channel_id] = stream_manager
 
-            # Log channel start event (names already resolved without ORM)
+            # Log channel start event (names already resolved without ORM). This only
+            # queues the event; the stream thread below must not wait on the database.
             try:
                 log_system_event(
                     'channel_start',
@@ -840,8 +841,8 @@ class ProxyServer:
             self._cleanup_failed_init(channel_id, f"Initialization failed: {e}")
             return False
         finally:
-            # StreamManager.__init__ and channel_start logging check out ORM on this
-            # greenlet; return the slot on every exit (success, early return, error).
+            # StreamManager.__init__ checks out ORM on this greenlet; return the slot
+            # on every exit (success, early return, error).
             close_old_connections()
 
     def check_if_channel_exists(self, channel_id):
@@ -1625,15 +1626,12 @@ class ProxyServer:
             'total_bytes': total_bytes,
         }
 
-    def _spawn_channel_stop_event(self, stop_event_data):
-        """Log channel_stop without blocking teardown (DB/connect dispatch can hang)."""
+    def _log_channel_stop_event(self, stop_event_data):
+        """Record channel_stop. log_system_event queues, so teardown never waits on the DB."""
         if not stop_event_data:
             return
 
-        def _log_stop():
-            log_system_event('channel_stop', **stop_event_data)
-
-        gevent.spawn(_log_stop)
+        log_system_event('channel_stop', **stop_event_data)
 
     def _get_stream_thread(self, channel_id):
         thread_name = f"stream-{channel_id}"
@@ -1878,7 +1876,7 @@ class ProxyServer:
                 self.release_ownership(channel_id)
 
             self._stop_local_stream_activity(channel_id)
-            self._spawn_channel_stop_event(stop_event_data)
+            self._log_channel_stop_event(stop_event_data)
 
             return True
         except Exception as e:
