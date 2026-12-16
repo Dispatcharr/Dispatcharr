@@ -7,6 +7,7 @@ AUTOMATIC_REFRESH_TASKS = frozenset({
     "apps.m3u.tasks.refresh_single_m3u_account",
     "apps.m3u.tasks.refresh_m3u_accounts",
     "apps.m3u.tasks.refresh_m3u_groups",
+    "apps.vod.tasks.refresh_vod_content",
     "apps.epg.tasks.refresh_epg_data",
     "apps.epg.tasks.refresh_all_epg_data",
 })
