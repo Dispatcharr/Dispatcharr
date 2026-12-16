@@ -64,7 +64,11 @@ class DiscoverAPIView(APIView):
         device = HDHRDevice.objects.first()
 
         from apps.m3u.utils import calculate_tuner_count
-        tuner_count = calculate_tuner_count(minimum=1, unlimited_default=10)
+        from core.models import CoreSettings
+
+        tuner_count = CoreSettings.get_hdhr_tuner_count() or calculate_tuner_count(
+            minimum=1, unlimited_default=10
+        )
 
         slug_parts = [p for p in [channel_profile, str(output_profile_id) if output_profile_id is not None else None] if p]
         device_ID = f"dispatcharr-hdhr-{'-'.join(slug_parts)}" if slug_parts else "12345678"

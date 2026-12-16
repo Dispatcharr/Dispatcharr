@@ -119,6 +119,20 @@ vi.mock('@mantine/core', () => ({
       </select>
     </div>
   ),
+  NumberInput: ({ label, id, value, placeholder, description, onChange }) => (
+    <div>
+      <label htmlFor={id}>{label}</label>
+      <input
+        data-testid={id}
+        id={id}
+        aria-label={label}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange?.(e.target.value)}
+      />
+      <span>{description}</span>
+    </div>
+  ),
   Select: ({ label, id, data, ...rest }) => (
     <div>
       <label htmlFor={id}>{label}</label>
@@ -182,6 +196,7 @@ const mockFormValues = {
   m3u_hash_key: ['name'],
   hdhr_output_profile_id: null,
   hdhr_output_format: 'mpegts',
+  hdhr_tuner_count: 0,
 };
 
 const makeFormMock = (overrides = {}) => ({
@@ -777,6 +792,48 @@ describe('StreamSettingsForm', () => {
       await waitFor(() => {
         expect(screen.getByText('Rehash Streams')).not.toBeDisabled();
       });
+    });
+  });
+
+  describe('HDHR Tuner Count', () => {
+    it('shows Auto as an empty field with a placeholder', () => {
+      render(<StreamSettingsForm active />);
+      const input = screen.getByTestId('hdhr_tuner_count');
+
+      expect(input).toHaveValue('');
+      expect(input).toHaveAttribute('placeholder', 'Auto');
+      expect(
+        screen.getByText(/does not limit actual connections/)
+      ).toBeInTheDocument();
+    });
+
+    it('shows a configured value', () => {
+      setupMocks({
+        formOverrides: {
+          values: { ...mockFormValues, hdhr_tuner_count: 20 },
+        },
+      });
+      render(<StreamSettingsForm active />);
+
+      expect(screen.getByTestId('hdhr_tuner_count')).toHaveValue('20');
+    });
+
+    it('stores a typed number, and 0 when the field is cleared', () => {
+      const setFieldValue = vi.fn();
+      setupMocks({
+        formOverrides: {
+          values: { ...mockFormValues, hdhr_tuner_count: 20 },
+          setFieldValue,
+        },
+      });
+      render(<StreamSettingsForm active />);
+      const input = screen.getByTestId('hdhr_tuner_count');
+
+      fireEvent.change(input, { target: { value: '12' } });
+      expect(setFieldValue).toHaveBeenLastCalledWith('hdhr_tuner_count', 12);
+
+      fireEvent.change(input, { target: { value: '' } });
+      expect(setFieldValue).toHaveBeenLastCalledWith('hdhr_tuner_count', 0);
     });
   });
 

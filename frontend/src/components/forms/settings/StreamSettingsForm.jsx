@@ -11,7 +11,14 @@ import {
   saveGroupSettings,
 } from '../../../utils/pages/SettingsUtils.js';
 import useSettingsSaveGuard from '../../../hooks/useSettingsSaveGuard.jsx';
-import { Alert, Button, Flex, MultiSelect, Select } from '@mantine/core';
+import {
+  Alert,
+  Button,
+  Flex,
+  MultiSelect,
+  NumberInput,
+  Select,
+} from '@mantine/core';
 import ConfirmationDialog from '../../ConfirmationDialog.jsx';
 import { useForm } from '@mantine/form';
 import {
@@ -231,6 +238,21 @@ const StreamSettingsForm = React.memo(({ active }) => {
             { value: 'system', label: 'System Default' },
             ...OUTPUT_FORMAT_OPTIONS,
           ]}
+        />
+        <NumberInput
+          id="hdhr_tuner_count"
+          name="hdhr_tuner_count"
+          label="HDHR Tuner Count"
+          description="Tuner count reported to HDHR clients in discover.json. Auto calculates it from your M3U profiles. This does not limit actual connections."
+          placeholder="Auto"
+          min={0}
+          allowDecimal={false}
+          allowNegative={false}
+          // 0 is stored for Auto and shown as an empty field.
+          value={form.values['hdhr_tuner_count'] || ''}
+          onChange={(value) =>
+            form.setFieldValue('hdhr_tuner_count', Number(value) || 0)
+          }
         />
 
         <MultiSelect

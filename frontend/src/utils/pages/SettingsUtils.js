@@ -33,6 +33,8 @@ const GROUP_CONFIG = {
       hdhr_output_profile_id: { type: 'id' },
       // mpegts/fmp4/hls pin a format; "system" inherits Default Output Format.
       hdhr_output_format: { type: 'string', default: 'mpegts' },
+      // 0 means Auto: the count is calculated from the M3U profiles.
+      hdhr_tuner_count: { type: 'int', default: 0 },
     },
   },
   epg_settings: {

@@ -84,6 +84,7 @@ describe('SettingsUtils', () => {
         default_output_format: 'fmp4',
         hdhr_output_profile_id: '9',
         hdhr_output_format: 'fmp4',
+        hdhr_tuner_count: 0,
         m3u_hash_key: ['name', 'url'],
       });
       expect(result).not.toHaveProperty('output_profile_id');
@@ -296,6 +297,27 @@ describe('SettingsUtils', () => {
       );
 
       expect(changes).toEqual({ hdhr_output_format: 'system' });
+    });
+
+    it('emits hdhr_tuner_count when a value is set or cleared back to Auto', () => {
+      const stored = (value) => ({
+        stream_settings: { value: { hdhr_tuner_count: value } },
+      });
+
+      expect(
+        SettingsUtils.getChangedGroupSettings(
+          { hdhr_tuner_count: 20 },
+          stored(0),
+          'stream_settings'
+        )
+      ).toEqual({ hdhr_tuner_count: 20 });
+      expect(
+        SettingsUtils.getChangedGroupSettings(
+          { hdhr_tuner_count: 0 },
+          stored(20),
+          'stream_settings'
+        )
+      ).toEqual({ hdhr_tuner_count: 0 });
     });
 
     it('includes only changed fields for the group', () => {

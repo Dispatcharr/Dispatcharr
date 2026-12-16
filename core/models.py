@@ -549,6 +549,7 @@ class CoreSettings(models.Model):
             "default_output_format": "mpegts",
             "hdhr_output_profile_id": None,
             "hdhr_output_format": "mpegts",
+            "hdhr_tuner_count": 0,
         })
 
     @classmethod
@@ -922,6 +923,18 @@ class CoreSettings(models.Model):
             return int(raw) if raw is not None else None
         except (ValueError, TypeError):
             return None
+
+    @classmethod
+    def get_hdhr_tuner_count(cls):
+        """Tuner count reported to HDHR clients, or 0 for automatic.
+
+        Missing, invalid, or non-positive values mean automatic.
+        """
+        raw = cls.get_stream_settings().get("hdhr_tuner_count")
+        try:
+            return max(int(raw), 0) if raw is not None else 0
+        except (ValueError, TypeError):
+            return 0
 
     @classmethod
     def get_hdhr_output_format(cls):
