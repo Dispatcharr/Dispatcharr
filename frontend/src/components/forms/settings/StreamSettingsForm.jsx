@@ -243,7 +243,7 @@ const StreamSettingsForm = React.memo(({ active }) => {
           id="hdhr_tuner_count"
           name="hdhr_tuner_count"
           label="HDHR Tuner Count"
-          description="Tuner count reported to HDHR clients in discover.json. Auto calculates it from your M3U profiles. This does not limit actual connections."
+          description="Tuner count reported to HDHR clients in discover.json. Auto calculates it from your M3U profiles and custom streams. This does not limit actual connections."
           placeholder="Auto"
           min={0}
           allowDecimal={false}
