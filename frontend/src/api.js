@@ -1601,9 +1601,12 @@ export default class API {
     }
   }
 
-  static async refreshPlaylist(id) {
+  static async refreshPlaylist(id, includeVod) {
     try {
-      const response = await request(`${host}/api/m3u/refresh/${id}/`, {
+      // Without includeVod the account's own VOD-after-Live setting applies.
+      const query =
+        typeof includeVod === 'boolean' ? `?include_vod=${includeVod}` : '';
+      const response = await request(`${host}/api/m3u/refresh/${id}/${query}`, {
         method: 'POST',
       });
       return response;
@@ -1633,6 +1636,7 @@ export default class API {
       return response;
     } catch (e) {
       errorNotification('Failed to refresh VOD content', e);
+      throw e;
     }
   }
 
