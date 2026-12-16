@@ -106,7 +106,7 @@ from .tasks import (
     purge_recurring_rule_impl,
 )
 import django_filters
-from django_filters.rest_framework import DjangoFilterBackend
+from django_filters.rest_framework import BooleanFilter, DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 from apps.epg.models import EPGData
 from apps.vod.models import Movie, Series
@@ -164,6 +164,10 @@ class OrInFilter(django_filters.Filter):
                 query |= Q(**{self.field_name: val})
             return queryset.filter(query)
         return queryset
+
+
+class NumberInFilter(django_filters.BaseInFilter, django_filters.NumberFilter):
+    """Comma-separated numbers validated by NumberFilter (supports decimal_places)."""
 
 
 class StreamPagination(PageNumberPagination):
@@ -1122,7 +1126,33 @@ class EPGFilter(django_filters.Filter):
 
 class ChannelFilter(django_filters.FilterSet):
     name = django_filters.CharFilter(method="filter_effective_name")
-    channel_group = django_filters.CharFilter(method="filter_effective_channel_group")
+    channel_group = django_filters.CharFilter(
+        method="filter_effective_channel_group",
+        help_text=(
+            "Comma-separated exact effective group names, not ids. "
+            "Use channel_group_id to filter by id."
+        ),
+    )
+    channel_group_id = NumberInFilter(
+        method="filter_effective_channel_group_id",
+        # decimal_places=0 so a fractional id is rejected rather than truncated
+        # to a different group's id.
+        decimal_places=0,
+        help_text=(
+            "Comma-separated effective channel group ids "
+            "(the override's group wins when set)."
+        ),
+    )
+    # The rest_framework BooleanFilter, not django_filters.BooleanFilter: its
+    # BooleanWidget lowercases the query value and accepts 1/0, where the plain
+    # filter's NullBooleanSelect drops anything but true/True/false/False.
+    auto_created = BooleanFilter(
+        help_text=(
+            "True for channels created by M3U auto channel sync, false for "
+            "manually created ones. Accepts true/false and 1/0; any other "
+            "value skips this filter instead of rejecting the request."
+        )
+    )
     epg = EPGFilter(
         help_text=(
             "Comma-separated exact EPG source names. "
@@ -1135,6 +1165,8 @@ class ChannelFilter(django_filters.FilterSet):
         fields = [
             "name",
             "channel_group",
+            "channel_group_id",
+            "auto_created",
             "epg",
         ]
 
@@ -1151,6 +1183,14 @@ class ChannelFilter(django_filters.FilterSet):
                 "channel_group", val, lookup="exact"
             )
         return queryset.filter(query)
+
+    def filter_effective_channel_group_id(self, queryset, name, value):
+        # NumberInFilter passes a non-empty list. Same effective-value
+        # semantics as filter_effective_channel_group, so filtering by id and
+        # by name agree on an overridden channel.
+        return queryset.filter(
+            effective_field_lookup_q("channel_group_id", "in", value)
+        )
 
 
 class EffectiveChannelSearchFilter(SearchFilter):
@@ -2174,7 +2214,15 @@ class ChannelViewSet(viewsets.ModelViewSet):
             "exist after filtering, not the entire list."
         ),
     )
-    @action(detail=False, methods=["get"], url_path="numbers-in-range", permission_classes=[IsStandardUser])
+    # filter_backends=[]: this action builds its own number-range queryset and
+    # never calls filter_queryset, so ChannelFilter must not be advertised here.
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="numbers-in-range",
+        permission_classes=[IsStandardUser],
+        filter_backends=[],
+    )
     def numbers_in_range(self, request, *args, **kwargs):
         raw_start = request.query_params.get("start")
         raw_end = request.query_params.get("end")
@@ -2265,7 +2313,15 @@ class ChannelViewSet(viewsets.ModelViewSet):
         ),
         responses={200: ChannelSerializer(many=True)},
     )
-    @action(detail=False, methods=["post"], url_path="by-uuids", permission_classes=[IsStandardUser])
+    # filter_backends=[]: this action looks channels up by the posted uuids and
+    # never calls filter_queryset, so ChannelFilter must not be advertised here.
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="by-uuids",
+        permission_classes=[IsStandardUser],
+        filter_backends=[],
+    )
     def get_by_uuids(self, request, *args, **kwargs):
         uuids = request.data.get("uuids", [])
         if not isinstance(uuids, list):
