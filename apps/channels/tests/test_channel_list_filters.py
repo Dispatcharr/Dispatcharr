@@ -12,6 +12,7 @@ User = get_user_model()
 LIST_URL = "/api/channels/channels/"
 IDS_URL = "/api/channels/channels/ids/"
 BY_UUIDS_URL = "/api/channels/channels/by-uuids/"
+NUMBERS_IN_RANGE_URL = "/api/channels/channels/numbers-in-range/"
 
 
 class ChannelListFilterTests(TestCase):
@@ -141,6 +142,18 @@ class ChannelListFilterTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(self._names(response), ["Auto Channel"])
 
+    def test_filter_channel_group_id_accepts_comma_separated_ids(self):
+        """Same multi-value shape as channel_group names."""
+        response = self.client.get(
+            LIST_URL,
+            {"channel_group_id": f"{self.sports.id},{self.news.id}"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            self._names(response), ["Auto Channel", "Manual Channel"]
+        )
+
     def test_filter_channel_group_id_rejects_a_non_numeric_value(self):
         response = self.client.get(LIST_URL, {"channel_group_id": "abc"})
 
@@ -150,6 +163,15 @@ class ChannelListFilterTests(TestCase):
     def test_filter_channel_group_id_rejects_a_fractional_id(self):
         """A fraction must not be truncated into another group's channels."""
         response = self.client.get(LIST_URL, {"channel_group_id": f"{self.sports.id}.7"})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("channel_group_id", response.data)
+
+    def test_filter_channel_group_id_rejects_a_fractional_id_in_a_list(self):
+        response = self.client.get(
+            LIST_URL,
+            {"channel_group_id": f"{self.sports.id},{self.news.id}.5"},
+        )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("channel_group_id", response.data)
@@ -192,11 +214,11 @@ class ChannelListFilterTests(TestCase):
 
     # ── schema ──────────────────────────────────────────────
 
-    def test_filters_are_not_advertised_on_by_uuids(self):
-        """by-uuids/ looks channels up by posted uuids and ignores the filters.
+    def test_filters_are_not_advertised_on_actions_that_ignore_them(self):
+        """by-uuids/ and numbers-in-range/ build their own querysets.
 
         Documenting a parameter an endpoint silently drops is the defect this
-        change exists to fix, so the filterset must stay off that action.
+        change exists to fix, so the filterset must stay off those actions.
         """
         with GENERATOR_STATS.silence():
             schema = SchemaGenerator().get_schema(request=None, public=True)
@@ -211,11 +233,7 @@ class ChannelListFilterTests(TestCase):
         self.assertIn("auto_created", list_params)
         self.assertIn("channel_group_id", list_params)
 
-        # All seven entries the three class-level backends contributed, not
-        # just the two this change added. page/page_size stay: they come from
-        # the paginator, not a filter backend.
-        by_uuids_params = params(BY_UUIDS_URL, "post")
-        for name in (
+        ignored_filter_params = (
             "auto_created",
             "channel_group_id",
             "channel_group",
@@ -223,8 +241,21 @@ class ChannelListFilterTests(TestCase):
             "epg",
             "search",
             "ordering",
-        ):
+        )
+
+        # All seven entries the three class-level backends contributed, not
+        # just the two this change added. page/page_size stay: they come from
+        # the paginator, not a filter backend.
+        by_uuids_params = params(BY_UUIDS_URL, "post")
+        for name in ignored_filter_params:
             self.assertNotIn(name, by_uuids_params)
+
+        # numbers-in-range keeps its own start/end docs from extend_schema.
+        numbers_params = params(NUMBERS_IN_RANGE_URL, "get")
+        for name in ignored_filter_params:
+            self.assertNotIn(name, numbers_params)
+        self.assertIn("start", numbers_params)
+        self.assertIn("end", numbers_params)
 
     def test_by_uuids_returns_every_posted_uuid_regardless_of_filters(self):
         """Pins the runtime contract: a query filter on by-uuids/ does nothing.
@@ -244,3 +275,19 @@ class ChannelListFilterTests(TestCase):
             sorted(channel["name"] for channel in response.data),
             ["Auto Channel", "Manual Channel"],
         )
+
+    def test_numbers_in_range_ignores_list_filters_at_runtime(self):
+        """Paired with the schema test: range lookup does not apply ChannelFilter."""
+        response = self.client.get(
+            NUMBERS_IN_RANGE_URL,
+            {
+                "start": "1",
+                "end": "10",
+                "auto_created": "true",
+                "channel_group_id": self.sports.id,
+            },
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        names = sorted(row["name"] for row in response.data["occupants"])
+        self.assertEqual(names, ["Auto Channel", "Manual Channel"])
