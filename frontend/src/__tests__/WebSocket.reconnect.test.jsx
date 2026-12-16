@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { refreshAfterPluginAction } from '../store/plugins.jsx';
+import { installVisibilityResync, resyncAll } from '../utils/resync';
 
 const { authState, setAuth, authListeners } = vi.hoisted(() => {
   const authState = {
@@ -45,6 +46,11 @@ vi.mock('../store/playlists', () => ({
   default: Object.assign((selector) => selector(playlistsState), {
     getState: () => playlistsState,
   }),
+}));
+
+vi.mock('../utils/resync', () => ({
+  resyncAll: vi.fn(),
+  installVisibilityResync: vi.fn(() => () => {}),
 }));
 
 vi.mock('../store/logos', () => ({
@@ -110,7 +116,8 @@ const channelsState = {
 };
 
 const playlistsState = {
-  fetchPlaylists: vi.fn(),
+  fetchPlaylists: vi.fn().mockResolvedValue(undefined),
+  reconcileRefreshProgress: vi.fn(),
   setRefreshProgress: vi.fn(),
   setProfilePreview: vi.fn(),
   updatePlaylist: vi.fn(),
@@ -326,6 +333,73 @@ describe('WebsocketProvider reconnect backoff', () => {
       });
     }
   );
+
+  it('does not resync on the first connection', async () => {
+    resyncAll.mockClear();
+    render(<WebsocketProvider><div>child</div></WebsocketProvider>);
+    await act(async () => {
+      MockWebSocket.instances[0].onopen?.();
+    });
+    expect(resyncAll).not.toHaveBeenCalled();
+  });
+
+  it('forces a resync after a reconnect', async () => {
+    resyncAll.mockClear();
+    render(<WebsocketProvider><div>child</div></WebsocketProvider>);
+    const first = MockWebSocket.instances[0];
+    await act(async () => {
+      first.onclose?.(new CloseEvent('close'));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1001);
+    });
+    const second = MockWebSocket.instances[MockWebSocket.instances.length - 1];
+    expect(second).not.toBe(first);
+    await act(async () => {
+      second.onopen?.();
+    });
+    expect(resyncAll).toHaveBeenCalledTimes(1);
+    expect(resyncAll).toHaveBeenCalledWith({ force: true });
+  });
+
+  it('forces a resync when reconnecting through Reconnect Now', async () => {
+    resyncAll.mockClear();
+    render(<WebsocketProvider><div>child</div></WebsocketProvider>);
+    const first = MockWebSocket.instances[0];
+    await act(async () => {
+      first.onopen?.();
+    });
+    await act(async () => {
+      first.onclose?.(new CloseEvent('close'));
+    });
+    await act(async () => {
+      screen.getByText('Reconnect Now').click();
+    });
+    const second = MockWebSocket.instances[MockWebSocket.instances.length - 1];
+    expect(second).not.toBe(first);
+    await act(async () => {
+      second.onopen?.();
+    });
+    expect(resyncAll).toHaveBeenCalledTimes(1);
+    expect(resyncAll).toHaveBeenCalledWith({ force: true });
+  });
+
+  it('installs the visibility resync while authenticated and removes it on logout', async () => {
+    const cleanup = vi.fn();
+    installVisibilityResync.mockReturnValue(cleanup);
+    render(<WebsocketProvider><div>child</div></WebsocketProvider>);
+    expect(installVisibilityResync).toHaveBeenCalled();
+    const { isSocketOpen } = installVisibilityResync.mock.calls.at(-1)[0];
+    expect(isSocketOpen()).toBe(false); // socket not open yet
+    await act(async () => {
+      MockWebSocket.instances[0].onopen?.();
+    });
+    expect(isSocketOpen()).toBe(true);
+    await act(async () => {
+      setAuth({ isAuthenticated: false });
+    });
+    expect(cleanup).toHaveBeenCalled();
+  });
 
   it('does not stack a second retry when close fires twice', async () => {
     render(

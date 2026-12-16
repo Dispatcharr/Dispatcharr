@@ -1,6 +1,6 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ── Store mocks ────────────────────────────────────────────────────────────────
 vi.mock('../../../store/playlists', () => ({ default: vi.fn() }));
@@ -251,6 +251,11 @@ const setupMocks = ({
   typeFilter = ['STD', 'XC'],
 } = {}) => {
   const mockSetRefreshProgress = vi.fn();
+  const mockSetPlaylistStatus = vi.fn(() => ({
+    status: 'success',
+    last_message: 'ok',
+  }));
+  const mockRemoveRefreshProgress = vi.fn();
   const mockSetEditPlaylistId = vi.fn();
 
   vi.mocked(usePlaylistsStore).mockImplementation((sel) =>
@@ -258,6 +263,8 @@ const setupMocks = ({
       playlists,
       refreshProgress,
       setRefreshProgress: mockSetRefreshProgress,
+      setPlaylistStatus: mockSetPlaylistStatus,
+      removeRefreshProgress: mockRemoveRefreshProgress,
       editPlaylistId,
       setEditPlaylistId: mockSetEditPlaylistId,
     })
@@ -279,7 +286,13 @@ const setupMocks = ({
     return { getRowModel: () => ({ rows: [] }), getHeaderGroups: () => [] };
   });
 
-  return { mockSetRefreshProgress, mockSetEditPlaylistId, mockSetTypeFilter };
+  return {
+    mockSetRefreshProgress,
+    mockSetPlaylistStatus,
+    mockRemoveRefreshProgress,
+    mockSetEditPlaylistId,
+    mockSetTypeFilter,
+  };
 };
 
 const getCol = (keyOrId) =>
@@ -498,10 +511,11 @@ describe('M3UTable', () => {
       );
     });
 
-    it('sets error progress when refreshPlaylist rejects', async () => {
-      vi.mocked(M3UsTableUtils.refreshPlaylist).mockRejectedValue(new Error('fail'));
+    it('optimistically sets fetching status without touching other fields', async () => {
       const playlist = makePlaylist({ id: 1 });
-      const { mockSetRefreshProgress } = setupMocks({ playlists: [playlist] });
+      const { mockSetPlaylistStatus, mockSetRefreshProgress } = setupMocks({
+        playlists: [playlist],
+      });
       render(<M3UTable />);
 
       const { row, cell } = makeRowCtx(playlist);
@@ -511,11 +525,89 @@ describe('M3UTable', () => {
       fireEvent.click(getByTestId('icon-refresh').closest('button'));
 
       await waitFor(() =>
-        expect(mockSetRefreshProgress).toHaveBeenCalledWith(
-          1,
-          expect.objectContaining({ action: 'error', status: 'error' })
-        )
+        expect(M3UsTableUtils.refreshPlaylist).toHaveBeenCalledWith(1)
       );
+      expect(mockSetRefreshProgress).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({ action: 'initializing', since: expect.any(Number) })
+      );
+      expect(mockSetPlaylistStatus).toHaveBeenCalledTimes(1);
+      expect(mockSetPlaylistStatus).toHaveBeenCalledWith(1, {
+        status: 'fetching',
+        last_message: 'Refresh in progress...',
+      });
+    });
+
+    describe('stuck initializing watchdog', () => {
+      const setupWatchdog = (progressEntry, serverStatus) => {
+        const fetchPlaylist = vi.fn().mockResolvedValue(undefined);
+        const reconcileRefreshProgress = vi.fn();
+        usePlaylistsStore.getState = vi.fn(() => ({
+          refreshProgress: { 1: progressEntry },
+          fetchPlaylist,
+          reconcileRefreshProgress,
+          playlists: [{ id: 1, status: serverStatus }],
+        }));
+        setupMocks({ playlists: [makePlaylist({ id: 1 })] });
+        return { fetchPlaylist, reconcileRefreshProgress };
+      };
+
+      beforeEach(() => vi.useFakeTimers());
+      afterEach(() => vi.useRealTimers());
+
+      it('resyncs and reconciles an account stuck initializing for >10s', async () => {
+        const { fetchPlaylist, reconcileRefreshProgress } = setupWatchdog(
+          { action: 'initializing', progress: 0, since: Date.now() },
+          'success'
+        );
+        render(<M3UTable />);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000);
+        });
+        expect(fetchPlaylist).not.toHaveBeenCalled(); // only 5s old
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10000);
+        });
+        expect(fetchPlaylist).toHaveBeenCalledWith(1);
+        expect(reconcileRefreshProgress).toHaveBeenCalled();
+      });
+
+      it('ignores entries that are not initializing', async () => {
+        const { fetchPlaylist } = setupWatchdog(
+          { action: 'downloading', progress: 40, since: 0 },
+          'fetching'
+        );
+        render(<M3UTable />);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20000);
+        });
+        expect(fetchPlaylist).not.toHaveBeenCalled();
+      });
+    });
+
+    it('reverts status and clears progress when refreshPlaylist rejects', async () => {
+      vi.mocked(M3UsTableUtils.refreshPlaylist).mockRejectedValue(new Error('fail'));
+      const playlist = makePlaylist({ id: 1 });
+      const { mockSetPlaylistStatus, mockRemoveRefreshProgress } = setupMocks({
+        playlists: [playlist],
+      });
+      render(<M3UTable />);
+
+      const { row, cell } = makeRowCtx(playlist);
+      const { getByTestId } = render(
+        capturedTableOptions.bodyCellRenderFns.actions({ cell, row })
+      );
+      fireEvent.click(getByTestId('icon-refresh').closest('button'));
+
+      await waitFor(() => expect(mockRemoveRefreshProgress).toHaveBeenCalledWith(1));
+      // optimistic 'fetching', then reverted to the previous status fields
+      expect(mockSetPlaylistStatus).toHaveBeenNthCalledWith(1, 1, expect.objectContaining({ status: 'fetching' }));
+      expect(mockSetPlaylistStatus).toHaveBeenLastCalledWith(1, {
+        status: 'success',
+        last_message: 'ok',
+      });
     });
 
     it('disables the refresh button when playlist is inactive', () => {
