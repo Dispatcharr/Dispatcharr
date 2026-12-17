@@ -315,7 +315,7 @@ class ChannelGroupReorderSerializer(serializers.Serializer):
 
 class ChannelGroupSerializer(serializers.ModelSerializer):
     channel_count = serializers.SerializerMethodField()
-    min_channel_number = serializers.IntegerField(read_only=True, allow_null=True)
+    min_channel_number = serializers.FloatField(read_only=True, allow_null=True)
     is_custom = serializers.SerializerMethodField()
     m3u_account_count = serializers.SerializerMethodField()
     m3u_accounts = ChannelGroupM3UAccountSerializer(

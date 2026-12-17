@@ -461,6 +461,16 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
     setEditName('');
   }, []);
 
+  const cancelReordering = useCallback(() => {
+    setIsReordering(false);
+    setReorderGroups([]);
+  }, []);
+
+  const handleClose = useCallback(() => {
+    cancelReordering();
+    onClose();
+  }, [cancelReordering, onClose]);
+
   const handleStartReordering = useCallback(() => {
     setReorderGroups(sortedGroups.filter((group) => group.hasChannels));
     setIsReordering(true);
@@ -481,10 +491,10 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
       await reorderChannelGroups(reorderGroups.map((group) => group.id));
       showNotification({
         title: 'Success',
-        message: 'Xtream category order saved.',
+        message: 'Category order saved.',
         color: 'green',
       });
-      setIsReordering(false);
+      cancelReordering();
     } catch {
       showNotification({
         title: 'Error',
@@ -494,7 +504,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
     } finally {
       setIsSavingOrder(false);
     }
-  }, [reorderGroups]);
+  }, [cancelReordering, reorderGroups]);
 
   const handleCreate = useCallback(async () => {
     if (!newGroupName.trim()) {
@@ -695,7 +705,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
     <>
       <Modal
         opened={isOpen}
-        onClose={onClose}
+        onClose={handleClose}
         title="Group Manager"
         size="lg"
         zIndex={2000}
@@ -753,7 +763,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
                     onClick={handleStartReordering}
                     disabled={isReordering}
                   >
-                    Reorder Xtream Categories
+                    Reorder Categories
                   </Button>
                   <Button
                     leftSection={<Trash size={16} />}
@@ -845,8 +855,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
               {isReordering ? (
                 <>
                   <Text size="sm" c="dimmed">
-                    Drag the categories into the order you want in Xtream clients.
-                    This changes category order only; channel numbers stay the same.
+                    Drag the categories into the order you want. Channel numbers stay the same.
                   </Text>
                   <DndContext
                     collisionDetection={closestCenter}
@@ -926,7 +935,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
               <>
                 <Button
                   variant="default"
-                  onClick={() => setIsReordering(false)}
+                  onClick={cancelReordering}
                   disabled={isSavingOrder}
                 >
                   Cancel
@@ -935,11 +944,11 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
                   onClick={handleSaveCategoryOrder}
                   loading={isSavingOrder}
                 >
-                  Save Order
+                  Save Category Order
                 </Button>
               </>
             ) : (
-              <Button variant="default" onClick={onClose}>
+              <Button variant="default" onClick={handleClose}>
                 Close
               </Button>
             )}

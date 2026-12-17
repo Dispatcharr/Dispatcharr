@@ -419,6 +419,27 @@ class ChannelListEffectiveOrderingTests(TestCase):
             [1.0, 2.0, 3.0],
         )
 
+    def test_unranked_category_order_matches_xtream_visible_minimum(self):
+        from apps.output.views import xc_get_live_categories
+
+        earlier = ChannelGroup.objects.create(name="Earlier")
+        first = Channel.objects.create(name="First", channel_number=0.9, channel_group=earlier)
+        last = Channel.objects.create(name="Last", channel_number=9, channel_group=earlier)
+        Channel.objects.create(
+            name="Hidden", channel_number=0.1, channel_group=self.group, hidden_from_output=True
+        )
+        response = self.client.get(
+            "/api/channels/channels/", {"ordering": "category_order", "page_size": 50}
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        groups = [int(row["category_id"]) for row in xc_get_live_categories(self.user)]
+        self.assertEqual(groups, [earlier.id, self.group.id])
+        rows = response.data["results"]
+        self.assertEqual([row["id"] for row in rows[:2]], [first.id, last.id])
+        self.assertEqual(
+            list(dict.fromkeys(row["channel_group_id"] for row in rows)), groups
+        )
+
     def test_category_order_uses_override_even_when_target_is_unranked(self):
         self.group.sort_order = 0
         self.group.save(update_fields=["sort_order"])
@@ -1731,6 +1752,34 @@ class ChannelGroupEffectiveCountTests(TestCase):
         self.target.refresh_from_db()
         self.assertEqual(self.target.sort_order, 0)
         self.assertEqual(self.source.sort_order, 1)
+
+    def test_group_list_preserves_fractional_minimum(self):
+        ChannelOverride.objects.filter(channel_group=self.target).update(channel_number=1.9)
+        response = self.client.get("/api/channels/groups/")
+        numbers = {row["id"]: row["min_channel_number"] for row in response.data}
+        self.assertEqual(numbers[self.target.id], 1.9)
+
+    def test_non_admin_cannot_reorder(self):
+        self.user.user_level = 1
+        self.user.save(update_fields=["user_level"])
+        response = self.client.post(
+            "/api/channels/groups/reorder/", {"group_ids": [self.target.id]}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_reorder_replaces_ranks_and_empty_list_resets_all(self):
+        self.source.sort_order = 0
+        self.source.save(update_fields=["sort_order"])
+        for ids, expected in [([self.target.id], 0), ([], None)]:
+            with self.subTest(ids=ids):
+                response = self.client.post(
+                    "/api/channels/groups/reorder/", {"group_ids": ids}, format="json"
+                )
+                self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+                self.source.refresh_from_db()
+                self.target.refresh_from_db()
+                self.assertIsNone(self.source.sort_order)
+                self.assertEqual(self.target.sort_order, expected)
 
     def test_reorder_rejects_unknown_group_ids(self):
         response = self.client.post(

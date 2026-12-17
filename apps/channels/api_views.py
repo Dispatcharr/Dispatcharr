@@ -20,6 +20,7 @@ from django.db.models import (
     Exists,
     IntegerField,
     Min,
+    Window,
     OuterRef,
     Prefetch,
     Q,
@@ -722,7 +723,10 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
                 fields={"detail": serializers.CharField(required=False)},
             ),
         },
-        description="Save the display order of channel groups for Xtream output.",
+        description=(
+            "Replace live category order. Omitted groups lose their rank. "
+            "An empty list resets all ranks."
+        ),
     )
     @action(detail=False, methods=["post"], url_path="reorder")
     def reorder(self, request, *args, **kwargs):
@@ -1309,9 +1313,15 @@ class EffectiveChannelOrderingFilter(OrderingFilter):
                         "override__channel_number", "channel_number"
                     ),
                 )
+                # Compute each group's first visible number in the same query.
+                aliases["category_min"] = Window(
+                    Min("effective_number", filter=Q(hidden_from_output=False)),
+                    partition_by=[F("effective_group_id")],
+                )
                 rank = F("category_rank")
                 terms.extend([
                     rank.desc(nulls_last=True) if prefix else rank.asc(nulls_last=True),
+                    F("category_min").asc(nulls_last=True),
                     F("effective_group_id").asc(nulls_last=True),
                     F("effective_number").asc(nulls_last=True),
                     "pk",

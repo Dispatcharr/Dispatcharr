@@ -229,20 +229,37 @@ describe('GroupManager', () => {
     });
   });
 
-  describe('Xtream category ordering', () => {
-    it('opens the drag list and saves the displayed order', async () => {
-      setupMocks({ groups: { 1: makeGroup({ name: 'Sports' }) } });
+  describe('Category ordering', () => {
+    it('discards reorder mode when closed with the modal X', () => {
+      setupMocks({ groups: { 1: makeGroup() } });
+      const onClose = vi.fn();
+      const { rerender } = renderGroupManager({ onClose });
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Categories' }));
+      fireEvent.click(screen.getByTestId('modal-close'));
+      expect(onClose).toHaveBeenCalledOnce();
+      rerender(<GroupManager isOpen={false} onClose={onClose} />);
+      rerender(<GroupManager isOpen={true} onClose={onClose} />);
+      expect(screen.queryByText('Save Category Order')).not.toBeInTheDocument();
+    });
+
+    it('saves fractional channel minima in numeric order before name order', async () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({ name: 'Sports', min_channel_number: 1.9 }),
+          2: makeGroup({ id: 2, name: 'World', min_channel_number: 1.1 }),
+        },
+      });
       vi.mocked(ChannelGroupUtils.reorderChannelGroups).mockResolvedValue();
       renderGroupManager();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Reorder Xtream Categories' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Categories' }));
       expect(screen.getByText(/Drag the categories into the order/)).toBeInTheDocument();
       expect(screen.getByText('Sports')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Save Order' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save Category Order' }));
 
       await waitFor(() =>
-        expect(ChannelGroupUtils.reorderChannelGroups).toHaveBeenCalledWith([1])
+        expect(ChannelGroupUtils.reorderChannelGroups).toHaveBeenCalledWith([2, 1])
       );
     });
   });
