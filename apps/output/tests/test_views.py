@@ -1396,6 +1396,68 @@ class GenerateM3UCatchupExtinfTests(OutputEndpointTestMixin, TestCase):
         self.assertIn(f'catchup="default" catchup-days="7" catchup-source="{replay_url}"', content)
         self.assertIn(f"{directive}\n{live_url}\n", content)
 
+    def test_xc_playlist_advertises_catchup_for_drm_passthrough(self):
+        from apps.output.views import generate_m3u
+
+        live_url = "https://provider.example/live/mpd/619"
+        replay_url = "https://provider.example/catchup/iptv/619.mpd?utc={utc}"
+        directive = "#KODIPROP:inputstream.adaptive.manifest_type=mpd"
+        drm = (live_url, [directive], {
+            "catchup": "default",
+            "catchup-days": "7",
+            "catchup-source": replay_url,
+        })
+        with (
+            patch("apps.output.views.drm_default_profile") as profile,
+            patch("apps.output.views.drm_source", return_value=drm),
+        ):
+            profile.return_value.pk = 1
+            content = _response_text(
+                generate_m3u(self._xc_style_request(), None, self.user)
+            )
+
+        self.assertIn(f'catchup="default" catchup-days="7" catchup-source="{replay_url}"', content)
+        self.assertNotIn("/streaming/timeshift.php", content)
+        self.assertIn(f"{directive}\n{live_url}\n", content)
+
+    def _standard_archive_stream(self):
+        from apps.channels.models import ChannelStream, Stream
+        from apps.m3u.models import M3UAccount
+
+        replay_url = "https://provider.example/catchup/iptv/619.m3u8?utc={utc}"
+        account = M3UAccount.objects.create(name="Standard archive", server_url="https://provider.example")
+        stream = Stream.objects.create(
+            name="Archive",
+            url="https://provider.example/live/619.m3u8",
+            m3u_account=account,
+            custom_properties={
+                "catchup": "default",
+                "catchup-days": "7",
+                "catchup-source": replay_url,
+            },
+        )
+        ChannelStream.objects.create(channel=self.channel, stream=stream, order=0)
+        return replay_url
+
+    def test_xc_playlist_advertises_standard_catchup_for_admins(self):
+        from apps.output.views import generate_m3u
+
+        replay_url = self._standard_archive_stream()
+        content = _response_text(generate_m3u(self._xc_style_request(), None, self.user))
+
+        self.assertIn(f'catchup="default" catchup-days="7" catchup-source="{replay_url}"', content)
+        self.assertIn(f"/live/x/y/{self.channel.id}", content)
+
+    def test_xc_playlist_hides_standard_catchup_from_non_admins(self):
+        from apps.output.views import generate_m3u
+
+        replay_url = self._standard_archive_stream()
+        self.user.user_level = 1
+        self.user.save()
+        content = _response_text(generate_m3u(self._xc_style_request(), None, self.user))
+
+        self.assertNotIn(replay_url, content)
+
     def test_catchup_omitted_when_channel_is_not_catchup(self):
         from apps.output.views import generate_m3u
 

@@ -281,7 +281,12 @@ def generate_m3u(request, profile_name=None, user=None):
         allowed_m3u_profiles = get_allowed_m3u_profiles(user)
 
     catchup_allowed = is_catchup_enabled(user=user)
-    use_provider_catchup = catchup_allowed and user is None and not use_direct_urls
+    # Provider archive templates (e.g. JioTV ``catchup-source``) contain the
+    # provider's own URL, so XC playlists only get them for admins, matching
+    # the DRM/direct URL rules above.
+    use_provider_catchup = catchup_allowed and not use_direct_urls and (
+        user is None or (is_xc_request and user.user_level >= 10)
+    )
     if use_direct_urls or allow_drm_urls or use_provider_catchup:
         channels = _prefetch_ordered_streams(channels)
 
@@ -413,7 +418,7 @@ def generate_m3u(request, profile_name=None, user=None):
         # provider URL, channel rollup for /live/ (same as XC tv_archive),
         # a separate provider replay template for standard M3U sources.
         catchup_attrs = ""
-        if catchup_allowed and drm is not None and not is_xc_request:
+        if catchup_allowed and drm is not None:
             live_url, _, properties = drm
             catchup_attrs = _provider_catchup_attributes(live_url, properties)
         elif use_provider_catchup:
