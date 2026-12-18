@@ -1307,7 +1307,6 @@ class XcLiveCategoriesSortOrderTests(OutputEndpointTestMixin, TestCase):
             ["Earlier", "Later"],
         )
 
-
     def test_category_export_query_count_stays_constant_for_profile_user(self):
         profile = self._create_isolated_profile("xc-query-count")
         self.user.user_level = 1

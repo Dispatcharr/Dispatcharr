@@ -354,7 +354,18 @@ const ChannelsTable = ({ onReady }) => {
   const setPagination = useChannelsTableStore((s) => s.setPagination);
   const sorting = useChannelsTableStore((s) => s.sorting);
   const isCategoryOrder = sorting[0]?.id === 'category_order';
-  const categoryRanks = isCategoryOrder ? channelGroups : null;
+  const categoryRankSignature = useMemo(() => {
+    if (!isCategoryOrder) return '';
+    return Object.values(channelGroups)
+      .filter((group) => group.sort_order != null)
+      .map((group) => `${group.id}:${group.sort_order}`)
+      .sort()
+      .join(',');
+  }, [isCategoryOrder, channelGroups]);
+  const prevCategoryOrderRef = useRef({
+    isCategoryOrder,
+    signature: categoryRankSignature,
+  });
   const setSorting = useChannelsTableStore((s) => s.setSorting);
   const totalCount = useChannelsTableStore((s) => s.totalCount);
   const allRowIds = useChannelsTableStore((s) => s.allQueryIds);
@@ -937,7 +948,22 @@ const ChannelsTable = ({ onReady }) => {
    */
   useEffect(() => {
     fetchData();
-  }, [fetchData, categoryRanks]);
+  }, [fetchData]);
+
+  useEffect(() => {
+    const prev = prevCategoryOrderRef.current;
+    prevCategoryOrderRef.current = {
+      isCategoryOrder,
+      signature: categoryRankSignature,
+    };
+    if (
+      prev.isCategoryOrder &&
+      isCategoryOrder &&
+      prev.signature !== categoryRankSignature
+    ) {
+      fetchData();
+    }
+  }, [isCategoryOrder, categoryRankSignature, fetchData]);
 
   // Store still has a nullish entry beyond just this render; refetch to clear it.
   useEffect(() => {

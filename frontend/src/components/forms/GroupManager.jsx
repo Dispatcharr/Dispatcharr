@@ -783,72 +783,76 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
             <Divider />
 
             {/* Filter Controls */}
-            <Stack gap="sm" hidden={isReordering}>
-              <Group justify="space-between" align="center">
-                <Group align="center" gap="sm">
-                  <Filter size={16} />
-                  <Text size="sm" fw={600}>
-                    Filter Groups
-                  </Text>
-                </Group>
-                <TextInput
-                  placeholder="Search groups..."
-                  value={searchTerm}
-                  onChange={handleSearchChange}
-                  size="sm"
-                  style={{ width: '200px' }}
-                  rightSection={
-                    searchTerm && (
-                      <ActionIcon
-                        size="sm"
-                        variant="subtle"
-                        onClick={() => setSearchTerm('')}
-                      >
-                        <X size={14} />
-                      </ActionIcon>
-                    )
-                  }
-                />
-              </Group>
-
-              <Group gap="xs" align="center">
-                <Text size="xs" c="dimmed">
-                  Show:
-                </Text>
-                <Chip
-                  checked={showChannelGroups}
-                  onChange={setShowChannelGroups}
-                  size="sm"
-                  color="blue"
-                >
-                  <Group gap={4}>
-                    <Tv size={10} />
-                    Channel Groups ({filterCounts.channels})
+            {!isReordering && (
+              <>
+                <Stack gap="sm">
+                  <Group justify="space-between" align="center">
+                    <Group align="center" gap="sm">
+                      <Filter size={16} />
+                      <Text size="sm" fw={600}>
+                        Filter Groups
+                      </Text>
+                    </Group>
+                    <TextInput
+                      placeholder="Search groups..."
+                      value={searchTerm}
+                      onChange={handleSearchChange}
+                      size="sm"
+                      style={{ width: '200px' }}
+                      rightSection={
+                        searchTerm && (
+                          <ActionIcon
+                            size="sm"
+                            variant="subtle"
+                            onClick={() => setSearchTerm('')}
+                          >
+                            <X size={14} />
+                          </ActionIcon>
+                        )
+                      }
+                    />
                   </Group>
-                </Chip>
-                <Chip
-                  checked={showM3UGroups}
-                  onChange={setShowM3UGroups}
-                  size="sm"
-                  color="purple"
-                >
-                  <Group gap={4}>
-                    <Database size={10} />
-                    M3U Groups ({filterCounts.m3u})
-                  </Group>
-                </Chip>
-                <Chip
-                  checked={showUnusedGroups}
-                  onChange={setShowUnusedGroups}
-                  size="sm"
-                  color="gray"
-                >
-                  Unused Groups ({filterCounts.unused})
-                </Chip>
-              </Group>
-            </Stack>
 
-            {!isReordering && <Divider />}
+                  <Group gap="xs" align="center">
+                    <Text size="xs" c="dimmed">
+                      Show:
+                    </Text>
+                    <Chip
+                      checked={showChannelGroups}
+                      onChange={setShowChannelGroups}
+                      size="sm"
+                      color="blue"
+                    >
+                      <Group gap={4}>
+                        <Tv size={10} />
+                        Channel Groups ({filterCounts.channels})
+                      </Group>
+                    </Chip>
+                    <Chip
+                      checked={showM3UGroups}
+                      onChange={setShowM3UGroups}
+                      size="sm"
+                      color="purple"
+                    >
+                      <Group gap={4}>
+                        <Database size={10} />
+                        M3U Groups ({filterCounts.m3u})
+                      </Group>
+                    </Chip>
+                    <Chip
+                      checked={showUnusedGroups}
+                      onChange={setShowUnusedGroups}
+                      size="sm"
+                      color="gray"
+                    >
+                      Unused Groups ({filterCounts.unused})
+                    </Chip>
+                  </Group>
+                </Stack>
+
+                <Divider />
+              </>
+            )}
 
             {/* Existing groups */}
             <Stack>
@@ -888,40 +892,40 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
                   </Text>
 
                   {loading ? (
-                <Text size="sm" c="dimmed">
-                  Loading group information...
-                </Text>
-              ) : filteredGroups.length === 0 ? (
-                <Text size="sm" c="dimmed">
-                  {searchTerm ||
-                  !showChannelGroups ||
-                  !showM3UGroups ||
-                  !showUnusedGroups
-                    ? 'No groups found matching your filters'
-                    : 'No groups found'}
-                </Text>
-              ) : (
-                <Stack gap="xs">
-                  {filteredGroups.map((group) => (
-                    <GroupItem
-                      key={group.id}
-                      group={group}
-                      editingGroupId={editingGroupId}
-                      editName={editName}
-                      onEditNameChange={handleEditNameChange}
-                      onSaveEdit={handleSaveEdit}
-                      onCancelEdit={handleCancelEdit}
-                      onEdit={handleEdit}
-                      onDelete={handleDelete}
-                      onDemote={handleDemote}
-                      onClaimCustom={handleClaimCustom}
-                      groupUsage={groupUsage}
-                      canEditGroup={canEditChannelGroup}
-                      canDeleteGroup={canDeleteChannelGroup}
-                    />
-                  ))}
-                </Stack>
-              )}
+                    <Text size="sm" c="dimmed">
+                      Loading group information...
+                    </Text>
+                  ) : filteredGroups.length === 0 ? (
+                    <Text size="sm" c="dimmed">
+                      {searchTerm ||
+                      !showChannelGroups ||
+                      !showM3UGroups ||
+                      !showUnusedGroups
+                        ? 'No groups found matching your filters'
+                        : 'No groups found'}
+                    </Text>
+                  ) : (
+                    <Stack gap="xs">
+                      {filteredGroups.map((group) => (
+                        <GroupItem
+                          key={group.id}
+                          group={group}
+                          editingGroupId={editingGroupId}
+                          editName={editName}
+                          onEditNameChange={handleEditNameChange}
+                          onSaveEdit={handleSaveEdit}
+                          onCancelEdit={handleCancelEdit}
+                          onEdit={handleEdit}
+                          onDelete={handleDelete}
+                          onDemote={handleDemote}
+                          onClaimCustom={handleClaimCustom}
+                          groupUsage={groupUsage}
+                          canEditGroup={canEditChannelGroup}
+                          canDeleteGroup={canDeleteChannelGroup}
+                        />
+                      ))}
+                    </Stack>
+                  )}
                 </>
               )}
             </Stack>

@@ -440,6 +440,53 @@ class ChannelListEffectiveOrderingTests(TestCase):
             list(dict.fromkeys(row["channel_group_id"] for row in rows)), groups
         )
 
+    def test_category_order_places_ungrouped_channels_after_groups(self):
+        ungrouped = Channel.objects.create(name="Ungrouped", channel_number=0.5)
+
+        response = self.client.get(
+            "/api/channels/channels/", {"ordering": "category_order", "page_size": 50}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["results"][-1]["id"], ungrouped.id)
+
+    def test_descending_category_order_reverses_ranked_and_unranked_groups(self):
+        first_ranked = ChannelGroup.objects.create(name="First Ranked", sort_order=0)
+        second_ranked = ChannelGroup.objects.create(name="Second Ranked", sort_order=1)
+        later_unranked = ChannelGroup.objects.create(name="Later Unranked")
+        ch_r1 = Channel.objects.create(
+            name="R1", channel_number=20, channel_group=first_ranked
+        )
+        ch_r2_a = Channel.objects.create(
+            name="R2A", channel_number=10, channel_group=second_ranked
+        )
+        ch_r2_b = Channel.objects.create(
+            name="R2B", channel_number=11, channel_group=second_ranked
+        )
+        ch_u_late = Channel.objects.create(
+            name="ULate", channel_number=50, channel_group=later_unranked
+        )
+        ungrouped = Channel.objects.create(name="Ungrouped", channel_number=0.5)
+
+        response = self.client.get(
+            "/api/channels/channels/", {"ordering": "-category_order", "page_size": 50}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [row["id"] for row in response.data["results"]],
+            [
+                ch_r2_a.id,
+                ch_r2_b.id,
+                ch_r1.id,
+                ch_u_late.id,
+                self.channel_a.id,
+                self.channel_b.id,
+                self.channel_c.id,
+                ungrouped.id,
+            ],
+        )
+
     def test_category_order_uses_override_even_when_target_is_unranked(self):
         self.group.sort_order = 0
         self.group.save(update_fields=["sort_order"])
@@ -1789,6 +1836,76 @@ class ChannelGroupEffectiveCountTests(TestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_renaming_ranked_claimed_provider_group_preserves_sort_order(self):
+        account = M3UAccount.objects.create(
+            name="Rename Rank Provider",
+            server_url="http://example.com/list.m3u",
+        )
+        claimed = ChannelGroup.objects.create_manual(name="Claimed Sports")
+        claimed.sort_order = 0
+        claimed.save(update_fields=["sort_order"])
+        ChannelGroupM3UAccount.objects.create(
+            channel_group=claimed,
+            m3u_account=account,
+        )
+        Channel.objects.create(
+            name="Manual Ch",
+            channel_number=5.0,
+            channel_group=claimed,
+            auto_created=False,
+        )
+
+        response = self.client.patch(
+            f"/api/channels/groups/{claimed.id}/",
+            {"name": "My Sports"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        renamed = ChannelGroup.objects.get(name="My Sports")
+        claimed.refresh_from_db()
+        self.assertEqual(renamed.sort_order, 0)
+        self.assertEqual(response.data["sort_order"], 0)
+        self.assertIsNone(claimed.sort_order)
+        self.assertIsNone(response.data["demoted_group"]["sort_order"])
+
+    def test_renaming_ranked_provider_group_keeps_demoted_rank_when_provider_channels_remain(self):
+        account = M3UAccount.objects.create(
+            name="Rename Split Provider",
+            server_url="http://example.com/split.m3u",
+        )
+        claimed = ChannelGroup.objects.create_manual(name="Split Sports")
+        claimed.sort_order = 2
+        claimed.save(update_fields=["sort_order"])
+        ChannelGroupM3UAccount.objects.create(
+            channel_group=claimed,
+            m3u_account=account,
+        )
+        Channel.objects.create(
+            name="Manual Ch",
+            channel_number=5.0,
+            channel_group=claimed,
+            auto_created=False,
+        )
+        Channel.objects.create(
+            name="Provider Ch",
+            channel_number=6.0,
+            channel_group=claimed,
+            auto_created=True,
+        )
+
+        response = self.client.patch(
+            f"/api/channels/groups/{claimed.id}/",
+            {"name": "My Split Sports"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        renamed = ChannelGroup.objects.get(name="My Split Sports")
+        claimed.refresh_from_db()
+        self.assertEqual(renamed.sort_order, 2)
+        self.assertEqual(claimed.sort_order, 2)
 
 
 class ChannelListOnlyCatchupFilterTests(TestCase):

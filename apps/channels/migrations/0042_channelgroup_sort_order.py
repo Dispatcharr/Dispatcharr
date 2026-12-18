@@ -11,6 +11,6 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="channelgroup",
             name="sort_order",
-            field=models.IntegerField(blank=True, db_index=True, null=True),
+            field=models.IntegerField(blank=True, null=True),
         ),
     ]

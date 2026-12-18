@@ -304,7 +304,6 @@ class ChannelGroupM3UAccountSerializer(serializers.ModelSerializer):
 class ChannelGroupReorderSerializer(serializers.Serializer):
     group_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1),
-        allow_empty=True,
     )
 
     def validate_group_ids(self, value):
@@ -324,7 +323,7 @@ class ChannelGroupSerializer(serializers.ModelSerializer):
         source="provider_m3u_account_relations",
     )
 
-    sort_order = serializers.IntegerField(read_only=True)
+    sort_order = serializers.IntegerField(read_only=True, allow_null=True)
 
     class Meta:
         model = ChannelGroup

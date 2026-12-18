@@ -14,18 +14,18 @@ from django.core.paginator import Paginator
 from django.db import DataError, connection, transaction
 from django.db.models import (
     Case,
-    F,
-    When,
     Count,
     Exists,
+    F,
     IntegerField,
     Min,
-    Window,
     OuterRef,
     Prefetch,
     Q,
     Subquery,
     Value,
+    When,
+    Window,
 )
 from django.db.models.functions import Coalesce
 import os, json, requests, logging, mimetypes, threading, time
@@ -960,10 +960,16 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
         if has_provider_accounts and name != instance.name:
             with transaction.atomic():
                 renamed_group = ChannelGroup.objects.create_manual(name=name)
+                if instance.sort_order is not None and renamed_group.sort_order is None:
+                    renamed_group.sort_order = instance.sort_order
+                    renamed_group.save(update_fields=["sort_order"])
                 instance.channels.filter(auto_created=False).update(
                     channel_group=renamed_group
                 )
                 instance.m3u_accounts.filter(m3u_account__locked=True).delete()
+                if instance.sort_order is not None and not self._has_effective_channels(instance):
+                    instance.sort_order = None
+                    instance.save(update_fields=["sort_order"])
                 demoted_group = ChannelGroup.objects.get(pk=instance.pk)
             response_data = self.get_serializer(renamed_group).data
             response_data["demoted_group"] = self.get_serializer(demoted_group).data
@@ -1297,6 +1303,7 @@ class EffectiveChannelOrderingFilter(OrderingFilter):
             prefix = "-" if term.startswith("-") else ""
             field = term.lstrip("-")
             if field == "category_order":
+                number_alias, number_coalesce = self.EFFECTIVE_ORDER_MAP["channel_number"]
                 aliases.update(
                     category_rank=Case(
                         When(
@@ -1309,21 +1316,30 @@ class EffectiveChannelOrderingFilter(OrderingFilter):
                     effective_group_id=Coalesce(
                         "override__channel_group_id", "channel_group_id"
                     ),
-                    effective_number=Coalesce(
-                        "override__channel_number", "channel_number"
-                    ),
+                    **{number_alias: Coalesce(*number_coalesce)},
                 )
                 # Compute each group's first visible number in the same query.
+                # Ungrouped channels get no minimum so they sort after groups.
                 aliases["category_min"] = Window(
-                    Min("effective_number", filter=Q(hidden_from_output=False)),
+                    Min(
+                        number_alias,
+                        filter=Q(
+                            hidden_from_output=False,
+                            effective_group_id__isnull=False,
+                        ),
+                    ),
                     partition_by=[F("effective_group_id")],
                 )
-                rank = F("category_rank")
+                direction = (
+                    lambda expr: expr.desc(nulls_last=True)
+                    if prefix
+                    else expr.asc(nulls_last=True)
+                )
                 terms.extend([
-                    rank.desc(nulls_last=True) if prefix else rank.asc(nulls_last=True),
-                    F("category_min").asc(nulls_last=True),
-                    F("effective_group_id").asc(nulls_last=True),
-                    F("effective_number").asc(nulls_last=True),
+                    direction(F("category_rank")),
+                    direction(F("category_min")),
+                    direction(F("effective_group_id")),
+                    F(number_alias).asc(nulls_last=True),
                     "pk",
                 ])
                 break

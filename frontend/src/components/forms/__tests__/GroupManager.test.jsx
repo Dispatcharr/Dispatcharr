@@ -253,6 +253,7 @@ describe('GroupManager', () => {
       renderGroupManager();
 
       fireEvent.click(screen.getByRole('button', { name: 'Reorder Categories' }));
+      expect(screen.queryByText('Filter Groups')).not.toBeInTheDocument();
       expect(screen.getByText(/Drag the categories into the order/)).toBeInTheDocument();
       expect(screen.getByText('Sports')).toBeInTheDocument();
 
