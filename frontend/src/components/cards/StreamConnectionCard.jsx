@@ -18,6 +18,8 @@ import {
   useMantineTheme,
 } from '@mantine/core';
 import {
+  ChevronDown,
+  ChevronRight,
   CirclePlay,
   Gauge,
   HardDriveDownload,
@@ -57,6 +59,14 @@ import {
 import useVideoStore from '../../store/useVideoStore';
 import { buildLiveStreamUrl } from '../../utils/components/FloatingVideoUtils.js';
 
+// Max width of the right-hand Stream/M3U profile column on the card header.
+const PROFILE_COLUMN_WIDTH = 180;
+
+// Channels with more clients than this start with the client list collapsed.
+const CLIENTS_AUTO_COLLAPSE_THRESHOLD = 3;
+// Max height of the client list before it scrolls (about 4 rows + header).
+const CLIENTS_LIST_MAX_HEIGHT = 190;
+
 // Create a separate component for each channel card to properly handle the hook
 const StreamConnectionCard = ({
   channel,
@@ -74,6 +84,9 @@ const StreamConnectionCard = ({
   const [currentM3UProfile, setCurrentM3UProfile] = useState(null); // Add state for current M3U profile
   const [data, setData] = useState([]);
   const [previewedStream, setPreviewedStream] = useState(null);
+  // null = follow the default (collapsed when there are many clients);
+  // true/false = the user's explicit choice for this card.
+  const [clientsOpenOverride, setClientsOpenOverride] = useState(null);
 
   const theme = useMantineTheme();
 
@@ -389,6 +402,7 @@ const StreamConnectionCard = ({
 
   const channelClientsTable = useTable({
     ...TableHelper.defaultProperties,
+    headerPinned: true,
     columns: clientsColumns,
     data,
     allRowIds: data.map((client) => client.id),
@@ -492,6 +506,15 @@ const StreamConnectionCard = ({
   const totalBytes = channel.total_bytes || 0;
   const clientCount = channel.client_count || 0;
   const avgBitrate = channel.avg_bitrate || '0 Kbps';
+  const clientsOpen =
+    clientsOpenOverride ?? data.length <= CLIENTS_AUTO_COLLAPSE_THRESHOLD;
+  const uniqueUserCount = new Set(
+    data.map((client) =>
+      client.user_id && String(client.user_id) !== '0'
+        ? String(client.user_id)
+        : 'anonymous'
+    )
+  ).size;
   const streamProfileName = channel.stream_profile?.name || 'Unknown Profile';
 
   // Use currentM3UProfile if available, otherwise fall back to channel data
@@ -600,28 +623,49 @@ const StreamConnectionCard = ({
         </Group>
 
         {/* Stream Profile on right - absolutely positioned */}
-        <Box pos="absolute" top={65} right={16} style={{ zIndex: 1 }}>
-          <Tooltip label="Active Stream Profile">
-            <Group gap={5}>
-              <Video size="18" />
-              {streamProfileName}
+        <Box
+          pos="absolute"
+          top={65}
+          right={16}
+          maw={PROFILE_COLUMN_WIDTH}
+          style={{ zIndex: 1 }}
+        >
+          <Tooltip label={`Active Stream Profile: ${streamProfileName}`}>
+            <Group gap={5} wrap="nowrap">
+              <Video size="18" style={{ flexShrink: 0 }} />
+              <Text size="sm" truncate>
+                {streamProfileName}
+              </Text>
             </Group>
           </Tooltip>
         </Box>
 
         {/* M3U Profile on right - absolutely positioned */}
-        <Box pos="absolute" top={95} right={16} style={{ zIndex: 1 }}>
-          <Group gap={5}>
-            <HardDriveUpload size="18" />
-            <Tooltip label="Current M3U Profile">
-              <Text size="xs">{m3uProfileName}</Text>
-            </Tooltip>
-          </Group>
+        <Box
+          pos="absolute"
+          top={95}
+          right={16}
+          maw={PROFILE_COLUMN_WIDTH}
+          style={{ zIndex: 1 }}
+        >
+          <Tooltip label={`Current M3U Profile: ${m3uProfileName}`}>
+            <Group gap={5} wrap="nowrap">
+              <HardDriveUpload size="18" style={{ flexShrink: 0 }} />
+              <Text size="xs" truncate>
+                {m3uProfileName}
+              </Text>
+            </Group>
+          </Tooltip>
         </Box>
 
         {/* Channel Name on left */}
-        <Box mt={4}>
-          <Text fw={500}>{channelName}</Text>
+        {/* Reserve the profile column's width so the name never runs under it */}
+        <Box mt={4} pr={PROFILE_COLUMN_WIDTH + 8}>
+          <Tooltip label={channelName} multiline maw={400} openDelay={300}>
+            <Text fw={500} lineClamp={2} style={{ wordBreak: 'break-word' }}>
+              {channelName}
+            </Text>
+          </Tooltip>
         </Box>
 
         {/* Display current program on its own line */}
@@ -768,7 +812,45 @@ const StreamConnectionCard = ({
           </Group>
         </Group>
 
-        <CustomTable table={channelClientsTable} />
+        <Box>
+          <Group
+            gap={4}
+            wrap="nowrap"
+            mb={clientsOpen ? 4 : 0}
+            style={{ cursor: 'pointer' }}
+            onClick={() => setClientsOpenOverride(!clientsOpen)}
+          >
+            <ActionIcon
+              size="xs"
+              variant="transparent"
+              aria-label={clientsOpen ? 'Collapse clients' : 'Expand clients'}
+              aria-expanded={clientsOpen}
+            >
+              {clientsOpen ? (
+                <ChevronDown size={16} />
+              ) : (
+                <ChevronRight size={16} />
+              )}
+            </ActionIcon>
+            <Text size="sm" fw={500}>
+              {`Clients (${data.length})`}
+            </Text>
+            <Text size="xs" c="dimmed">
+              {`${uniqueUserCount} ${uniqueUserCount === 1 ? 'user' : 'users'}`}
+            </Text>
+          </Group>
+          {clientsOpen && (
+            <Box
+              data-testid="clients-scroll-area"
+              style={{
+                maxHeight: CLIENTS_LIST_MAX_HEIGHT,
+                overflowY: 'auto',
+              }}
+            >
+              <CustomTable table={channelClientsTable} />
+            </Box>
+          )}
+        </Box>
       </Stack>
     </Card>
   );
