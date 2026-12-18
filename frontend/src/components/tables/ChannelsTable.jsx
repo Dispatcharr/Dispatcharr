@@ -353,7 +353,8 @@ const ChannelsTable = ({ onReady }) => {
   const pagination = useChannelsTableStore((s) => s.pagination);
   const setPagination = useChannelsTableStore((s) => s.setPagination);
   const sorting = useChannelsTableStore((s) => s.sorting);
-  const isGroupOrder = sorting[0]?.id === 'group_order';
+  const isGroupOrder =
+    sorting[0]?.id === 'channel_group' || sorting[0]?.id === 'group_order';
   const groupRankSignature = useMemo(() => {
     if (!isGroupOrder) return '';
     return Object.values(channelGroups)
@@ -1755,26 +1756,6 @@ const ChannelsTable = ({ onReady }) => {
             visibilityFilter={visibilityFilter}
             setVisibilityFilter={setVisibilityFilter}
           />
-
-          {hasChannels && (
-            <Button
-              size="xs"
-              variant="subtle"
-              onClick={() => {
-                setPagination({ ...pagination, pageIndex: 0 });
-                setSorting([
-                  {
-                    id: isGroupOrder ? 'channel_number' : 'group_order',
-                    desc: false,
-                  },
-                ]);
-              }}
-            >
-              {isGroupOrder
-                ? 'Sort by Channel Number'
-                : 'Sort by Group Order'}
-            </Button>
-          )}
 
           {/* Table or ghost empty state inside Paper */}
           <Box>

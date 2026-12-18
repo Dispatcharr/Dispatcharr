@@ -136,7 +136,7 @@ const getSortParam = (sorting) => {
   let sortField = sorting[0].id;
   // Map frontend column ids to backend ordering field names
   const fieldMapping = {
-    channel_group: 'channel_group__name',
+    channel_group: 'group_order',
     epg: 'epg_data__name',
   };
   if (fieldMapping[sortField]) {

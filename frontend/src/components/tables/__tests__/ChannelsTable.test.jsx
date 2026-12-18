@@ -1382,7 +1382,7 @@ describe('ChannelsTable', () => {
         .mockResolvedValue([2, 1]);
 
       const setAllQueryIds = vi.fn();
-      const sorting = [{ id: 'group_order', desc: false }];
+      const sorting = [{ id: 'channel_group', desc: false }];
       const pagination = { pageIndex: 0, pageSize: 25 };
 
       setupMocks({
@@ -1395,6 +1395,7 @@ describe('ChannelsTable', () => {
         },
       });
       const view = render(<ChannelsTable />);
+      expect(capturedTableOptions.enableDragDrop).toBe(false);
       await waitFor(() => expect(queryChannels).toHaveBeenCalledTimes(1));
 
       // While the first fetch is still pending, group ranks change.
@@ -1422,7 +1423,7 @@ describe('ChannelsTable', () => {
 
     it('resets pagination to page 1 when group ranks change on a later page', async () => {
       const setPagination = vi.fn();
-      const sorting = [{ id: 'group_order', desc: false }];
+      const sorting = [{ id: 'channel_group', desc: false }];
       const pagination = { pageIndex: 2, pageSize: 25 };
 
       setupMocks({
