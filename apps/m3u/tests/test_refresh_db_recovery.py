@@ -93,3 +93,43 @@ class RefreshTaskDbStartupTests(SimpleTestCase):
 
         mock_retry.assert_called_once()
         self.assertTrue(account.is_active)
+
+
+class RefreshStartEventTests(SimpleTestCase):
+    """The UI must learn immediately that a refresh started (not only at the
+    first download/parse progress event), otherwise a prior error status stays
+    on screen if later events are slow or lost."""
+
+    class _StopRefresh(Exception):
+        pass
+
+    @patch("apps.m3u.tasks.send_m3u_update")
+    @patch("apps.m3u.tasks._set_m3u_account_status")
+    @patch("apps.m3u.tasks._get_active_m3u_account")
+    def test_start_event_sent_after_status_set_to_fetching(
+        self, mock_get_account, mock_set_status, mock_send
+    ):
+        from apps.m3u.models import M3UAccount
+        from apps.m3u.tasks import _refresh_single_m3u_account_impl
+
+        account = MagicMock(is_active=True, account_type=M3UAccount.Types.STADNARD)
+        account.name = "start-event"
+        mock_get_account.side_effect = [account, self._StopRefresh()]
+
+        order = []
+        mock_set_status.side_effect = lambda *a, **k: order.append("status")
+        mock_send.side_effect = lambda *a, **k: order.append("event")
+
+        with self.assertRaises(self._StopRefresh):
+            _refresh_single_m3u_account_impl(7)
+
+        self.assertEqual(order, ["status", "event"])
+        mock_set_status.assert_called_once()
+        self.assertEqual(mock_set_status.call_args.args[1], M3UAccount.Status.FETCHING)
+        mock_send.assert_called_once_with(
+            7,
+            "downloading",
+            0,
+            status=M3UAccount.Status.FETCHING,
+            message="Refresh in progress...",
+        )
