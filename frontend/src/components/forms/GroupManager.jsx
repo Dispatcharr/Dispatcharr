@@ -24,6 +24,7 @@ import {
   GripVertical,
   Minus,
   Plus,
+  RotateCcw,
   SquareMinus,
   SquarePen,
   SquarePlus,
@@ -295,6 +296,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
   const [isReordering, setIsReordering] = useState(false);
   const [reorderGroups, setReorderGroups] = useState([]);
   const [isSavingOrder, setIsSavingOrder] = useState(false);
+  const [isResettingOrder, setIsResettingOrder] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [groupUsage, setGroupUsage] = useState({});
@@ -310,6 +312,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
   const [groupToDelete, setGroupToDelete] = useState(null);
   const [groupAction, setGroupAction] = useState(null);
   const [confirmCleanupOpen, setConfirmCleanupOpen] = useState(false);
+  const [confirmResetOrderOpen, setConfirmResetOrderOpen] = useState(false);
   const [includeCustomInCleanup, setIncludeCustomInCleanup] = useState(false);
   const [deletingGroup, setDeletingGroup] = useState(false);
   const sensors = useSensors(
@@ -345,6 +348,13 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
     () => sortedGroups.some((group) => group.hasChannels),
     [sortedGroups]
   );
+
+  const hasCustomGroupOrder = useMemo(
+    () => channelGroupsArray.some((group) => group.sort_order != null),
+    [channelGroupsArray]
+  );
+
+  const isUpdatingOrder = isSavingOrder || isResettingOrder;
 
   const { filteredGroups, filterCounts } = useMemo(() => {
     const counts = { channels: 0, m3u: 0, unused: 0 };
@@ -469,20 +479,21 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
   const cancelReordering = useCallback(() => {
     setIsReordering(false);
     setReorderGroups([]);
+    setConfirmResetOrderOpen(false);
   }, []);
 
   const handleClose = useCallback(() => {
-    if (isSavingOrder) return;
+    if (isUpdatingOrder) return;
     cancelReordering();
     onClose();
-  }, [cancelReordering, isSavingOrder, onClose]);
+  }, [cancelReordering, isUpdatingOrder, onClose]);
 
   const handleStartReordering = useCallback(() => {
     const reorderable = sortedGroups.filter((group) => group.hasChannels);
-    if (reorderable.length === 0) return;
+    if (reorderable.length === 0 && !hasCustomGroupOrder) return;
     setReorderGroups(reorderable);
     setIsReordering(true);
-  }, [sortedGroups]);
+  }, [hasCustomGroupOrder, sortedGroups]);
 
   const handleGroupDragEnd = useCallback(({ active, over }) => {
     if (!over || active.id === over.id) return;
@@ -532,6 +543,44 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
       setIsSavingOrder(false);
     }
   }, [cancelReordering, channelGroups, reorderGroups, sortedGroups]);
+
+  const executeResetGroupOrder = useCallback(async () => {
+    if (!hasCustomGroupOrder || isUpdatingOrder) return;
+
+    setIsResettingOrder(true);
+    try {
+      await reorderChannelGroups([]);
+      showNotification({
+        title: 'Success',
+        message: 'Group order reset to automatic.',
+        color: 'green',
+      });
+      setConfirmResetOrderOpen(false);
+      cancelReordering();
+    } catch {
+      showNotification({
+        title: 'Error',
+        message: 'Failed to reset group order.',
+        color: 'red',
+      });
+      setConfirmResetOrderOpen(false);
+    } finally {
+      setIsResettingOrder(false);
+    }
+  }, [cancelReordering, hasCustomGroupOrder, isUpdatingOrder]);
+
+  const handleResetGroupOrder = useCallback(() => {
+    if (!hasCustomGroupOrder || isUpdatingOrder) return;
+    if (isWarningSuppressed('reset-group-order')) {
+      return executeResetGroupOrder();
+    }
+    setConfirmResetOrderOpen(true);
+  }, [
+    executeResetGroupOrder,
+    hasCustomGroupOrder,
+    isUpdatingOrder,
+    isWarningSuppressed,
+  ]);
 
   const handleCreate = useCallback(async () => {
     if (!newGroupName.trim()) {
@@ -788,7 +837,10 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
                     variant="light"
                     size="sm"
                     onClick={handleStartReordering}
-                    disabled={isReordering || !hasReorderableGroups}
+                    disabled={
+                      isReordering ||
+                      (!hasReorderableGroups && !hasCustomGroupOrder)
+                    }
                   >
                     Reorder Groups
                   </Button>
@@ -886,25 +938,29 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
               {isReordering ? (
                 <>
                   <Text size="sm" c="dimmed">
-                    Drag the groups into the order you want. Channel numbers stay the same.
+                    {reorderGroups.length > 0
+                      ? 'Drag the groups into the order you want. Channel numbers stay the same.'
+                      : 'No groups with channels to reorder. You can reset the saved custom order back to automatic.'}
                   </Text>
-                  <DndContext
-                    collisionDetection={closestCenter}
-                    modifiers={[restrictToVerticalAxis]}
-                    onDragEnd={handleGroupDragEnd}
-                    sensors={sensors}
-                  >
-                    <SortableContext
-                      items={reorderGroups.map((group) => group.id)}
-                      strategy={verticalListSortingStrategy}
+                  {reorderGroups.length > 0 && (
+                    <DndContext
+                      collisionDetection={closestCenter}
+                      modifiers={[restrictToVerticalAxis]}
+                      onDragEnd={handleGroupDragEnd}
+                      sensors={sensors}
                     >
-                      <Stack gap="xs">
-                        {reorderGroups.map((group) => (
-                          <SortableGroup key={group.id} group={group} />
-                        ))}
-                      </Stack>
-                    </SortableContext>
-                  </DndContext>
+                      <SortableContext
+                        items={reorderGroups.map((group) => group.id)}
+                        strategy={verticalListSortingStrategy}
+                      >
+                        <Stack gap="xs">
+                          {reorderGroups.map((group) => (
+                            <SortableGroup key={group.id} group={group} />
+                          ))}
+                        </Stack>
+                      </SortableContext>
+                    </DndContext>
+                  )}
                 </>
               ) : (
                 <>
@@ -961,23 +1017,39 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
 
           <Divider />
 
-          <Flex justify="flex-end" gap="xs">
+          <Flex
+            justify={isReordering ? 'space-between' : 'flex-end'}
+            align="center"
+            gap="xs"
+          >
             {isReordering ? (
               <>
                 <Button
-                  variant="default"
-                  onClick={cancelReordering}
-                  disabled={isSavingOrder}
+                  variant="subtle"
+                  color="orange"
+                  leftSection={<RotateCcw size={16} />}
+                  onClick={handleResetGroupOrder}
+                  loading={isResettingOrder}
+                  disabled={!hasCustomGroupOrder || isSavingOrder}
                 >
-                  Cancel
+                  Reset to Auto
                 </Button>
-                <Button
-                  onClick={handleSaveGroupOrder}
-                  loading={isSavingOrder}
-                  disabled={reorderGroups.length === 0}
-                >
-                  Save Group Order
-                </Button>
+                <Group gap="xs">
+                  <Button
+                    variant="default"
+                    onClick={cancelReordering}
+                    disabled={isUpdatingOrder}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    onClick={handleSaveGroupOrder}
+                    loading={isSavingOrder}
+                    disabled={reorderGroups.length === 0 || isResettingOrder}
+                  >
+                    Save Group Order
+                  </Button>
+                </Group>
               </>
             ) : (
               <Button variant="default" onClick={handleClose}>
@@ -1059,6 +1131,26 @@ This action cannot be undone.`}
         cancelLabel="Cancel"
         actionKey="cleanup-groups"
         onSuppressChange={suppressWarning}
+        size="md"
+        zIndex={2100}
+      />
+
+      <ConfirmationDialog
+        opened={confirmResetOrderOpen}
+        onClose={() => !isResettingOrder && setConfirmResetOrderOpen(false)}
+        onConfirm={executeResetGroupOrder}
+        loading={isResettingOrder}
+        title="Reset Group Order"
+        message={
+          <div style={{ whiteSpace: 'pre-line' }}>
+            {`Are you sure you want to reset the custom group order back to automatic?
+
+All saved group positions will be cleared. This action cannot be undone.`}
+          </div>
+        }
+        confirmLabel="Reset to Auto"
+        cancelLabel="Cancel"
+        actionKey="reset-group-order"
         size="md"
         zIndex={2100}
       />

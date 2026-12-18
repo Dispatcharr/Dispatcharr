@@ -25,9 +25,8 @@ from django.db.models import (
     Subquery,
     Value,
     When,
-    Window,
 )
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, Lower
 import os, json, requests, logging, mimetypes, threading, time
 from urllib.parse import urlencode
 from datetime import timedelta
@@ -1321,6 +1320,7 @@ class EffectiveChannelOrderingFilter(OrderingFilter):
             field = term.lstrip("-")
             if field == "group_order":
                 number_alias, number_coalesce = self.EFFECTIVE_ORDER_MAP["channel_number"]
+                _, group_name_coalesce = self.EFFECTIVE_ORDER_MAP["channel_group__name"]
                 aliases.update(
                     group_rank=Case(
                         When(
@@ -1330,22 +1330,14 @@ class EffectiveChannelOrderingFilter(OrderingFilter):
                         default=F("channel_group__sort_order"),
                         output_field=IntegerField(),
                     ),
+                    # Fall back to case-insensitive A-Z group name when no custom
+                    # sort_order is set. Ungrouped channels evaluate to NULL and
+                    # always sort after groups.
+                    group_name_lower=Lower(Coalesce(*group_name_coalesce)),
                     effective_group_id=Coalesce(
                         "override__channel_group_id", "channel_group_id"
                     ),
                     **{number_alias: Coalesce(*number_coalesce)},
-                )
-                # Compute each group's first visible number in the same query.
-                # Ungrouped channels get no minimum so they sort after groups.
-                aliases["group_min"] = Window(
-                    Min(
-                        number_alias,
-                        filter=Q(
-                            hidden_from_output=False,
-                            effective_group_id__isnull=False,
-                        ),
-                    ),
-                    partition_by=[F("effective_group_id")],
                 )
                 direction = (
                     lambda expr: expr.desc(nulls_last=True)
@@ -1354,7 +1346,7 @@ class EffectiveChannelOrderingFilter(OrderingFilter):
                 )
                 terms.extend([
                     direction(F("group_rank")),
-                    direction(F("group_min")),
+                    direction(F("group_name_lower")),
                     direction(F("effective_group_id")),
                     F(number_alias).asc(nulls_last=True),
                     "pk",

@@ -419,25 +419,49 @@ class ChannelListEffectiveOrderingTests(TestCase):
             [1.0, 2.0, 3.0],
         )
 
-    def test_unranked_group_order_matches_xtream_visible_minimum(self):
-        from apps.output.views import xc_get_live_categories
-
-        earlier = ChannelGroup.objects.create(name="Earlier")
-        first = Channel.objects.create(name="First", channel_number=0.9, channel_group=earlier)
-        last = Channel.objects.create(name="Last", channel_number=9, channel_group=earlier)
-        Channel.objects.create(
-            name="Hidden", channel_number=0.1, channel_group=self.group, hidden_from_output=True
+    def test_unranked_group_order_falls_back_to_alphabetical_group_name(self):
+        alpha = ChannelGroup.objects.create(name="alpha Group")
+        zeta = ChannelGroup.objects.create(name="Zeta Group")
+        alpha_second = Channel.objects.create(
+            name="Alpha Second", channel_number=100, channel_group=alpha
         )
-        response = self.client.get(
+        alpha_first = Channel.objects.create(
+            name="Alpha First", channel_number=50, channel_group=alpha
+        )
+        zeta_channel = Channel.objects.create(
+            name="Zeta First", channel_number=0.5, channel_group=zeta
+        )
+
+        asc_response = self.client.get(
             "/api/channels/channels/", {"ordering": "group_order", "page_size": 50}
         )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        groups = [int(row["category_id"]) for row in xc_get_live_categories(self.user)]
-        self.assertEqual(groups, [earlier.id, self.group.id])
-        rows = response.data["results"]
-        self.assertEqual([row["id"] for row in rows[:2]], [first.id, last.id])
+        self.assertEqual(asc_response.status_code, status.HTTP_200_OK)
         self.assertEqual(
-            list(dict.fromkeys(row["channel_group_id"] for row in rows)), groups
+            [row["id"] for row in asc_response.data["results"]],
+            [
+                alpha_first.id,
+                alpha_second.id,
+                self.channel_a.id,
+                self.channel_b.id,
+                self.channel_c.id,
+                zeta_channel.id,
+            ],
+        )
+
+        desc_response = self.client.get(
+            "/api/channels/channels/", {"ordering": "-group_order", "page_size": 50}
+        )
+        self.assertEqual(desc_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [row["id"] for row in desc_response.data["results"]],
+            [
+                zeta_channel.id,
+                self.channel_a.id,
+                self.channel_b.id,
+                self.channel_c.id,
+                alpha_first.id,
+                alpha_second.id,
+            ],
         )
 
     def test_group_order_places_ungrouped_channels_after_groups(self):
@@ -453,7 +477,7 @@ class ChannelListEffectiveOrderingTests(TestCase):
     def test_descending_group_order_reverses_ranked_and_unranked_groups(self):
         first_ranked = ChannelGroup.objects.create(name="First Ranked", sort_order=0)
         second_ranked = ChannelGroup.objects.create(name="Second Ranked", sort_order=1)
-        later_unranked = ChannelGroup.objects.create(name="Later Unranked")
+        zeta_unranked = ChannelGroup.objects.create(name="Zeta Unranked")
         ch_r1 = Channel.objects.create(
             name="R1", channel_number=20, channel_group=first_ranked
         )
@@ -463,10 +487,10 @@ class ChannelListEffectiveOrderingTests(TestCase):
         ch_r2_b = Channel.objects.create(
             name="R2B", channel_number=11, channel_group=second_ranked
         )
-        ch_u_late = Channel.objects.create(
-            name="ULate", channel_number=50, channel_group=later_unranked
+        ch_u_zeta = Channel.objects.create(
+            name="UZeta", channel_number=0.5, channel_group=zeta_unranked
         )
-        ungrouped = Channel.objects.create(name="Ungrouped", channel_number=0.5)
+        ungrouped = Channel.objects.create(name="Ungrouped", channel_number=0.2)
 
         response = self.client.get(
             "/api/channels/channels/", {"ordering": "-group_order", "page_size": 50}
@@ -479,7 +503,7 @@ class ChannelListEffectiveOrderingTests(TestCase):
                 ch_r2_a.id,
                 ch_r2_b.id,
                 ch_r1.id,
-                ch_u_late.id,
+                ch_u_zeta.id,
                 self.channel_a.id,
                 self.channel_b.id,
                 self.channel_c.id,
