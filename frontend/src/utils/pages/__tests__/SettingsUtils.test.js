@@ -101,6 +101,34 @@ describe('SettingsUtils', () => {
       expect(result.hdhr_output_format).toBe('mpegts');
     });
 
+    it('treats non-positive hdhr_tuner_count values as Auto', () => {
+      for (const value of [-5, 0, '0', '', null]) {
+        const result = SettingsUtils.parseGroupSettings(
+          { stream_settings: { value: { hdhr_tuner_count: value } } },
+          'stream_settings'
+        );
+        expect(result.hdhr_tuner_count).toBe(0);
+      }
+
+      const configured = SettingsUtils.parseGroupSettings(
+        { stream_settings: { value: { hdhr_tuner_count: '20' } } },
+        'stream_settings'
+      );
+      expect(configured.hdhr_tuner_count).toBe(20);
+
+      const capped = SettingsUtils.parseGroupSettings(
+        {
+          stream_settings: {
+            value: {
+              hdhr_tuner_count: SettingsUtils.HDHR_TUNER_COUNT_MAX + 500,
+            },
+          },
+        },
+        'stream_settings'
+      );
+      expect(capped.hdhr_tuner_count).toBe(SettingsUtils.HDHR_TUNER_COUNT_MAX);
+    });
+
     it('parses hdhr_output_format system sentinel', () => {
       const result = SettingsUtils.parseGroupSettings(
         {

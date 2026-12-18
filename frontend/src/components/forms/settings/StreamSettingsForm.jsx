@@ -5,6 +5,7 @@ import useStreamProfilesStore from '../../../store/streamProfiles.jsx';
 import useOutputProfilesStore from '../../../store/outputProfiles.jsx';
 import React, { useEffect, useState } from 'react';
 import {
+  HDHR_TUNER_COUNT_MAX,
   getChangedGroupSettings,
   parseGroupSettings,
   rehashStreams,
@@ -169,6 +170,9 @@ const StreamSettingsForm = React.memo(({ active }) => {
     }
   };
 
+  const hdhrTunerCount = Number(form.values['hdhr_tuner_count']);
+  const isTunerCountAuto = !(hdhrTunerCount > 0);
+
   return (
     <>
       <form onSubmit={form.onSubmit(onSubmit)}>
@@ -246,13 +250,43 @@ const StreamSettingsForm = React.memo(({ active }) => {
           description="Tuner count reported to HDHR clients in discover.json. Auto calculates it from your M3U profiles and custom streams. This does not limit actual connections."
           placeholder="Auto"
           min={0}
+          max={HDHR_TUNER_COUNT_MAX}
+          // Empty means Auto (stored as 0). Mantine steps an empty field
+          // from startValue in both directions, so startValue={1} lets
+          // stepping up leave Auto while onValueChange ignores decrement
+          // when the field is already Auto.
+          startValue={1}
           allowDecimal={false}
           allowNegative={false}
-          // 0 is stored for Auto and shown as an empty field.
-          value={form.values['hdhr_tuner_count'] || ''}
-          onChange={(value) =>
-            form.setFieldValue('hdhr_tuner_count', Number(value) || 0)
+          isAllowed={({ floatValue }) => {
+            if (floatValue === undefined) {
+              return true;
+            }
+            if (isTunerCountAuto && floatValue === 0) {
+              return false;
+            }
+            return floatValue <= HDHR_TUNER_COUNT_MAX;
+          }}
+          className={
+            isTunerCountAuto ? 'number-input-down-disabled' : undefined
           }
+          // Non-positive values are Auto and shown as an empty field.
+          value={isTunerCountAuto ? '' : form.values['hdhr_tuner_count']}
+          onValueChange={({ floatValue }, { source }) => {
+            if (source === 'prop') {
+              return;
+            }
+            if (source === 'decrement' && isTunerCountAuto) {
+              return;
+            }
+            const next = Number(floatValue);
+            form.setFieldValue(
+              'hdhr_tuner_count',
+              Number.isFinite(next) && next > 0
+                ? Math.min(Math.trunc(next), HDHR_TUNER_COUNT_MAX)
+                : 0
+            );
+          }}
         />
 
         <MultiSelect

@@ -24,6 +24,7 @@ vi.mock('../../../../constants.js', () => ({
 
 // ── Utility mocks ──────────────────────────────────────────────────────────────
 vi.mock('../../../../utils/pages/SettingsUtils.js', () => ({
+  HDHR_TUNER_COUNT_MAX: 99,
   getChangedGroupSettings: vi.fn(),
   parseGroupSettings: vi.fn(),
   rehashStreams: vi.fn(),
@@ -119,7 +120,16 @@ vi.mock('@mantine/core', () => ({
       </select>
     </div>
   ),
-  NumberInput: ({ label, id, value, placeholder, description, onChange }) => (
+  NumberInput: ({
+    label,
+    id,
+    value,
+    placeholder,
+    description,
+    onChange,
+    onValueChange,
+    startValue,
+  }) => (
     <div>
       <label htmlFor={id}>{label}</label>
       <input
@@ -127,8 +137,20 @@ vi.mock('@mantine/core', () => ({
         id={id}
         aria-label={label}
         placeholder={placeholder}
+        data-start-value={startValue}
         value={value}
-        onChange={(e) => onChange?.(e.target.value)}
+        onChange={(e) => {
+          const raw = e.target.value;
+          onChange?.(raw);
+          onValueChange?.(
+            {
+              value: raw,
+              formattedValue: raw,
+              floatValue: raw === '' ? undefined : Number(raw),
+            },
+            { source: 'event' }
+          );
+        }}
       />
       <span>{description}</span>
     </div>
@@ -802,6 +824,7 @@ describe('StreamSettingsForm', () => {
 
       expect(input).toHaveValue('');
       expect(input).toHaveAttribute('placeholder', 'Auto');
+      expect(input).toHaveAttribute('data-start-value', '1');
       expect(
         screen.getByText(/does not limit actual connections/)
       ).toBeInTheDocument();

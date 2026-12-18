@@ -286,6 +286,8 @@ def scrub_output_profile_id(profile_id):
 
 # Setting group keys
 STREAM_SETTINGS_KEY = "stream_settings"
+# Upper bound for an explicit HDHR TunerCount setting.
+HDHR_TUNER_COUNT_MAX = 99
 DVR_SETTINGS_KEY = "dvr_settings"
 BACKUP_SETTINGS_KEY = "backup_settings"
 PROXY_SETTINGS_KEY = "proxy_settings"
@@ -928,13 +930,14 @@ class CoreSettings(models.Model):
     def get_hdhr_tuner_count(cls):
         """Tuner count reported to HDHR clients, or 0 for automatic.
 
-        Missing, invalid, or non-positive values mean automatic.
+        Missing, invalid, or non-positive values mean automatic. Positive values
+        are clamped to ``HDHR_TUNER_COUNT_MAX``.
         """
         raw = cls.get_stream_settings().get("hdhr_tuner_count")
-        try:
-            return max(int(raw), 0) if raw is not None else 0
-        except (ValueError, TypeError):
+        # bool is an int subclass, so int(True) is 1. Treat it as unset.
+        if raw is None or isinstance(raw, bool):
             return 0
+        return clamp_int(raw, 0, 0, HDHR_TUNER_COUNT_MAX)
 
     @classmethod
     def get_hdhr_output_format(cls):

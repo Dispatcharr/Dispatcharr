@@ -14,8 +14,10 @@ from .models import (
     EPG_HISTORY_MAX_DAYS_DEFAULT,
     EPG_HISTORY_MIN_DAYS_DEFAULT,
     EPG_SETTINGS_KEY,
+    HDHR_TUNER_COUNT_MAX,
     NETWORK_ACCESS_KEY,
     PROXY_SETTINGS_KEY,
+    STREAM_SETTINGS_KEY,
     SYSTEM_SETTINGS_KEY,
     REVERSE_PROXY_AUTH_KEY,
 )
@@ -124,6 +126,17 @@ def _clamp_epg_history_fields(value):
         )
 
 
+def _clamp_stream_settings_fields(value):
+    """Clamp stream settings numeric fields on write (in-place)."""
+    if not isinstance(value, dict) or "hdhr_tuner_count" not in value:
+        return
+    raw = value["hdhr_tuner_count"]
+    if raw is None or isinstance(raw, bool):
+        value["hdhr_tuner_count"] = 0
+    else:
+        value["hdhr_tuner_count"] = clamp_int(raw, 0, 0, HDHR_TUNER_COUNT_MAX)
+
+
 class CoreSettingsSerializer(serializers.ModelSerializer):
     class Meta:
         model = CoreSettings
@@ -143,6 +156,8 @@ class CoreSettingsSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         if validated_data.get("key") == EPG_SETTINGS_KEY:
             _clamp_epg_history_fields(validated_data.get("value"))
+        if validated_data.get("key") == STREAM_SETTINGS_KEY:
+            _clamp_stream_settings_fields(validated_data.get("value"))
         return super().create(validated_data)
 
     def update(self, instance, validated_data):
@@ -189,6 +204,9 @@ class CoreSettingsSerializer(serializers.ModelSerializer):
 
         if instance.key == EPG_SETTINGS_KEY:
             _clamp_epg_history_fields(validated_data.get("value"))
+
+        if instance.key == STREAM_SETTINGS_KEY:
+            _clamp_stream_settings_fields(validated_data.get("value"))
 
         if instance.key == REVERSE_PROXY_AUTH_KEY:
             value = validated_data.get("value") or {}
