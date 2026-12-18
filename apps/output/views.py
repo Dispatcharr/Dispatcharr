@@ -642,9 +642,8 @@ def xc_get_live_categories(user):
             channels__id__in=visible_channel_ids,
             **hidden_exclusion,
         )
-        .distinct()
         .annotate(min_channel_number=effective_min)
-        .order_by(F("sort_order").asc(nulls_last=True), "min_channel_number")
+        .order_by(F("sort_order").asc(nulls_last=True), "min_channel_number", "id")
     )
 
     for group in channel_groups:

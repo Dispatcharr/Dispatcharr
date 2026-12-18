@@ -588,7 +588,7 @@ const ChannelsTable = ({ onReady }) => {
     [pagination.pageSize, setTablePrefs, setAllRowIds, onReady, tvgsLoaded]
   );
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async ({ force = false } = {}) => {
     const params = buildFetchParams({
       pagination,
       sorting,
@@ -604,6 +604,7 @@ const ChannelsTable = ({ onReady }) => {
     const paramsString = params.toString();
 
     if (
+      !force &&
       fetchInProgressRef.current &&
       lastFetchParamsRef.current === paramsString
     )
@@ -619,13 +620,13 @@ const ChannelsTable = ({ onReady }) => {
         queryChannels(params),
         getAllChannelIds(params),
       ]);
-      fetchInProgressRef.current = false;
       if (currentFetchVersion !== fetchVersionRef.current) return;
+      fetchInProgressRef.current = false;
       setIsLoading(false);
       handleFetchSuccess(ids);
     } catch (error) {
-      fetchInProgressRef.current = false;
       if (currentFetchVersion !== fetchVersionRef.current) return;
+      fetchInProgressRef.current = false;
       setIsLoading(false);
       throw error;
     }
@@ -961,9 +962,13 @@ const ChannelsTable = ({ onReady }) => {
       isGroupOrder &&
       prev.signature !== groupRankSignature
     ) {
-      fetchData();
+      if (pagination.pageIndex !== 0) {
+        setPagination({ ...pagination, pageIndex: 0 });
+      } else {
+        fetchData({ force: true });
+      }
     }
-  }, [isGroupOrder, groupRankSignature, fetchData]);
+  }, [isGroupOrder, groupRankSignature, fetchData, pagination, setPagination]);
 
   // Store still has a nullish entry beyond just this render; refetch to clear it.
   useEffect(() => {

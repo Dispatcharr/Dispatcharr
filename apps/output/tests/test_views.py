@@ -1330,6 +1330,36 @@ class XcLiveCategoriesSortOrderTests(OutputEndpointTestMixin, TestCase):
         with self.assertNumQueries(1):
             self.assertEqual(len(xc_get_live_categories(self.user)), 21)
 
+    def test_ranked_groups_without_visible_channels_for_user_are_omitted(self):
+        profile = self._create_isolated_profile("xc-omitted-empty")
+        self.user.user_level = 1
+        self.user.channel_profiles.add(profile)
+
+        empty_ranked = ChannelGroup.objects.create(name="Empty Ranked", sort_order=0)
+        other_profile_ranked = ChannelGroup.objects.create(
+            name="Other Profile Ranked", sort_order=1
+        )
+        Channel.objects.create(
+            name="Not In Profile",
+            channel_number=1,
+            channel_group=other_profile_ranked,
+        )
+        visible_group = ChannelGroup.objects.create(name="Visible Ranked", sort_order=2)
+        self._add_channel_to_profile(
+            profile, visible_group, name="Allowed Channel", channel_number=10
+        )
+
+        categories = xc_get_live_categories(self.user)
+
+        self.assertEqual(
+            [category["category_id"] for category in categories],
+            [str(visible_group.id)],
+        )
+        self.assertNotIn(str(empty_ranked.id), [c["category_id"] for c in categories])
+        self.assertNotIn(
+            str(other_profile_ranked.id), [c["category_id"] for c in categories]
+        )
+
 
 class XcLiveStreamsCatchupAdvertisingTests(TestCase):
     """XC live streams omit tv_archive when catchup is disabled for the user."""

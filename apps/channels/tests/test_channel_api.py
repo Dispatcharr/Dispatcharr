@@ -1870,7 +1870,7 @@ class ChannelGroupEffectiveCountTests(TestCase):
         self.assertIsNone(claimed.sort_order)
         self.assertIsNone(response.data["demoted_group"]["sort_order"])
 
-    def test_renaming_ranked_provider_group_keeps_demoted_rank_when_provider_channels_remain(self):
+    def test_renaming_ranked_provider_group_assigns_distinct_ranks_when_provider_channels_remain(self):
         account = M3UAccount.objects.create(
             name="Rename Split Provider",
             server_url="http://example.com/split.m3u",
@@ -1878,21 +1878,27 @@ class ChannelGroupEffectiveCountTests(TestCase):
         claimed = ChannelGroup.objects.create_manual(name="Split Sports")
         claimed.sort_order = 2
         claimed.save(update_fields=["sort_order"])
+        following = ChannelGroup.objects.create(name="Following Group", sort_order=3)
         ChannelGroupM3UAccount.objects.create(
             channel_group=claimed,
             m3u_account=account,
         )
         Channel.objects.create(
-            name="Manual Ch",
-            channel_number=5.0,
+            name="SplitTest Manual",
+            channel_number=25.0,
             channel_group=claimed,
             auto_created=False,
         )
         Channel.objects.create(
-            name="Provider Ch",
+            name="SplitTest Provider",
             channel_number=6.0,
             channel_group=claimed,
             auto_created=True,
+        )
+        Channel.objects.create(
+            name="SplitTest Following",
+            channel_number=1.0,
+            channel_group=following,
         )
 
         response = self.client.patch(
@@ -1904,8 +1910,22 @@ class ChannelGroupEffectiveCountTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         renamed = ChannelGroup.objects.get(name="My Split Sports")
         claimed.refresh_from_db()
+        following.refresh_from_db()
         self.assertEqual(renamed.sort_order, 2)
-        self.assertEqual(claimed.sort_order, 2)
+        self.assertEqual(claimed.sort_order, 3)
+        self.assertEqual(following.sort_order, 4)
+        self.assertEqual(response.data["sort_order"], 2)
+        self.assertEqual(response.data["demoted_group"]["sort_order"], 3)
+
+        list_response = self.client.get(
+            "/api/channels/channels/",
+            {"ordering": "group_order", "search": "SplitTest", "page_size": 50},
+        )
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [row["effective_channel_group_id"] for row in list_response.data["results"]],
+            [renamed.id, claimed.id, following.id],
+        )
 
 
 class ChannelListOnlyCatchupFilterTests(TestCase):

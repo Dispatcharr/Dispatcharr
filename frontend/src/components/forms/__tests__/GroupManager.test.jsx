@@ -263,6 +263,60 @@ describe('GroupManager', () => {
         expect(ChannelGroupUtils.reorderChannelGroups).toHaveBeenCalledWith([2, 1])
       );
     });
+
+    it('preserves saved ranks of omitted empty groups when saving order', async () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({ id: 1, name: 'Sports', sort_order: 0, hasChannels: true }),
+          2: makeGroup({
+            id: 2,
+            name: 'Temporarily Empty',
+            sort_order: 1,
+            hasChannels: false,
+            channel_count: 0,
+          }),
+          3: makeGroup({ id: 3, name: 'News', sort_order: 2, hasChannels: true }),
+          4: makeGroup({
+            id: 4,
+            name: 'Unused Unranked',
+            sort_order: null,
+            hasChannels: false,
+            channel_count: 0,
+          }),
+        },
+      });
+      vi.mocked(ChannelGroupUtils.reorderChannelGroups).mockResolvedValue();
+      renderGroupManager();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Groups' }));
+      expect(screen.queryByText('Temporarily Empty')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Save Group Order' }));
+
+      await waitFor(() =>
+        expect(ChannelGroupUtils.reorderChannelGroups).toHaveBeenCalledWith([
+          1, 2, 3,
+        ])
+      );
+    });
+
+    it('disables Reorder Groups when no groups have channels', () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({
+            id: 1,
+            name: 'Empty Group',
+            sort_order: 0,
+            hasChannels: false,
+            channel_count: 0,
+          }),
+        },
+      });
+      renderGroupManager();
+
+      expect(
+        screen.getByRole('button', { name: 'Reorder Groups' })
+      ).toBeDisabled();
+    });
   });
 
   // ── Group rendering ────────────────────────────────────────────────────────

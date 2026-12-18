@@ -960,16 +960,33 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
         if has_provider_accounts and name != instance.name:
             with transaction.atomic():
                 renamed_group = ChannelGroup.objects.create_manual(name=name)
-                if instance.sort_order is not None and renamed_group.sort_order is None:
-                    renamed_group.sort_order = instance.sort_order
-                    renamed_group.save(update_fields=["sort_order"])
                 instance.channels.filter(auto_created=False).update(
                     channel_group=renamed_group
                 )
                 instance.m3u_accounts.filter(m3u_account__locked=True).delete()
-                if instance.sort_order is not None and not self._has_effective_channels(instance):
-                    instance.sort_order = None
-                    instance.save(update_fields=["sort_order"])
+                locked_groups = {
+                    group.pk: group
+                    for group in ChannelGroup.objects.select_for_update().order_by("pk")
+                }
+                locked_instance = locked_groups[instance.pk]
+                locked_renamed = locked_groups[renamed_group.pk]
+                original_rank = locked_instance.sort_order
+                if original_rank is not None:
+                    if not self._has_effective_channels(locked_instance):
+                        if locked_renamed.sort_order is None:
+                            locked_renamed.sort_order = original_rank
+                            locked_renamed.save(update_fields=["sort_order"])
+                        locked_instance.sort_order = None
+                        locked_instance.save(update_fields=["sort_order"])
+                    elif locked_renamed.sort_order is None:
+                        ChannelGroup.objects.filter(
+                            sort_order__gt=original_rank
+                        ).update(sort_order=F("sort_order") + 1)
+                        locked_renamed.sort_order = original_rank
+                        locked_renamed.save(update_fields=["sort_order"])
+                        locked_instance.sort_order = original_rank + 1
+                        locked_instance.save(update_fields=["sort_order"])
+                renamed_group = ChannelGroup.objects.get(pk=renamed_group.pk)
                 demoted_group = ChannelGroup.objects.get(pk=instance.pk)
             response_data = self.get_serializer(renamed_group).data
             response_data["demoted_group"] = self.get_serializer(demoted_group).data

@@ -341,6 +341,11 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
     [channelGroupsArray]
   );
 
+  const hasReorderableGroups = useMemo(
+    () => sortedGroups.some((group) => group.hasChannels),
+    [sortedGroups]
+  );
+
   const { filteredGroups, filterCounts } = useMemo(() => {
     const counts = { channels: 0, m3u: 0, unused: 0 };
     const filtered = [];
@@ -467,12 +472,15 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
   }, []);
 
   const handleClose = useCallback(() => {
+    if (isSavingOrder) return;
     cancelReordering();
     onClose();
-  }, [cancelReordering, onClose]);
+  }, [cancelReordering, isSavingOrder, onClose]);
 
   const handleStartReordering = useCallback(() => {
-    setReorderGroups(sortedGroups.filter((group) => group.hasChannels));
+    const reorderable = sortedGroups.filter((group) => group.hasChannels);
+    if (reorderable.length === 0) return;
+    setReorderGroups(reorderable);
     setIsReordering(true);
   }, [sortedGroups]);
 
@@ -486,9 +494,28 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
   }, []);
 
   const handleSaveGroupOrder = useCallback(async () => {
+    const activeReorderIds = reorderGroups
+      .map((group) => group.id)
+      .filter((id) => Boolean(channelGroups[id]));
+    if (activeReorderIds.length === 0) return;
+
+    // Preserve saved ranks for groups omitted from the editor (such as
+    // temporarily empty groups) by placing dragged groups back into the
+    // editable slots of the current full order.
+    const activeReorderSet = new Set(activeReorderIds);
+    let nextIndex = 0;
+    const orderedIds = [];
+    for (const group of sortedGroups) {
+      if (activeReorderSet.has(group.id)) {
+        orderedIds.push(activeReorderIds[nextIndex++]);
+      } else if (group.sort_order != null) {
+        orderedIds.push(group.id);
+      }
+    }
+
     setIsSavingOrder(true);
     try {
-      await reorderChannelGroups(reorderGroups.map((group) => group.id));
+      await reorderChannelGroups(orderedIds);
       showNotification({
         title: 'Success',
         message: 'Group order saved.',
@@ -504,7 +531,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
     } finally {
       setIsSavingOrder(false);
     }
-  }, [cancelReordering, reorderGroups]);
+  }, [cancelReordering, channelGroups, reorderGroups, sortedGroups]);
 
   const handleCreate = useCallback(async () => {
     if (!newGroupName.trim()) {
@@ -761,7 +788,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
                     variant="light"
                     size="sm"
                     onClick={handleStartReordering}
-                    disabled={isReordering}
+                    disabled={isReordering || !hasReorderableGroups}
                   >
                     Reorder Groups
                   </Button>
@@ -947,6 +974,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
                 <Button
                   onClick={handleSaveGroupOrder}
                   loading={isSavingOrder}
+                  disabled={reorderGroups.length === 0}
                 >
                   Save Group Order
                 </Button>
