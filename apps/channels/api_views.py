@@ -13,16 +13,20 @@ from django.shortcuts import get_object_or_404, get_list_or_404
 from django.core.paginator import Paginator
 from django.db import DataError, connection, transaction
 from django.db.models import (
+    Case,
     Count,
     Exists,
+    F,
     IntegerField,
+    Min,
     OuterRef,
     Prefetch,
     Q,
     Subquery,
     Value,
+    When,
 )
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, Lower
 import os, json, requests, logging, mimetypes, threading, time
 from urllib.parse import urlencode
 from datetime import timedelta
@@ -90,6 +94,7 @@ from .serializers import (
     StreamSerializer,
     ChannelSerializer,
     ChannelGroupSerializer,
+    ChannelGroupReorderSerializer,
     LogoSerializer,
     ChannelProfileMembershipSerializer,
     BulkChannelProfileMembershipSerializer,
@@ -708,6 +713,44 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         return permissions_for_action(self)
 
+    @extend_schema(
+        request=ChannelGroupReorderSerializer,
+        responses={
+            204: None,
+            400: inline_serializer(
+                name="ChannelGroupReorderError",
+                fields={"detail": serializers.CharField(required=False)},
+            ),
+        },
+        description=(
+            "Replace channel group order. Omitted groups lose their rank. "
+            "An empty list resets all ranks."
+        ),
+    )
+    @action(detail=False, methods=["post"], url_path="reorder")
+    def reorder(self, request, *args, **kwargs):
+        serializer = ChannelGroupReorderSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        group_ids = serializer.validated_data["group_ids"]
+
+        order_by_id = {group_id: index for index, group_id in enumerate(group_ids)}
+        with transaction.atomic():
+            groups = list(ChannelGroup.objects.select_for_update().order_by("pk"))
+            if not order_by_id.keys() <= {group.pk for group in groups}:
+                return Response(
+                    {"detail": "One or more channel groups do not exist."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            changed = []
+            for group in groups:
+                sort_order = order_by_id.get(group.pk)
+                if group.sort_order != sort_order:
+                    group.sort_order = sort_order
+                    changed.append(group)
+            ChannelGroup.objects.bulk_update(changed, ["sort_order"])
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     @staticmethod
     def _has_effective_channels(group):
         return Channel.objects.annotate(
@@ -835,8 +878,8 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
 
         # Count effective groups in one GROUP BY query rather than using a
         # correlated count subquery for every group in the list query.
-        effective_group_counts = {
-            row['gid']: row['c']
+        effective_group_stats = {
+            row['gid']: row
             for row in (
                 Channel.objects.annotate(
                     gid=Coalesce(
@@ -846,11 +889,19 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
                 )
                 .filter(gid__in=group_ids)
                 .values('gid')
-                .annotate(c=Count('id'))
+                .annotate(
+                    c=Count("id"),
+                    min_number=Min(
+                        Coalesce("override__channel_number", "channel_number"),
+                        filter=Q(hidden_from_output=False),
+                    ),
+                )
             )
         }
         for group in groups:
-            group.channel_count = effective_group_counts.get(group.id, 0)
+            stats = effective_group_stats.get(group.id, {})
+            group.channel_count = stats.get("c", 0)
+            group.min_channel_number = stats.get("min_number")
 
         # Pre-aggregate stream counts for all (account, group) pairs in a
         # single query so the nested ChannelGroupM3UAccountSerializer never
@@ -912,6 +963,29 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
                     channel_group=renamed_group
                 )
                 instance.m3u_accounts.filter(m3u_account__locked=True).delete()
+                locked_groups = {
+                    group.pk: group
+                    for group in ChannelGroup.objects.select_for_update().order_by("pk")
+                }
+                locked_instance = locked_groups[instance.pk]
+                locked_renamed = locked_groups[renamed_group.pk]
+                original_rank = locked_instance.sort_order
+                if original_rank is not None:
+                    if not self._has_effective_channels(locked_instance):
+                        if locked_renamed.sort_order is None:
+                            locked_renamed.sort_order = original_rank
+                            locked_renamed.save(update_fields=["sort_order"])
+                        locked_instance.sort_order = None
+                        locked_instance.save(update_fields=["sort_order"])
+                    elif locked_renamed.sort_order is None:
+                        ChannelGroup.objects.filter(
+                            sort_order__gt=original_rank
+                        ).update(sort_order=F("sort_order") + 1)
+                        locked_renamed.sort_order = original_rank
+                        locked_renamed.save(update_fields=["sort_order"])
+                        locked_instance.sort_order = original_rank + 1
+                        locked_instance.save(update_fields=["sort_order"])
+                renamed_group = ChannelGroup.objects.get(pk=renamed_group.pk)
                 demoted_group = ChannelGroup.objects.get(pk=instance.pk)
             response_data = self.get_serializer(renamed_group).data
             response_data["demoted_group"] = self.get_serializer(demoted_group).data
@@ -1244,6 +1318,40 @@ class EffectiveChannelOrderingFilter(OrderingFilter):
         for term in ordering:
             prefix = "-" if term.startswith("-") else ""
             field = term.lstrip("-")
+            if field == "group_order":
+                number_alias, number_coalesce = self.EFFECTIVE_ORDER_MAP["channel_number"]
+                _, group_name_coalesce = self.EFFECTIVE_ORDER_MAP["channel_group__name"]
+                aliases.update(
+                    group_rank=Case(
+                        When(
+                            override__channel_group_id__isnull=False,
+                            then=F("override__channel_group__sort_order"),
+                        ),
+                        default=F("channel_group__sort_order"),
+                        output_field=IntegerField(),
+                    ),
+                    # Fall back to case-insensitive A-Z group name when no custom
+                    # sort_order is set. Ungrouped channels evaluate to NULL and
+                    # always sort after groups.
+                    group_name_lower=Lower(Coalesce(*group_name_coalesce)),
+                    effective_group_id=Coalesce(
+                        "override__channel_group_id", "channel_group_id"
+                    ),
+                    **{number_alias: Coalesce(*number_coalesce)},
+                )
+                direction = (
+                    lambda expr: expr.desc(nulls_last=True)
+                    if prefix
+                    else expr.asc(nulls_last=True)
+                )
+                terms.extend([
+                    direction(F("group_rank")),
+                    direction(F("group_name_lower")),
+                    direction(F("effective_group_id")),
+                    F(number_alias).asc(nulls_last=True),
+                    "pk",
+                ])
+                break
             mapped = self.EFFECTIVE_ORDER_MAP.get(field)
             if mapped:
                 alias, coalesce_args = mapped
@@ -1267,7 +1375,10 @@ class ChannelViewSet(viewsets.ModelViewSet):
         EffectiveChannelOrderingFilter,
     ]
     filterset_class = ChannelFilter
-    ordering_fields = ["channel_number", "name", "channel_group__name", "epg_data__name"]
+    ordering_fields = [
+        "channel_number", "name", "channel_group__name", "epg_data__name",
+        "group_order",
+    ]
     ordering = ["-channel_number"]
 
     def create(self, request, *args, **kwargs):

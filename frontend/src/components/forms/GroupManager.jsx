@@ -11,7 +11,6 @@ import {
   Flex,
   Group,
   Modal,
-  ScrollArea,
   Stack,
   Text,
   TextInput,
@@ -22,8 +21,10 @@ import {
   Check,
   Database,
   Filter,
+  GripVertical,
   Minus,
   Plus,
+  RotateCcw,
   SquareMinus,
   SquarePen,
   SquarePlus,
@@ -31,6 +32,23 @@ import {
   Tv,
   X,
 } from 'lucide-react';
+import {
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from '@dnd-kit/core';
+import {
+  arrayMove,
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+  sortableKeyboardCoordinates,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
 import useChannelsStore from '../../store/channels';
 import useWarningsStore from '../../store/warnings';
 import ConfirmationDialog from '../ConfirmationDialog';
@@ -41,6 +59,7 @@ import {
   cleanupUnusedChannelGroups,
   deleteChannelGroup,
   unclaimChannelGroup,
+  reorderChannelGroups,
   updateChannelGroup,
 } from '../../utils/forms/ChannelGroupUtils.js';
 
@@ -50,6 +69,46 @@ const toGroupUsage = (group) => ({
   canEdit: group.m3u_account_count === 0 || group.is_custom,
   canDelete: group.channel_count === 0 && group.m3u_account_count === 0,
 });
+
+const SortableGroup = ({ group }) => {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: group.id });
+
+  return (
+    <Box
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+        opacity: isDragging ? 0.7 : 1,
+        position: 'relative',
+        border: '1px solid #444',
+        borderRadius: 8,
+        backgroundColor: isDragging ? '#3A3A3E' : '#2A2A2E',
+        padding: '8px',
+      }}
+    >
+      <Group gap="sm">
+        <ActionIcon
+          {...attributes}
+          {...listeners}
+          variant="transparent"
+          aria-label={`Drag ${group.name} to reorder`}
+          style={{ cursor: 'grab', touchAction: 'none' }}
+        >
+          <GripVertical size={16} />
+        </ActionIcon>
+        <Text size="sm">{group.name}</Text>
+      </Group>
+    </Box>
+  );
+};
 
 // Move GroupItem outside to prevent recreation on every render
 const GroupItem = React.memo(
@@ -234,6 +293,10 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
 
   const [editingGroupId, setEditingGroupId] = useState(null);
   const [editName, setEditName] = useState('');
+  const [isReordering, setIsReordering] = useState(false);
+  const [reorderGroups, setReorderGroups] = useState([]);
+  const [isSavingOrder, setIsSavingOrder] = useState(false);
+  const [isResettingOrder, setIsResettingOrder] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [groupUsage, setGroupUsage] = useState({});
@@ -249,8 +312,13 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
   const [groupToDelete, setGroupToDelete] = useState(null);
   const [groupAction, setGroupAction] = useState(null);
   const [confirmCleanupOpen, setConfirmCleanupOpen] = useState(false);
+  const [confirmResetOrderOpen, setConfirmResetOrderOpen] = useState(false);
   const [includeCustomInCleanup, setIncludeCustomInCleanup] = useState(false);
   const [deletingGroup, setDeletingGroup] = useState(false);
+  const sensors = useSensors(
+    useSensor(PointerSensor),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
 
   // Memoize the channel groups array to prevent unnecessary re-renders
   const channelGroupsArray = useMemo(
@@ -260,9 +328,33 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
 
   // Memoize sorted groups to prevent re-sorting on every render
   const sortedGroups = useMemo(
-    () => channelGroupsArray.sort((a, b) => a.name.localeCompare(b.name)),
+    () =>
+      [...channelGroupsArray].sort((a, b) => {
+        const aOrder = a.sort_order ?? Number.MAX_SAFE_INTEGER;
+        const bOrder = b.sort_order ?? Number.MAX_SAFE_INTEGER;
+        if (aOrder !== bOrder) return aOrder - bOrder;
+
+        const aChannelNumber = a.min_channel_number ?? Number.MAX_SAFE_INTEGER;
+        const bChannelNumber = b.min_channel_number ?? Number.MAX_SAFE_INTEGER;
+        if (aChannelNumber !== bChannelNumber) {
+          return aChannelNumber - bChannelNumber;
+        }
+        return a.name.localeCompare(b.name);
+      }),
     [channelGroupsArray]
   );
+
+  const hasReorderableGroups = useMemo(
+    () => sortedGroups.some((group) => group.hasChannels),
+    [sortedGroups]
+  );
+
+  const hasCustomGroupOrder = useMemo(
+    () => channelGroupsArray.some((group) => group.sort_order != null),
+    [channelGroupsArray]
+  );
+
+  const isUpdatingOrder = isSavingOrder || isResettingOrder;
 
   const { filteredGroups, filterCounts } = useMemo(() => {
     const counts = { channels: 0, m3u: 0, unused: 0 };
@@ -383,6 +475,112 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
     setEditingGroupId(null);
     setEditName('');
   }, []);
+
+  const cancelReordering = useCallback(() => {
+    setIsReordering(false);
+    setReorderGroups([]);
+    setConfirmResetOrderOpen(false);
+  }, []);
+
+  const handleClose = useCallback(() => {
+    if (isUpdatingOrder) return;
+    cancelReordering();
+    onClose();
+  }, [cancelReordering, isUpdatingOrder, onClose]);
+
+  const handleStartReordering = useCallback(() => {
+    const reorderable = sortedGroups.filter((group) => group.hasChannels);
+    if (reorderable.length === 0 && !hasCustomGroupOrder) return;
+    setReorderGroups(reorderable);
+    setIsReordering(true);
+  }, [hasCustomGroupOrder, sortedGroups]);
+
+  const handleGroupDragEnd = useCallback(({ active, over }) => {
+    if (!over || active.id === over.id) return;
+    setReorderGroups((groups) => {
+      const oldIndex = groups.findIndex((group) => group.id === active.id);
+      const newIndex = groups.findIndex((group) => group.id === over.id);
+      return arrayMove(groups, oldIndex, newIndex);
+    });
+  }, []);
+
+  const handleSaveGroupOrder = useCallback(async () => {
+    const activeReorderIds = reorderGroups
+      .map((group) => group.id)
+      .filter((id) => Boolean(channelGroups[id]));
+    if (activeReorderIds.length === 0) return;
+
+    // Preserve saved ranks for groups omitted from the editor (such as
+    // temporarily empty groups) by placing dragged groups back into the
+    // editable slots of the current full order.
+    const activeReorderSet = new Set(activeReorderIds);
+    let nextIndex = 0;
+    const orderedIds = [];
+    for (const group of sortedGroups) {
+      if (activeReorderSet.has(group.id)) {
+        orderedIds.push(activeReorderIds[nextIndex++]);
+      } else if (group.sort_order != null) {
+        orderedIds.push(group.id);
+      }
+    }
+
+    setIsSavingOrder(true);
+    try {
+      await reorderChannelGroups(orderedIds);
+      showNotification({
+        title: 'Success',
+        message: 'Group order saved.',
+        color: 'green',
+      });
+      cancelReordering();
+    } catch {
+      showNotification({
+        title: 'Error',
+        message: 'Failed to save group order.',
+        color: 'red',
+      });
+    } finally {
+      setIsSavingOrder(false);
+    }
+  }, [cancelReordering, channelGroups, reorderGroups, sortedGroups]);
+
+  const executeResetGroupOrder = useCallback(async () => {
+    if (!hasCustomGroupOrder || isUpdatingOrder) return;
+
+    setIsResettingOrder(true);
+    try {
+      await reorderChannelGroups([]);
+      showNotification({
+        title: 'Success',
+        message: 'Group order reset to automatic.',
+        color: 'green',
+      });
+      setConfirmResetOrderOpen(false);
+      cancelReordering();
+    } catch {
+      showNotification({
+        title: 'Error',
+        message: 'Failed to reset group order.',
+        color: 'red',
+      });
+      setConfirmResetOrderOpen(false);
+    } finally {
+      setIsResettingOrder(false);
+    }
+  }, [cancelReordering, hasCustomGroupOrder, isUpdatingOrder]);
+
+  const handleResetGroupOrder = useCallback(() => {
+    if (!hasCustomGroupOrder || isUpdatingOrder) return;
+    if (isWarningSuppressed('reset-group-order')) {
+      return executeResetGroupOrder();
+    }
+    setConfirmResetOrderOpen(true);
+  }, [
+    executeResetGroupOrder,
+    hasCustomGroupOrder,
+    isUpdatingOrder,
+    isWarningSuppressed,
+  ]);
 
   const handleCreate = useCallback(async () => {
     if (!newGroupName.trim()) {
@@ -583,193 +781,281 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
     <>
       <Modal
         opened={isOpen}
-        onClose={onClose}
+        onClose={handleClose}
         title="Group Manager"
         size="lg"
-        scrollAreaComponent={ScrollArea.Autosize}
         zIndex={2000}
       >
         <Stack>
-          <Alert icon={<AlertCircle size={16} />} color="blue" variant="light">
-            Manage channel groups. Promote groups to protect them from automatic
-            removal, or demote empty custom groups to remove that protection.
-          </Alert>
+          <Stack mah="min(65dvh, calc(100dvh - 10rem))" style={{ overflowY: 'auto' }}>
+            <Alert icon={<AlertCircle size={16} />} color="blue" variant="light">
+              Manage channel groups. Promote groups to protect them from automatic
+              removal, or demote empty custom groups to remove that protection.
+            </Alert>
 
-          {/* Create new group section */}
-          <Group justify="space-between">
-            {isCreating ? (
-              <Group style={{ flex: 1 }}>
-                <TextInput
-                  placeholder="Enter group name"
-                  value={newGroupName}
-                  onChange={handleNewGroupNameChange}
-                  style={{ flex: 1 }}
-                  onKeyPress={(e) => e.key === 'Enter' && handleCreate()}
-                  autoFocus
-                />
-                <ActionIcon color="green" onClick={handleCreate}>
-                  <Check size={16} />
-                </ActionIcon>
-                <ActionIcon
-                  color="gray"
-                  onClick={() => {
-                    setIsCreating(false);
-                    setNewGroupName('');
-                  }}
-                >
-                  <X size={16} />
-                </ActionIcon>
-              </Group>
-            ) : (
-              <Button
-                leftSection={<SquarePlus size={16} />}
-                variant="light"
-                size="sm"
-                onClick={() => setIsCreating(true)}
-              >
-                Add Group
-              </Button>
-            )}
-
-            {!isCreating && (
-              <Button
-                leftSection={<Trash size={16} />}
-                variant="light"
-                size="sm"
-                color="orange"
-                onClick={handleCleanup}
-                loading={isCleaningUp}
-              >
-                Cleanup Unused
-              </Button>
-            )}
-          </Group>
-
-          <Divider />
-
-          {/* Filter Controls */}
-          <Stack gap="sm">
-            <Group justify="space-between" align="center">
-              <Group align="center" gap="sm">
-                <Filter size={16} />
-                <Text size="sm" fw={600}>
-                  Filter Groups
-                </Text>
-              </Group>
-              <TextInput
-                placeholder="Search groups..."
-                value={searchTerm}
-                onChange={handleSearchChange}
-                size="sm"
-                style={{ width: '200px' }}
-                rightSection={
-                  searchTerm && (
-                    <ActionIcon
-                      size="sm"
-                      variant="subtle"
-                      onClick={() => setSearchTerm('')}
-                    >
-                      <X size={14} />
-                    </ActionIcon>
-                  )
-                }
-              />
-            </Group>
-
-            <Group gap="xs" align="center">
-              <Text size="xs" c="dimmed">
-                Show:
-              </Text>
-              <Chip
-                checked={showChannelGroups}
-                onChange={setShowChannelGroups}
-                size="sm"
-                color="blue"
-              >
-                <Group gap={4}>
-                  <Tv size={10} />
-                  Channel Groups ({filterCounts.channels})
-                </Group>
-              </Chip>
-              <Chip
-                checked={showM3UGroups}
-                onChange={setShowM3UGroups}
-                size="sm"
-                color="purple"
-              >
-                <Group gap={4}>
-                  <Database size={10} />
-                  M3U Groups ({filterCounts.m3u})
-                </Group>
-              </Chip>
-              <Chip
-                checked={showUnusedGroups}
-                onChange={setShowUnusedGroups}
-                size="sm"
-                color="gray"
-              >
-                Unused Groups ({filterCounts.unused})
-              </Chip>
-            </Group>
-          </Stack>
-
-          <Divider />
-
-          {/* Existing groups */}
-          <Stack>
-            <Text size="sm" fw={600}>
-              Groups ({filteredGroups.length}
-              {(searchTerm ||
-                !showChannelGroups ||
-                !showM3UGroups ||
-                !showUnusedGroups) &&
-                ` of ${sortedGroups.length}`}
-              )
-            </Text>
-
-            {loading ? (
-              <Text size="sm" c="dimmed">
-                Loading group information...
-              </Text>
-            ) : filteredGroups.length === 0 ? (
-              <Text size="sm" c="dimmed">
-                {searchTerm ||
-                !showChannelGroups ||
-                !showM3UGroups ||
-                !showUnusedGroups
-                  ? 'No groups found matching your filters'
-                  : 'No groups found'}
-              </Text>
-            ) : (
-              <Stack gap="xs">
-                {filteredGroups.map((group) => (
-                  <GroupItem
-                    key={group.id}
-                    group={group}
-                    editingGroupId={editingGroupId}
-                    editName={editName}
-                    onEditNameChange={handleEditNameChange}
-                    onSaveEdit={handleSaveEdit}
-                    onCancelEdit={handleCancelEdit}
-                    onEdit={handleEdit}
-                    onDelete={handleDelete}
-                    onDemote={handleDemote}
-                    onClaimCustom={handleClaimCustom}
-                    groupUsage={groupUsage}
-                    canEditGroup={canEditChannelGroup}
-                    canDeleteGroup={canDeleteChannelGroup}
+            {/* Create new group section */}
+            <Group justify="space-between">
+              {isCreating ? (
+                <Group style={{ flex: 1 }}>
+                  <TextInput
+                    placeholder="Enter group name"
+                    value={newGroupName}
+                    onChange={handleNewGroupNameChange}
+                    style={{ flex: 1 }}
+                    onKeyPress={(e) => e.key === 'Enter' && handleCreate()}
+                    autoFocus
                   />
-                ))}
-              </Stack>
+                  <ActionIcon color="green" onClick={handleCreate}>
+                    <Check size={16} />
+                  </ActionIcon>
+                  <ActionIcon
+                    color="gray"
+                    onClick={() => {
+                      setIsCreating(false);
+                      setNewGroupName('');
+                    }}
+                  >
+                    <X size={16} />
+                  </ActionIcon>
+                </Group>
+              ) : (
+                <Button
+                  leftSection={<SquarePlus size={16} />}
+                  variant="light"
+                  size="sm"
+                  onClick={() => setIsCreating(true)}
+                  disabled={isReordering}
+                >
+                  Add Group
+                </Button>
+              )}
+
+              {!isCreating && (
+                <Group gap="xs">
+                  <Button
+                    leftSection={<GripVertical size={16} />}
+                    variant="light"
+                    size="sm"
+                    onClick={handleStartReordering}
+                    disabled={
+                      isReordering ||
+                      (!hasReorderableGroups && !hasCustomGroupOrder)
+                    }
+                  >
+                    Reorder Groups
+                  </Button>
+                  <Button
+                    leftSection={<Trash size={16} />}
+                    variant="light"
+                    size="sm"
+                    color="orange"
+                    onClick={handleCleanup}
+                    loading={isCleaningUp}
+                    disabled={isReordering}
+                  >
+                    Cleanup Unused
+                  </Button>
+                </Group>
+              )}
+            </Group>
+
+            <Divider />
+
+            {/* Filter Controls */}
+            {!isReordering && (
+              <>
+                <Stack gap="sm">
+                  <Group justify="space-between" align="center">
+                    <Group align="center" gap="sm">
+                      <Filter size={16} />
+                      <Text size="sm" fw={600}>
+                        Filter Groups
+                      </Text>
+                    </Group>
+                    <TextInput
+                      placeholder="Search groups..."
+                      value={searchTerm}
+                      onChange={handleSearchChange}
+                      size="sm"
+                      style={{ width: '200px' }}
+                      rightSection={
+                        searchTerm && (
+                          <ActionIcon
+                            size="sm"
+                            variant="subtle"
+                            onClick={() => setSearchTerm('')}
+                          >
+                            <X size={14} />
+                          </ActionIcon>
+                        )
+                      }
+                    />
+                  </Group>
+
+                  <Group gap="xs" align="center">
+                    <Text size="xs" c="dimmed">
+                      Show:
+                    </Text>
+                    <Chip
+                      checked={showChannelGroups}
+                      onChange={setShowChannelGroups}
+                      size="sm"
+                      color="blue"
+                    >
+                      <Group gap={4}>
+                        <Tv size={10} />
+                        Channel Groups ({filterCounts.channels})
+                      </Group>
+                    </Chip>
+                    <Chip
+                      checked={showM3UGroups}
+                      onChange={setShowM3UGroups}
+                      size="sm"
+                      color="purple"
+                    >
+                      <Group gap={4}>
+                        <Database size={10} />
+                        M3U Groups ({filterCounts.m3u})
+                      </Group>
+                    </Chip>
+                    <Chip
+                      checked={showUnusedGroups}
+                      onChange={setShowUnusedGroups}
+                      size="sm"
+                      color="gray"
+                    >
+                      Unused Groups ({filterCounts.unused})
+                    </Chip>
+                  </Group>
+                </Stack>
+
+                <Divider />
+              </>
             )}
+
+            {/* Existing groups */}
+            <Stack>
+              {isReordering ? (
+                <>
+                  <Text size="sm" c="dimmed">
+                    {reorderGroups.length > 0
+                      ? 'Drag the groups into the order you want. Channel numbers stay the same.'
+                      : 'No groups with channels to reorder. You can reset the saved custom order back to automatic.'}
+                  </Text>
+                  {reorderGroups.length > 0 && (
+                    <DndContext
+                      collisionDetection={closestCenter}
+                      modifiers={[restrictToVerticalAxis]}
+                      onDragEnd={handleGroupDragEnd}
+                      sensors={sensors}
+                    >
+                      <SortableContext
+                        items={reorderGroups.map((group) => group.id)}
+                        strategy={verticalListSortingStrategy}
+                      >
+                        <Stack gap="xs">
+                          {reorderGroups.map((group) => (
+                            <SortableGroup key={group.id} group={group} />
+                          ))}
+                        </Stack>
+                      </SortableContext>
+                    </DndContext>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Text size="sm" fw={600}>
+                    Groups ({filteredGroups.length}
+                    {(searchTerm ||
+                      !showChannelGroups ||
+                      !showM3UGroups ||
+                      !showUnusedGroups) &&
+                      ` of ${sortedGroups.length}`}
+                    )
+                  </Text>
+
+                  {loading ? (
+                    <Text size="sm" c="dimmed">
+                      Loading group information...
+                    </Text>
+                  ) : filteredGroups.length === 0 ? (
+                    <Text size="sm" c="dimmed">
+                      {searchTerm ||
+                      !showChannelGroups ||
+                      !showM3UGroups ||
+                      !showUnusedGroups
+                        ? 'No groups found matching your filters'
+                        : 'No groups found'}
+                    </Text>
+                  ) : (
+                    <Stack gap="xs">
+                      {filteredGroups.map((group) => (
+                        <GroupItem
+                          key={group.id}
+                          group={group}
+                          editingGroupId={editingGroupId}
+                          editName={editName}
+                          onEditNameChange={handleEditNameChange}
+                          onSaveEdit={handleSaveEdit}
+                          onCancelEdit={handleCancelEdit}
+                          onEdit={handleEdit}
+                          onDelete={handleDelete}
+                          onDemote={handleDemote}
+                          onClaimCustom={handleClaimCustom}
+                          groupUsage={groupUsage}
+                          canEditGroup={canEditChannelGroup}
+                          canDeleteGroup={canDeleteChannelGroup}
+                        />
+                      ))}
+                    </Stack>
+                  )}
+                </>
+              )}
+            </Stack>
+
           </Stack>
 
           <Divider />
 
-          <Flex justify="flex-end">
-            <Button variant="default" onClick={onClose}>
-              Close
-            </Button>
+          <Flex
+            justify={isReordering ? 'space-between' : 'flex-end'}
+            align="center"
+            gap="xs"
+          >
+            {isReordering ? (
+              <>
+                <Button
+                  variant="subtle"
+                  color="orange"
+                  leftSection={<RotateCcw size={16} />}
+                  onClick={handleResetGroupOrder}
+                  loading={isResettingOrder}
+                  disabled={!hasCustomGroupOrder || isSavingOrder}
+                >
+                  Reset to Auto
+                </Button>
+                <Group gap="xs">
+                  <Button
+                    variant="default"
+                    onClick={cancelReordering}
+                    disabled={isUpdatingOrder}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    onClick={handleSaveGroupOrder}
+                    loading={isSavingOrder}
+                    disabled={reorderGroups.length === 0 || isResettingOrder}
+                  >
+                    Save Group Order
+                  </Button>
+                </Group>
+              </>
+            ) : (
+              <Button variant="default" onClick={handleClose}>
+                Close
+              </Button>
+            )}
           </Flex>
         </Stack>
       </Modal>
@@ -845,6 +1131,26 @@ This action cannot be undone.`}
         cancelLabel="Cancel"
         actionKey="cleanup-groups"
         onSuppressChange={suppressWarning}
+        size="md"
+        zIndex={2100}
+      />
+
+      <ConfirmationDialog
+        opened={confirmResetOrderOpen}
+        onClose={() => !isResettingOrder && setConfirmResetOrderOpen(false)}
+        onConfirm={executeResetGroupOrder}
+        loading={isResettingOrder}
+        title="Reset Group Order"
+        message={
+          <div style={{ whiteSpace: 'pre-line' }}>
+            {`Are you sure you want to reset the custom group order back to automatic?
+
+All saved group positions will be cleared. This action cannot be undone.`}
+          </div>
+        }
+        confirmLabel="Reset to Auto"
+        cancelLabel="Cancel"
+        actionKey="reset-group-order"
         size="md"
         zIndex={2100}
       />

@@ -16,6 +16,7 @@ vi.mock('../../../utils/forms/ChannelGroupUtils.js', () => ({
   claimChannelGroupAsCustom: vi.fn(),
   cleanupUnusedChannelGroups: vi.fn(),
   deleteChannelGroup: vi.fn(),
+  reorderChannelGroups: vi.fn(),
   unclaimChannelGroup: vi.fn(),
   updateChannelGroup: vi.fn(),
 }));
@@ -54,8 +55,10 @@ vi.mock('lucide-react', () => ({
   Check: () => <svg data-testid="icon-check" />,
   Database: () => <svg data-testid="icon-database" />,
   Filter: () => <svg data-testid="icon-filter" />,
+  GripVertical: () => <svg data-testid="icon-grip-vertical" />,
   Minus: () => <svg data-testid="icon-minus" />,
   Plus: () => <svg data-testid="icon-plus" />,
+  RotateCcw: () => <svg data-testid="icon-rotate-ccw" />,
   SquareMinus: () => <svg data-testid="icon-square-minus" />,
   SquarePen: () => <svg data-testid="icon-square-pen" />,
   SquarePlus: () => <svg data-testid="icon-square-plus" />,
@@ -224,6 +227,250 @@ describe('GroupManager', () => {
       renderGroupManager({ onClose });
       fireEvent.click(screen.getByTestId('modal-close'));
       expect(onClose).toHaveBeenCalled();
+    });
+  });
+
+  describe('Group ordering', () => {
+    it('discards reorder mode when closed with the modal X', () => {
+      setupMocks({ groups: { 1: makeGroup() } });
+      const onClose = vi.fn();
+      const { rerender } = renderGroupManager({ onClose });
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Groups' }));
+      fireEvent.click(screen.getByTestId('modal-close'));
+      expect(onClose).toHaveBeenCalledOnce();
+      rerender(<GroupManager isOpen={false} onClose={onClose} />);
+      rerender(<GroupManager isOpen={true} onClose={onClose} />);
+      expect(screen.queryByText('Save Group Order')).not.toBeInTheDocument();
+    });
+
+    it('saves fractional channel minima in numeric order before name order', async () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({ name: 'Sports', min_channel_number: 1.9 }),
+          2: makeGroup({ id: 2, name: 'World', min_channel_number: 1.1 }),
+        },
+      });
+      vi.mocked(ChannelGroupUtils.reorderChannelGroups).mockResolvedValue();
+      renderGroupManager();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Groups' }));
+      expect(screen.queryByText('Filter Groups')).not.toBeInTheDocument();
+      expect(screen.getByText(/Drag the groups into the order/)).toBeInTheDocument();
+      expect(screen.getByText('Sports')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save Group Order' }));
+
+      await waitFor(() =>
+        expect(ChannelGroupUtils.reorderChannelGroups).toHaveBeenCalledWith([2, 1])
+      );
+    });
+
+    it('preserves saved ranks of omitted empty groups when saving order', async () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({ id: 1, name: 'Sports', sort_order: 0, hasChannels: true }),
+          2: makeGroup({
+            id: 2,
+            name: 'Temporarily Empty',
+            sort_order: 1,
+            hasChannels: false,
+            channel_count: 0,
+          }),
+          3: makeGroup({ id: 3, name: 'News', sort_order: 2, hasChannels: true }),
+          4: makeGroup({
+            id: 4,
+            name: 'Unused Unranked',
+            sort_order: null,
+            hasChannels: false,
+            channel_count: 0,
+          }),
+        },
+      });
+      vi.mocked(ChannelGroupUtils.reorderChannelGroups).mockResolvedValue();
+      renderGroupManager();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Groups' }));
+      expect(screen.queryByText('Temporarily Empty')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Save Group Order' }));
+
+      await waitFor(() =>
+        expect(ChannelGroupUtils.reorderChannelGroups).toHaveBeenCalledWith([
+          1, 2, 3,
+        ])
+      );
+    });
+
+    it('disables Reorder Groups when no groups have channels or custom order', () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({
+            id: 1,
+            name: 'Empty Group',
+            sort_order: null,
+            hasChannels: false,
+            channel_count: 0,
+          }),
+        },
+      });
+      renderGroupManager();
+
+      expect(
+        screen.getByRole('button', { name: 'Reorder Groups' })
+      ).toBeDisabled();
+    });
+
+    it('disables Reset to Auto when no custom group order is saved', () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({ id: 1, name: 'Sports', sort_order: null }),
+          2: makeGroup({ id: 2, name: 'News', sort_order: null }),
+        },
+      });
+      renderGroupManager();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Groups' }));
+      expect(
+        screen.getByRole('button', { name: 'Reset to Auto' })
+      ).toBeDisabled();
+    });
+
+    it('opens confirmation dialog before resetting custom group order and resets on confirm', async () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({ id: 1, name: 'Sports', sort_order: 0 }),
+          2: makeGroup({ id: 2, name: 'News', sort_order: 1 }),
+        },
+      });
+      vi.mocked(ChannelGroupUtils.reorderChannelGroups).mockResolvedValue();
+      renderGroupManager();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Groups' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reset to Auto' }));
+
+      expect(screen.getByTestId('confirmation-dialog')).toBeInTheDocument();
+      expect(screen.getByTestId('confirm-title')).toHaveTextContent(
+        'Reset Group Order'
+      );
+      expect(ChannelGroupUtils.reorderChannelGroups).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByTestId('confirm-btn'));
+
+      await waitFor(() =>
+        expect(ChannelGroupUtils.reorderChannelGroups).toHaveBeenCalledWith([])
+      );
+      expect(showNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Success',
+          message: 'Group order reset to automatic.',
+        })
+      );
+      expect(
+        screen.queryByTestId('confirmation-dialog')
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText('Save Group Order')).not.toBeInTheDocument();
+    });
+
+    it('cancels reset confirmation dialog without clearing custom group order', () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({ id: 1, name: 'Sports', sort_order: 0 }),
+        },
+      });
+      renderGroupManager();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Groups' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reset to Auto' }));
+      expect(screen.getByTestId('confirmation-dialog')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('cancel-btn'));
+      expect(
+        screen.queryByTestId('confirmation-dialog')
+      ).not.toBeInTheDocument();
+      expect(ChannelGroupUtils.reorderChannelGroups).not.toHaveBeenCalled();
+    });
+
+    it('skips reset confirmation dialog when warning is suppressed', async () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({ id: 1, name: 'Sports', sort_order: 0 }),
+        },
+        isWarningSuppressed: true,
+      });
+      vi.mocked(ChannelGroupUtils.reorderChannelGroups).mockResolvedValue();
+      renderGroupManager();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Groups' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reset to Auto' }));
+
+      expect(
+        screen.queryByTestId('confirmation-dialog')
+      ).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(ChannelGroupUtils.reorderChannelGroups).toHaveBeenCalledWith([])
+      );
+    });
+
+    it('shows error notification and stays in reorder mode when reset fails', async () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({ id: 1, name: 'Sports', sort_order: 0 }),
+        },
+      });
+      vi.mocked(ChannelGroupUtils.reorderChannelGroups).mockRejectedValue(
+        new Error('Network error')
+      );
+      renderGroupManager();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Groups' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reset to Auto' }));
+      fireEvent.click(screen.getByTestId('confirm-btn'));
+
+      await waitFor(() =>
+        expect(showNotification).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: 'Error',
+            message: 'Failed to reset group order.',
+          })
+        )
+      );
+      expect(
+        screen.queryByTestId('confirmation-dialog')
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'Save Group Order' })
+      ).toBeInTheDocument();
+    });
+
+    it('allows resetting saved custom order even when all ranked groups are empty', async () => {
+      setupMocks({
+        groups: {
+          1: makeGroup({
+            id: 1,
+            name: 'Empty Ranked',
+            sort_order: 0,
+            hasChannels: false,
+            channel_count: 0,
+          }),
+        },
+      });
+      vi.mocked(ChannelGroupUtils.reorderChannelGroups).mockResolvedValue();
+      renderGroupManager();
+
+      const reorderButton = screen.getByRole('button', {
+        name: 'Reorder Groups',
+      });
+      expect(reorderButton).toBeEnabled();
+      fireEvent.click(reorderButton);
+
+      expect(
+        screen.getByRole('button', { name: 'Save Group Order' })
+      ).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Reset to Auto' }));
+      fireEvent.click(screen.getByTestId('confirm-btn'));
+
+      await waitFor(() =>
+        expect(ChannelGroupUtils.reorderChannelGroups).toHaveBeenCalledWith([])
+      );
     });
   });
 
