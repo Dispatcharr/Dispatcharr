@@ -724,7 +724,7 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
             ),
         },
         description=(
-            "Replace live category order. Omitted groups lose their rank. "
+            "Replace channel group order. Omitted groups lose their rank. "
             "An empty list resets all ranks."
         ),
     )
@@ -1302,10 +1302,10 @@ class EffectiveChannelOrderingFilter(OrderingFilter):
         for term in ordering:
             prefix = "-" if term.startswith("-") else ""
             field = term.lstrip("-")
-            if field == "category_order":
+            if field == "group_order":
                 number_alias, number_coalesce = self.EFFECTIVE_ORDER_MAP["channel_number"]
                 aliases.update(
-                    category_rank=Case(
+                    group_rank=Case(
                         When(
                             override__channel_group_id__isnull=False,
                             then=F("override__channel_group__sort_order"),
@@ -1320,7 +1320,7 @@ class EffectiveChannelOrderingFilter(OrderingFilter):
                 )
                 # Compute each group's first visible number in the same query.
                 # Ungrouped channels get no minimum so they sort after groups.
-                aliases["category_min"] = Window(
+                aliases["group_min"] = Window(
                     Min(
                         number_alias,
                         filter=Q(
@@ -1336,8 +1336,8 @@ class EffectiveChannelOrderingFilter(OrderingFilter):
                     else expr.asc(nulls_last=True)
                 )
                 terms.extend([
-                    direction(F("category_rank")),
-                    direction(F("category_min")),
+                    direction(F("group_rank")),
+                    direction(F("group_min")),
                     direction(F("effective_group_id")),
                     F(number_alias).asc(nulls_last=True),
                     "pk",
@@ -1368,7 +1368,7 @@ class ChannelViewSet(viewsets.ModelViewSet):
     filterset_class = ChannelFilter
     ordering_fields = [
         "channel_number", "name", "channel_group__name", "epg_data__name",
-        "category_order",
+        "group_order",
     ]
     ordering = ["-channel_number"]
 

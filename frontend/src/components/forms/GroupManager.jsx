@@ -69,7 +69,7 @@ const toGroupUsage = (group) => ({
   canDelete: group.channel_count === 0 && group.m3u_account_count === 0,
 });
 
-const SortableCategory = ({ group }) => {
+const SortableGroup = ({ group }) => {
   const {
     attributes,
     listeners,
@@ -476,7 +476,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
     setIsReordering(true);
   }, [sortedGroups]);
 
-  const handleCategoryDragEnd = useCallback(({ active, over }) => {
+  const handleGroupDragEnd = useCallback(({ active, over }) => {
     if (!over || active.id === over.id) return;
     setReorderGroups((groups) => {
       const oldIndex = groups.findIndex((group) => group.id === active.id);
@@ -485,20 +485,20 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
     });
   }, []);
 
-  const handleSaveCategoryOrder = useCallback(async () => {
+  const handleSaveGroupOrder = useCallback(async () => {
     setIsSavingOrder(true);
     try {
       await reorderChannelGroups(reorderGroups.map((group) => group.id));
       showNotification({
         title: 'Success',
-        message: 'Category order saved.',
+        message: 'Group order saved.',
         color: 'green',
       });
       cancelReordering();
     } catch {
       showNotification({
         title: 'Error',
-        message: 'Failed to save category order.',
+        message: 'Failed to save group order.',
         color: 'red',
       });
     } finally {
@@ -763,7 +763,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
                     onClick={handleStartReordering}
                     disabled={isReordering}
                   >
-                    Reorder Categories
+                    Reorder Groups
                   </Button>
                   <Button
                     leftSection={<Trash size={16} />}
@@ -859,12 +859,12 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
               {isReordering ? (
                 <>
                   <Text size="sm" c="dimmed">
-                    Drag the categories into the order you want. Channel numbers stay the same.
+                    Drag the groups into the order you want. Channel numbers stay the same.
                   </Text>
                   <DndContext
                     collisionDetection={closestCenter}
                     modifiers={[restrictToVerticalAxis]}
-                    onDragEnd={handleCategoryDragEnd}
+                    onDragEnd={handleGroupDragEnd}
                     sensors={sensors}
                   >
                     <SortableContext
@@ -873,7 +873,7 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
                     >
                       <Stack gap="xs">
                         {reorderGroups.map((group) => (
-                          <SortableCategory key={group.id} group={group} />
+                          <SortableGroup key={group.id} group={group} />
                         ))}
                       </Stack>
                     </SortableContext>
@@ -945,10 +945,10 @@ const GroupManager = React.memo(({ isOpen, onClose }) => {
                   Cancel
                 </Button>
                 <Button
-                  onClick={handleSaveCategoryOrder}
+                  onClick={handleSaveGroupOrder}
                   loading={isSavingOrder}
                 >
-                  Save Category Order
+                  Save Group Order
                 </Button>
               </>
             ) : (

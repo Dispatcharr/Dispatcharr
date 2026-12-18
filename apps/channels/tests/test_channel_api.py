@@ -419,7 +419,7 @@ class ChannelListEffectiveOrderingTests(TestCase):
             [1.0, 2.0, 3.0],
         )
 
-    def test_unranked_category_order_matches_xtream_visible_minimum(self):
+    def test_unranked_group_order_matches_xtream_visible_minimum(self):
         from apps.output.views import xc_get_live_categories
 
         earlier = ChannelGroup.objects.create(name="Earlier")
@@ -429,7 +429,7 @@ class ChannelListEffectiveOrderingTests(TestCase):
             name="Hidden", channel_number=0.1, channel_group=self.group, hidden_from_output=True
         )
         response = self.client.get(
-            "/api/channels/channels/", {"ordering": "category_order", "page_size": 50}
+            "/api/channels/channels/", {"ordering": "group_order", "page_size": 50}
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         groups = [int(row["category_id"]) for row in xc_get_live_categories(self.user)]
@@ -440,17 +440,17 @@ class ChannelListEffectiveOrderingTests(TestCase):
             list(dict.fromkeys(row["channel_group_id"] for row in rows)), groups
         )
 
-    def test_category_order_places_ungrouped_channels_after_groups(self):
+    def test_group_order_places_ungrouped_channels_after_groups(self):
         ungrouped = Channel.objects.create(name="Ungrouped", channel_number=0.5)
 
         response = self.client.get(
-            "/api/channels/channels/", {"ordering": "category_order", "page_size": 50}
+            "/api/channels/channels/", {"ordering": "group_order", "page_size": 50}
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["results"][-1]["id"], ungrouped.id)
 
-    def test_descending_category_order_reverses_ranked_and_unranked_groups(self):
+    def test_descending_group_order_reverses_ranked_and_unranked_groups(self):
         first_ranked = ChannelGroup.objects.create(name="First Ranked", sort_order=0)
         second_ranked = ChannelGroup.objects.create(name="Second Ranked", sort_order=1)
         later_unranked = ChannelGroup.objects.create(name="Later Unranked")
@@ -469,7 +469,7 @@ class ChannelListEffectiveOrderingTests(TestCase):
         ungrouped = Channel.objects.create(name="Ungrouped", channel_number=0.5)
 
         response = self.client.get(
-            "/api/channels/channels/", {"ordering": "-category_order", "page_size": 50}
+            "/api/channels/channels/", {"ordering": "-group_order", "page_size": 50}
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -487,7 +487,7 @@ class ChannelListEffectiveOrderingTests(TestCase):
             ],
         )
 
-    def test_category_order_uses_override_even_when_target_is_unranked(self):
+    def test_group_order_uses_override_even_when_target_is_unranked(self):
         self.group.sort_order = 0
         self.group.save(update_fields=["sort_order"])
         unranked = ChannelGroup.objects.create(name="Unranked")
@@ -497,7 +497,7 @@ class ChannelListEffectiveOrderingTests(TestCase):
 
         response = self.client.get(
             "/api/channels/channels/",
-            {"ordering": "category_order", "page_size": 50},
+            {"ordering": "group_order", "page_size": 50},
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -1787,7 +1787,7 @@ class ChannelGroupEffectiveCountTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["channel_count"], 0)
 
-    def test_admin_can_save_category_order_in_one_request(self):
+    def test_admin_can_save_group_order_in_one_request(self):
         response = self.client.post(
             "/api/channels/groups/reorder/",
             {"group_ids": [self.target.id, self.source.id]},

@@ -229,17 +229,17 @@ describe('GroupManager', () => {
     });
   });
 
-  describe('Category ordering', () => {
+  describe('Group ordering', () => {
     it('discards reorder mode when closed with the modal X', () => {
       setupMocks({ groups: { 1: makeGroup() } });
       const onClose = vi.fn();
       const { rerender } = renderGroupManager({ onClose });
-      fireEvent.click(screen.getByRole('button', { name: 'Reorder Categories' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Groups' }));
       fireEvent.click(screen.getByTestId('modal-close'));
       expect(onClose).toHaveBeenCalledOnce();
       rerender(<GroupManager isOpen={false} onClose={onClose} />);
       rerender(<GroupManager isOpen={true} onClose={onClose} />);
-      expect(screen.queryByText('Save Category Order')).not.toBeInTheDocument();
+      expect(screen.queryByText('Save Group Order')).not.toBeInTheDocument();
     });
 
     it('saves fractional channel minima in numeric order before name order', async () => {
@@ -252,12 +252,12 @@ describe('GroupManager', () => {
       vi.mocked(ChannelGroupUtils.reorderChannelGroups).mockResolvedValue();
       renderGroupManager();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Reorder Categories' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reorder Groups' }));
       expect(screen.queryByText('Filter Groups')).not.toBeInTheDocument();
-      expect(screen.getByText(/Drag the categories into the order/)).toBeInTheDocument();
+      expect(screen.getByText(/Drag the groups into the order/)).toBeInTheDocument();
       expect(screen.getByText('Sports')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Save Category Order' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save Group Order' }));
 
       await waitFor(() =>
         expect(ChannelGroupUtils.reorderChannelGroups).toHaveBeenCalledWith([2, 1])
