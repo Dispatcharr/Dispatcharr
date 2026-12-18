@@ -84,6 +84,7 @@ describe('SettingsUtils', () => {
         default_output_format: 'fmp4',
         hdhr_output_profile_id: '9',
         hdhr_output_format: 'fmp4',
+        hdhr_tuner_count: 0,
         m3u_hash_key: ['name', 'url'],
       });
       expect(result).not.toHaveProperty('output_profile_id');
@@ -98,6 +99,34 @@ describe('SettingsUtils', () => {
 
       expect(result.default_output_format).toBe('fmp4');
       expect(result.hdhr_output_format).toBe('mpegts');
+    });
+
+    it('treats non-positive hdhr_tuner_count values as Auto', () => {
+      for (const value of [-5, 0, '0', '', null]) {
+        const result = SettingsUtils.parseGroupSettings(
+          { stream_settings: { value: { hdhr_tuner_count: value } } },
+          'stream_settings'
+        );
+        expect(result.hdhr_tuner_count).toBe(0);
+      }
+
+      const configured = SettingsUtils.parseGroupSettings(
+        { stream_settings: { value: { hdhr_tuner_count: '20' } } },
+        'stream_settings'
+      );
+      expect(configured.hdhr_tuner_count).toBe(20);
+
+      const capped = SettingsUtils.parseGroupSettings(
+        {
+          stream_settings: {
+            value: {
+              hdhr_tuner_count: SettingsUtils.HDHR_TUNER_COUNT_MAX + 500,
+            },
+          },
+        },
+        'stream_settings'
+      );
+      expect(capped.hdhr_tuner_count).toBe(SettingsUtils.HDHR_TUNER_COUNT_MAX);
     });
 
     it('parses hdhr_output_format system sentinel', () => {
@@ -296,6 +325,27 @@ describe('SettingsUtils', () => {
       );
 
       expect(changes).toEqual({ hdhr_output_format: 'system' });
+    });
+
+    it('emits hdhr_tuner_count when a value is set or cleared back to Auto', () => {
+      const stored = (value) => ({
+        stream_settings: { value: { hdhr_tuner_count: value } },
+      });
+
+      expect(
+        SettingsUtils.getChangedGroupSettings(
+          { hdhr_tuner_count: 20 },
+          stored(0),
+          'stream_settings'
+        )
+      ).toEqual({ hdhr_tuner_count: 20 });
+      expect(
+        SettingsUtils.getChangedGroupSettings(
+          { hdhr_tuner_count: 0 },
+          stored(20),
+          'stream_settings'
+        )
+      ).toEqual({ hdhr_tuner_count: 0 });
     });
 
     it('includes only changed fields for the group', () => {
