@@ -605,6 +605,20 @@ class ChannelService:
             except Exception as e:
                 logger.error(f"Error fetching channel state: {e}")
 
+        # A stop for this channel is already running in this worker. Re-marking
+        # here would recreate the stopping key after that stop has already
+        # cleaned Redis, blocking new clients until the key's TTL expires.
+        if channel_id in proxy_server._stopping_channels:
+            logger.debug(f"Stop already in progress for channel {channel_id}, ignoring duplicate request")
+            return {
+                'status': 'success',
+                'message': 'Channel stop already in progress',
+                'channel_id': channel_id,
+                'previous_state': channel_info,
+                'model_released': False,
+                'local_stop_result': None
+            }
+
         # Mark stopping in Redis and notify all workers before local teardown.
         # stop_channel() releases profile slots via _clean_redis_keys() before Redis deletion.
         if proxy_server.redis_client:
