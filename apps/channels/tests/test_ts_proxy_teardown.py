@@ -171,6 +171,40 @@ class ChannelTeardownAvailabilityTests(TestCase):
 
         self.assertFalse(ChannelService.is_shutdown_pending(CHANNEL_ID))
 
+    @patch("apps.proxy.live_proxy.services.channel_service.ChannelService._publish_channel_stop_event")
+    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
+    def test_stop_channel_does_not_remark_stopping_during_active_stop(self, mock_get_instance, mock_publish):
+        redis = MagicMock()
+        redis.hgetall.return_value = {}
+        server = _mock_proxy_server(redis)
+        server.check_if_channel_exists.return_value = True
+        server._stopping_channels = {CHANNEL_ID}
+        mock_get_instance.return_value = server
+
+        result = ChannelService.stop_channel(CHANNEL_ID)
+
+        self.assertEqual(result["status"], "success")
+        redis.setex.assert_not_called()
+        mock_publish.assert_not_called()
+        server.stop_channel.assert_not_called()
+
+    @patch("apps.proxy.live_proxy.services.channel_service.ChannelService._publish_channel_stop_event")
+    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
+    def test_stop_channel_marks_stopping_and_stops_locally(self, mock_get_instance, mock_publish):
+        redis = MagicMock()
+        redis.hgetall.return_value = {}
+        server = _mock_proxy_server(redis)
+        server.check_if_channel_exists.return_value = True
+        server.stop_channel.return_value = True
+        mock_get_instance.return_value = server
+
+        result = ChannelService.stop_channel(CHANNEL_ID)
+
+        self.assertEqual(result["status"], "success")
+        redis.setex.assert_any_call(RedisKeys.channel_stopping(CHANNEL_ID), 60, "true")
+        mock_publish.assert_called_once_with(CHANNEL_ID)
+        server.stop_channel.assert_called_once_with(CHANNEL_ID)
+
 
 class ClientManagerAddClientTests(TestCase):
     @patch("apps.proxy.live_proxy.services.channel_service.ChannelService.cancel_pending_shutdown", return_value=False)
