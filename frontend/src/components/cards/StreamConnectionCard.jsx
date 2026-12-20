@@ -460,7 +460,7 @@ const StreamConnectionCard = ({
         </Box>
       );
     },
-    mantineExpandButtonProps: ({ row, table }) => ({
+    mantineExpandButtonProps: ({ row }) => ({
       size: 'xs',
       style: {
         transform: row.getIsExpanded() ? 'rotate(180deg)' : 'rotate(-90deg)',
