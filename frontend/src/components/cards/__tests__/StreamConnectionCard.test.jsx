@@ -86,18 +86,9 @@ vi.mock('../../LazyLogo.jsx', () => ({
 
 // ── Mantine core ──────────────────────────────────────────────────────────────
 vi.mock('@mantine/core', () => ({
-  ActionIcon: ({
-    children,
-    onClick,
-    color,
-    disabled,
-    'aria-label': ariaLabel,
-    'aria-expanded': ariaExpanded,
-  }) => (
+  ActionIcon: ({ children, onClick, color, disabled }) => (
     <button
       data-testid="action-icon"
-      aria-label={ariaLabel}
-      aria-expanded={ariaExpanded}
       data-color={color}
       onClick={onClick}
       disabled={disabled}
@@ -121,11 +112,7 @@ vi.mock('@mantine/core', () => ({
     </div>
   ),
   Center: ({ children }) => <div data-testid="center">{children}</div>,
-  Group: ({ children, onClick }) => (
-    <div data-testid="group" onClick={onClick}>
-      {children}
-    </div>
-  ),
+  Group: ({ children }) => <div data-testid="group">{children}</div>,
   Progress: ({ value, size, color }) => (
     <div
       data-testid="progress"
@@ -169,6 +156,11 @@ vi.mock('@mantine/core', () => ({
     </span>
   ),
   Tooltip: ({ children, label }) => <div data-tooltip={label}>{children}</div>,
+  UnstyledButton: ({ children, onClick, 'aria-expanded': ariaExpanded }) => (
+    <button aria-expanded={ariaExpanded} onClick={onClick}>
+      {children}
+    </button>
+  ),
   useMantineTheme: vi.fn(() => ({
     tailwind: { green: { 5: '#22c55e' } },
   })),
@@ -460,45 +452,41 @@ describe('StreamConnectionCard', () => {
       expect(screen.getByText('1 user')).toBeInTheDocument();
     });
 
-    it('is expanded and scrollable when there are few clients', () => {
-      render(
-        <StreamConnectionCard {...defaultProps({ clients: manyClients(3) })} />
-      );
-      const area = screen.getByTestId('clients-scroll-area');
-      expect(area.style.overflowY).toBe('auto');
-      expect(area.style.maxHeight).toBeTruthy();
-      expect(screen.getByTestId('custom-table')).toBeInTheDocument();
-    });
+    it.each([1, 4, 12])(
+      'starts expanded and scrollable with %i clients',
+      (count) => {
+        render(
+          <StreamConnectionCard
+            {...defaultProps({ clients: manyClients(count) })}
+          />
+        );
+        const area = screen.getByTestId('clients-scroll-area');
+        expect(area.style.overflowY).toBe('auto');
+        expect(area.style.maxHeight).toBeTruthy();
+        expect(screen.getByTestId('custom-table')).toBeInTheDocument();
+        expect(
+          screen.getByRole('button', { name: /Clients \(/ })
+        ).toHaveAttribute('aria-expanded', 'true');
+      }
+    );
 
-    it('starts collapsed when there are many clients', () => {
-      render(
-        <StreamConnectionCard {...defaultProps({ clients: manyClients(4) })} />
-      );
-      expect(screen.queryByTestId('custom-table')).not.toBeInTheDocument();
-      expect(screen.getByLabelText('Expand clients')).toHaveAttribute(
-        'aria-expanded',
-        'false'
-      );
-    });
-
-    it('expands and collapses when the header is toggled', () => {
+    it('collapses and expands when the header button is toggled', () => {
       render(
         <StreamConnectionCard {...defaultProps({ clients: manyClients(4) })} />
       );
-      fireEvent.click(screen.getByLabelText('Expand clients'));
-      expect(screen.getByTestId('custom-table')).toBeInTheDocument();
-      fireEvent.click(screen.getByLabelText('Collapse clients'));
-      expect(screen.queryByTestId('custom-table')).not.toBeInTheDocument();
-    });
+      const toggle = screen.getByRole('button', { name: /Clients \(4\)/ });
 
-    it('lets the user collapse a list that started expanded', () => {
-      render(<StreamConnectionCard {...defaultProps()} />);
-      fireEvent.click(screen.getByLabelText('Collapse clients'));
+      fireEvent.click(toggle);
       expect(screen.queryByTestId('custom-table')).not.toBeInTheDocument();
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(toggle);
+      expect(screen.getByTestId('custom-table')).toBeInTheDocument();
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
     });
   });
 
-  // ── Long names (#1981) ─────────────────────────────────────────────────────
+  // ── Long names ─────────────────────────────────────────────────────────────
 
   describe('long names', () => {
     const longName =
