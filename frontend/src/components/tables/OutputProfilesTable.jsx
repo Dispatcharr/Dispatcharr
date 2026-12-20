@@ -17,7 +17,8 @@ import {
   useMantineTheme,
 } from '@mantine/core';
 import { Eye, EyeOff, SquareMinus, SquarePen, SquarePlus } from 'lucide-react';
-import { CustomTable, useTable } from './CustomTable';
+import { CustomTable } from './CustomTable';
+import { useTable } from './CustomTable/useTable';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
 import {
   deleteOutputProfile,

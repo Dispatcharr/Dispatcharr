@@ -62,6 +62,9 @@ vi.mock('../../../utils/cards/StreamConnectionCardUtils.js', () => ({
 // ── CustomTable / useTable ────────────────────────────────────────────────────
 vi.mock('../../../components/tables/CustomTable/index.jsx', () => ({
   CustomTable: () => <div data-testid="custom-table" />,
+}));
+
+vi.mock('../../../components/tables/CustomTable/useTable.jsx', () => ({
   useTable: vi.fn(() => ({ table: {} })),
 }));
 

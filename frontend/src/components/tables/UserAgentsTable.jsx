@@ -15,7 +15,8 @@ import {
   Stack,
 } from '@mantine/core';
 import { SquareMinus, SquarePen, Check, X, SquarePlus } from 'lucide-react';
-import { CustomTable, useTable } from './CustomTable';
+import { CustomTable } from './CustomTable';
+import { useTable } from './CustomTable/useTable';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
 import { showNotification } from '../../utils/notificationUtils.js';
 

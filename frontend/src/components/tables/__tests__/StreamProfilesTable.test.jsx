@@ -68,6 +68,9 @@ vi.mock('../../ConfirmationDialog', () => ({
 
 vi.mock('../CustomTable', () => ({
   CustomTable: () => <div data-testid="custom-table" />,
+}));
+
+vi.mock('../CustomTable/useTable', () => ({
   useTable: vi.fn(),
 }));
 
@@ -131,7 +134,7 @@ vi.mock('lucide-react', () => ({
 import useStreamProfilesStore from '../../../store/streamProfiles';
 import useSettingsStore from '../../../store/settings';
 import useWarningsStore from '../../../store/warnings';
-import { useTable } from '../CustomTable';
+import { useTable } from '../CustomTable/useTable';
 import { showNotification } from '../../../utils/notificationUtils.js';
 import { updateStreamProfile } from '../../../utils/forms/StreamProfileUtils.js';
 import API from '../../../api';

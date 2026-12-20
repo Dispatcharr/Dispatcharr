@@ -79,8 +79,12 @@ vi.mock('../../../utils/tables/ChannelsTableUtils.js', () => ({
 // ── Child component mocks ──────────────────────────────────────────────────────
 vi.mock('../CustomTable', () => ({
   CustomTable: () => <div data-testid="custom-table" />,
+}));
+
+vi.mock('../CustomTable/useTable', () => ({
   useTable: vi.fn(),
 }));
+
 vi.mock('../ChannelsTable/ChannelsTableOnboarding', () => ({
   default: ({ editChannel }) => (
     <div data-testid="onboarding">
@@ -433,7 +437,7 @@ import useVideoStore from '../../../store/useVideoStore';
 import useOutputProfilesStore from '../../../store/outputProfiles';
 import useWarningsStore from '../../../store/warnings';
 import useBrowserStorage from '../../../hooks/useBrowserStorage';
-import { useTable } from '../CustomTable';
+import { useTable } from '../CustomTable/useTable';
 import {
   deleteChannel,
   deleteChannels,

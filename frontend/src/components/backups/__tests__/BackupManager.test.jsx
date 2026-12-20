@@ -72,6 +72,9 @@ vi.mock('../../tables/CustomTable', () => ({
       ))}
     </div>
   ),
+}));
+
+vi.mock('../../tables/CustomTable/useTable', () => ({
   useTable: vi.fn(({ data, bodyCellRenderFns }) => ({
     __rows: (data ?? []).map((item) => ({ original: item })),
     __bodyCellRenderFns: bodyCellRenderFns,

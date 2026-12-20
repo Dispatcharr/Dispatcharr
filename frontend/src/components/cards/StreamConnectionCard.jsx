@@ -36,7 +36,8 @@ import {
   formatExactDuration,
   useDateTimeFormat,
 } from '../../utils/dateTimeUtils.js';
-import { CustomTable, useTable } from '../tables/CustomTable/index.jsx';
+import { CustomTable } from '../tables/CustomTable/index.jsx';
+import { useTable } from '../tables/CustomTable/useTable.jsx';
 import { TableHelper } from '../../helpers/index.jsx';
 import logo from '../../images/logo.png';
 import LazyLogo from '../LazyLogo.jsx';

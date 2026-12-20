@@ -122,6 +122,9 @@ vi.mock('../../../components/ConfirmationDialog', () => ({
 
 vi.mock('../CustomTable', () => ({
   CustomTable: () => <div data-testid="custom-table" />,
+}));
+
+vi.mock('../CustomTable/useTable', () => ({
   useTable: vi.fn(),
 }));
 
@@ -217,7 +220,7 @@ import useWarningsStore from '../../../store/warnings';
 import useBrowserStorage from '../../../hooks/useBrowserStorage';
 import * as M3UsTableUtils from '../../../utils/tables/M3UsTableUtils.js';
 import * as DateTimeUtils from '../../../utils/dateTimeUtils.js';
-import { useTable } from '../CustomTable';
+import { useTable } from '../CustomTable/useTable';
 import M3UTable from '../M3UsTable';
 
 // ── Factories ──────────────────────────────────────────────────────────────────

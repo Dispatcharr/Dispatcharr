@@ -18,7 +18,6 @@ vi.mock('../../utils/dateTimeUtils.js', () => ({
 
 // Stands in for the table chrome, running the real column definitions.
 vi.mock('../../components/tables/CustomTable', () => ({
-  useTable: (options) => options,
   CustomTable: ({ table }) => (
     <table data-testid="custom-table">
       <tbody>
@@ -41,6 +40,10 @@ vi.mock('../../components/tables/CustomTable', () => ({
       </tbody>
     </table>
   ),
+}));
+
+vi.mock('../../components/tables/CustomTable/useTable', () => ({
+  useTable: (options) => options,
 }));
 
 vi.mock('@mantine/core', () => ({

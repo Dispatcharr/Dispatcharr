@@ -72,6 +72,9 @@ vi.mock('../../tables/CustomTable', () => ({
       ))}
     </div>
   ),
+}));
+
+vi.mock('../../tables/CustomTable/useTable', () => ({
   useTable: (options) => options,
 }));
 

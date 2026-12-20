@@ -138,6 +138,9 @@ vi.mock('../CustomTable', () => ({
       {capturedTableOptions?.headerCellRenderFns?.name?.({ id: 'name' })}
     </div>
   ),
+}));
+
+vi.mock('../CustomTable/useTable', () => ({
   useTable: vi.fn(),
 }));
 
@@ -309,7 +312,7 @@ import useStreamsTableStore from '../../../store/streamsTable';
 import useBrowserStorage from '../../../hooks/useBrowserStorage';
 import API from '../../../api.js';
 import { useNavigate } from 'react-router-dom';
-import { useTable } from '../CustomTable';
+import { useTable } from '../CustomTable/useTable';
 import * as StreamsTableUtils from '../../../utils/tables/StreamsTableUtils.js';
 import StreamsTable, { StreamRowActions } from '../StreamsTable';
 
