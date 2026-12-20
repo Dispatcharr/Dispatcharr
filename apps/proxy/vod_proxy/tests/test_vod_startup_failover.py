@@ -1,4 +1,5 @@
-"""Exercise the XC proxy, including real HTTP failures and Redis slot accounting."""
+"""Test XC startup failover with local HTTP origins and an isolated Redis."""
+
 import shutil
 import subprocess
 import tempfile
@@ -20,24 +21,37 @@ from apps.m3u.models import M3UAccount
 from apps.proxy.vod_proxy import multi_worker_connection_manager as manager
 from apps.proxy.vod_proxy import views
 from apps.vod.models import (
-    Episode, M3UEpisodeRelation, M3UMovieRelation, M3USeriesRelation, Movie, Series,
+    Episode,
+    M3UEpisodeRelation,
+    M3UMovieRelation,
+    M3USeriesRelation,
+    Movie,
+    Series,
 )
 from core.utils import RedisClient
+
+DATA = bytes(range(256)) * 128
 
 
 class StartupErrorTests(SimpleTestCase):
     def test_only_header_timeout_and_peer_disconnect_are_retryable(self):
         reset = ProtocolError("aborted", RemoteDisconnected())
-        for error in (requests.ReadTimeout(), requests.ConnectionError(reset),
-                      requests.ConnectionError(ConnectionResetError())):
+        for error in (
+            requests.ReadTimeout(),
+            requests.ConnectionError(reset),
+            requests.ConnectionError(ConnectionResetError()),
+        ):
             self.assertTrue(manager._retryable_open_error(error))
-        for error in (requests.ConnectTimeout(), requests.Timeout(), requests.HTTPError(),
-                      requests.exceptions.ProxyError(reset), requests.exceptions.SSLError(reset),
-                      requests.ConnectionError("RemoteDisconnected"), requests.ConnectionError(OSError())):
+        for error in (
+            requests.ConnectTimeout(),
+            requests.Timeout(),
+            requests.HTTPError(),
+            requests.exceptions.ProxyError(reset),
+            requests.exceptions.SSLError(reset),
+            requests.ConnectionError("RemoteDisconnected"),
+            requests.ConnectionError(OSError()),
+        ):
             self.assertFalse(manager._retryable_open_error(error))
-
-
-DATA = bytes(range(256)) * 128
 
 
 class Origin(BaseHTTPRequestHandler):
@@ -62,7 +76,9 @@ class Origin(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "video/mp4")
         self.send_header("Content-Length", str(len(DATA) - start))
         if byte_range:
-            self.send_header("Content-Range", f"bytes {start}-{len(DATA)-1}/{len(DATA)}")
+            self.send_header(
+                "Content-Range", f"bytes {start}-{len(DATA) - 1}/{len(DATA)}"
+            )
         self.end_headers()
         if mode == "truncate":
             self.server.mode = "ok"
@@ -81,7 +97,17 @@ class StartupFailoverTests(TransactionTestCase):
         cls.addClassCleanup(tmp.cleanup)
         sock = f"{tmp.name}/redis.sock"
         server = subprocess.Popen(
-            ["redis-server", "--port", "0", "--unixsocket", sock, "--save", "", "--dir", tmp.name],
+            [
+                "redis-server",
+                "--port",
+                "0",
+                "--unixsocket",
+                sock,
+                "--save",
+                "",
+                "--dir",
+                tmp.name,
+            ],
             stdout=subprocess.DEVNULL,
         )
         cls.addClassCleanup(server.wait, timeout=5)
@@ -98,94 +124,147 @@ class StartupFailoverTests(TransactionTestCase):
             raise RuntimeError("Test Redis did not start")
 
     def setUp(self):
-        self.enterContext(patch.object(RedisClient, "get_client", return_value=self.db))
+        self.enterContext(
+            patch.object(RedisClient, "get_client", return_value=self.db)
+        )
         self.manager = manager.MultiWorkerVODConnectionManager()
-        self.enterContext(patch.object(manager.MultiWorkerVODConnectionManager, "_instance", self.manager))
-        # Don't leave asynchronous cleanup or stats callbacks running after teardown.
+        self.enterContext(
+            patch.object(
+                manager.MultiWorkerVODConnectionManager,
+                "_instance",
+                self.manager,
+            )
+        )
+        # Run delayed cleanup explicitly before the test Redis shuts down.
         self.threads = self.enterContext(patch.object(manager, "threading"))
-        self.release = self.enterContext(patch.object(
-            self.manager, "_decrement_profile_connections", wraps=self.manager._decrement_profile_connections
-        ))
-        User.objects.create_user(username="viewer", user_level=0, custom_properties={"xc_password": "local"})
+        self.release = self.enterContext(
+            patch.object(
+                self.manager,
+                "_decrement_profile_connections",
+                wraps=self.manager._decrement_profile_connections,
+            )
+        )
+        User.objects.create_user(
+            username="viewer",
+            user_level=0,
+            custom_properties={"xc_password": "local"},
+        )
         self.movie = Movie.objects.create(name="Movie")
         series = Series.objects.create(name="Series")
-        self.episode = Episode.objects.create(name="Pilot", series=series, season_number=1, episode_number=1)
+        self.episode = Episode.objects.create(
+            name="Pilot", series=series, season_number=1, episode_number=1
+        )
         self.profiles = []
-        self.a = self.origin("drop", 2)
-        self.b = self.origin("ok", 1)
-        self.sid = f"vod_{int(time.time() * 1000)}_{uuid4().hex[:8]}"
-        self.key = f"vod_persistent_connection:{self.sid}"
-        self.path = f"/movie/viewer/local/{self.movie.pk}.mp4?session_id={self.sid}"
+        self.primary = self.origin("drop", 2)
+        self.alternate = self.origin("ok", 1)
+        self.session_id = f"vod_{int(time.time() * 1000)}_{uuid4().hex[:8]}"
+        self.key = f"vod_persistent_connection:{self.session_id}"
+        self.path = (
+            f"/movie/viewer/local/{self.movie.pk}.mp4"
+            f"?session_id={self.session_id}"
+        )
         self.addCleanup(self.db.delete, self.key)
 
     def origin(self, mode, priority):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
         server.mode, server.calls, server.release = mode, [], threading.Event()
-        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        threading.Thread(
+            target=server.serve_forever, args=(0.02,), daemon=True
+        ).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.addCleanup(server.release.set)
         account = M3UAccount.objects.create(
-            name=f"origin-{priority}", server_url=f"http://127.0.0.1:{server.server_port}",
-            account_type="XC", username="test", password="test", priority=priority,
-            is_active=True, max_streams=1,
+            name=f"origin-{priority}",
+            server_url=f"http://127.0.0.1:{server.server_port}",
+            account_type="XC",
+            username="test",
+            password="test",
+            priority=priority,
+            is_active=True,
+            max_streams=1,
         )
         profile = account.profiles.get(is_default=True)
         profile.max_streams = 1
         profile.save()
         self.profiles.append(profile)
         M3UMovieRelation.objects.create(
-            m3u_account=account, movie=self.movie, stream_id=str(priority), container_extension="mp4"
+            m3u_account=account,
+            movie=self.movie,
+            stream_id=str(priority),
+            container_extension="mp4",
         )
         parent = M3USeriesRelation.objects.create(
-            m3u_account=account, series=self.episode.series, external_series_id=str(priority)
+            m3u_account=account,
+            series=self.episode.series,
+            external_series_id=str(priority),
         )
         M3UEpisodeRelation.objects.create(
-            m3u_account=account, episode=self.episode, series_relation=parent,
-            stream_id=str(priority), container_extension="mp4",
+            m3u_account=account,
+            episode=self.episode,
+            series_relation=parent,
+            stream_id=str(priority),
+            container_extension="mp4",
         )
         return server
 
     def counters(self):
-        return [int(self.db.get(f"profile_connections:{p.id}") or 0) for p in self.profiles]
+        return [
+            int(self.db.get(f"profile_connections:{p.id}") or 0)
+            for p in self.profiles
+        ]
 
     def get(self, query="", **headers):
-        return self.client.get(self.path + query, HTTP_USER_AGENT="LocalPlayer", **headers)
+        return self.client.get(
+            self.path + query, HTTP_USER_AGENT="LocalPlayer", **headers
+        )
 
     def test_movie_disconnect_and_seek_stay_on_alternate(self):
-        response = self.get(HTTP_RANGE="bytes=0-", HTTP_REFERER="https://player.invalid/")
+        response = self.get(
+            HTTP_RANGE="bytes=0-", HTTP_REFERER="https://player.invalid/"
+        )
         self.assertEqual(response.status_code, 206)
-        self.assertEqual(response["Content-Range"], f"bytes 0-{len(DATA)-1}/{len(DATA)}")
+        self.assertEqual(
+            response["Content-Range"], f"bytes 0-{len(DATA) - 1}/{len(DATA)}"
+        )
         self.assertEqual(self.counters(), [0, 1])
-        self.assertNotIn("Referer", self.b.last_headers)
+        self.assertNotIn("Referer", self.alternate.last_headers)
         self.assertEqual(b"".join(response.streaming_content), DATA)
         response.close()
-        self.assertEqual(self.release.call_args_list, [call(p.id) for p in self.profiles])
+        self.assertEqual(
+            self.release.call_args_list, [call(p.id) for p in self.profiles]
+        )
         self.assertEqual(self.counters(), [0, 0])
+
         response = self.get(HTTP_RANGE="bytes=4096-")
         self.assertEqual(response.status_code, 206)
         self.assertEqual(b"".join(response.streaming_content), DATA[4096:])
         response.close()
-        self.assertEqual(self.a.calls, ["bytes=0-"])
-        self.assertEqual(self.b.calls, ["bytes=0-", f"bytes=4096-{len(DATA)-1}"])
+        self.assertEqual(self.primary.calls, ["bytes=0-"])
+        self.assertEqual(
+            self.alternate.calls, ["bytes=0-", f"bytes=4096-{len(DATA) - 1}"]
+        )
         self.assertEqual(self.counters(), [0, 0])
 
     @patch.object(manager, "HEADER_TIMEOUT", 0.15)
     def test_episode_header_timeout(self):
-        self.a.mode = "silent"
-        self.path = f"/series/viewer/local/{self.episode.pk}.mp4?session_id={self.sid}"
+        self.primary.mode = "silent"
+        self.path = (
+            f"/series/viewer/local/{self.episode.pk}.mp4"
+            f"?session_id={self.session_id}"
+        )
         response = self.get()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(b"".join(response.streaming_content), DATA)
         response.close()
-        self.assertEqual(self.a.calls, [None])
-        self.assertEqual(self.b.calls, [None])
+        self.assertEqual(self.primary.calls, [None])
+        self.assertEqual(self.alternate.calls, [None])
         self.assertEqual(self.counters(), [0, 0])
 
     @patch.object(manager, "STARTUP_BUDGET", 0.6)
     @patch.object(manager, "HEADER_TIMEOUT", 0.4)
     def test_two_silent_providers_share_deadline(self):
-        self.a.mode = self.b.mode = "silent"
+        self.primary.mode = self.alternate.mode = "silent"
         deadlines = []
         original = manager.RedisBackedVODConnection.get_stream
 
@@ -193,7 +272,9 @@ class StartupFailoverTests(TransactionTestCase):
             deadlines.append(kwargs["deadline"])
             return original(connection, *args, **kwargs)
 
-        with patch.object(manager.RedisBackedVODConnection, "get_stream", record_deadline):
+        with patch.object(
+            manager.RedisBackedVODConnection, "get_stream", record_deadline
+        ):
             started = time.monotonic()
             response = self.get()
             elapsed = time.monotonic() - started
@@ -201,22 +282,24 @@ class StartupFailoverTests(TransactionTestCase):
         self.assertEqual(len(deadlines), 2)
         self.assertEqual(deadlines[0], deadlines[1])
         self.assertLess(elapsed, 1.5)
-        self.assertEqual(self.a.calls, [None])
-        self.assertEqual(self.b.calls, [None])
-        self.assertEqual(self.release.call_args_list, [call(p.id) for p in self.profiles])
+        self.assertEqual(self.primary.calls, [None])
+        self.assertEqual(self.alternate.calls, [None])
+        self.assertEqual(
+            self.release.call_args_list, [call(p.id) for p in self.profiles]
+        )
         self.assertEqual(self.counters(), [0, 0])
 
     def test_no_second_attempt_after_deadline(self):
         with patch.object(manager, "STARTUP_BUDGET", 0.15):
-            self.a.mode = "silent"
+            self.primary.mode = "silent"
             self.assertEqual(self.get().status_code, 500)
-        self.assertEqual(self.a.calls, [None])
-        self.assertEqual(self.b.calls, [])
+        self.assertEqual(self.primary.calls, [None])
+        self.assertEqual(self.alternate.calls, [])
         self.assertEqual(self.counters(), [0, 0])
 
     def test_sibling_join_during_selection_prevents_switch(self):
         original = views._select_vod_stream
-        sibling = manager.RedisBackedVODConnection(self.sid, self.db)
+        sibling = manager.RedisBackedVODConnection(self.session_id, self.db)
 
         def select(*args, **kwargs):
             if "exclude_account_id" in kwargs:
@@ -225,12 +308,16 @@ class StartupFailoverTests(TransactionTestCase):
 
         with patch.object(views, "_select_vod_stream", side_effect=select):
             self.assertEqual(self.get().status_code, 500)
-        self.assertEqual(self.b.calls, [])
+        self.assertEqual(self.alternate.calls, [])
         self.assertEqual(self.counters(), [1, 0])
         self.assertEqual(self.db.hget(self.key, "active_streams"), "1")
         self.manager._rollback_setup_reservations(
-            sibling, profile_id=self.profiles[0].id, profile_reserved=False, active_reserved=True,
-            client_id=self.sid, cleanup_session=False,
+            sibling,
+            profile_id=self.profiles[0].id,
+            profile_reserved=False,
+            active_reserved=True,
+            client_id=self.session_id,
+            cleanup_session=False,
         )
         self.assertEqual(self.counters(), [0, 0])
 
@@ -239,7 +326,7 @@ class StartupFailoverTests(TransactionTestCase):
         self.db.set(key, 1)
         self.addCleanup(self.db.delete, key)
         self.assertEqual(self.get().status_code, 500)
-        self.assertEqual(self.b.calls, [])
+        self.assertEqual(self.alternate.calls, [])
         self.assertEqual(self.counters(), [0, 1])
 
     def test_replaced_session_survives_rollback_and_delayed_cleanup(self):
@@ -252,7 +339,7 @@ class StartupFailoverTests(TransactionTestCase):
 
         with patch.object(views, "_select_vod_stream", side_effect=select):
             self.assertEqual(self.get().status_code, 500)
-        self.assertEqual(self.b.calls, [])
+        self.assertEqual(self.alternate.calls, [])
         self.assertEqual(self.counters(), [0, 0])
         self.assertEqual(self.db.hget(self.key, "active_streams"), "1")
         self.db.hset(self.key, "active_streams", "0")
@@ -263,79 +350,97 @@ class StartupFailoverTests(TransactionTestCase):
     @patch.object(views, "is_vod_movies_enabled", return_value=False)
     def test_denied_playback_never_opens_either_provider(self, _allowed):
         self.assertEqual(self.get().status_code, 403)
-        self.assertEqual(self.a.calls, [])
-        self.assertEqual(self.b.calls, [])
+        self.assertEqual(self.primary.calls, [])
+        self.assertEqual(self.alternate.calls, [])
         self.assertEqual(self.counters(), [0, 0])
 
     def test_reservation_race_does_not_open_alternate(self):
         reserve = self.manager._check_and_reserve_profile_slot
-        with patch.object(self.manager, "_check_and_reserve_profile_slot",
-                          side_effect=lambda p: p.id == self.profiles[0].id and reserve(p)):
+        with patch.object(
+            self.manager,
+            "_check_and_reserve_profile_slot",
+            side_effect=lambda p: p.id == self.profiles[0].id and reserve(p),
+        ):
             self.assertEqual(self.get().status_code, 500)
-        self.assertEqual(self.a.calls, [None])
-        self.assertEqual(self.b.calls, [])
+        self.assertEqual(self.primary.calls, [None])
+        self.assertEqual(self.alternate.calls, [])
         self.assertEqual(self.counters(), [0, 0])
 
     def test_pins_seeks_and_conditional_requests(self):
         for query, headers in (
             (f"&profile_id={self.profiles[0].pk}", {}),
             (f"&m3u_account_id={self.profiles[0].m3u_account_id}", {}),
-            ("&stream_id=2", {}), ("&offset=1", {}),
-            ("", {"HTTP_RANGE": "bytes=42-"}), ("", {"HTTP_RANGE": "bytes=0-100"}),
+            ("&stream_id=2", {}),
+            ("&offset=1", {}),
+            ("", {"HTTP_RANGE": "bytes=42-"}),
+            ("", {"HTTP_RANGE": "bytes=0-100"}),
             ("", {"HTTP_IF_RANGE": "etag"}),
         ):
             with self.subTest(query=query, headers=headers):
                 self.db.delete(self.key)
                 self.assertEqual(self.get(query, **headers).status_code, 500)
-                self.assertEqual(self.b.calls, [])
+                self.assertEqual(self.alternate.calls, [])
                 self.assertEqual(self.counters(), [0, 0])
 
     def test_http_errors_do_not_switch(self):
         for status in (403, 416, 500):
             with self.subTest(status=status):
                 self.db.delete(self.key)
-                self.a.mode = status
+                self.primary.mode = status
                 self.assertEqual(self.get().status_code, 500)
-                self.assertEqual(self.b.calls, [])
+                self.assertEqual(self.alternate.calls, [])
                 self.assertEqual(self.counters(), [0, 0])
 
     def test_truncated_body_reopens_same_provider(self):
-        self.a.mode = "truncate"
+        self.primary.mode = "truncate"
         response = self.get()
         self.assertEqual(b"".join(response.streaming_content), DATA)
         response.close()
-        self.assertEqual(self.a.calls, [None, f"bytes=8192-{len(DATA)-1}"])
-        self.assertEqual(self.b.calls, [])
+        self.assertEqual(
+            self.primary.calls, [None, f"bytes=8192-{len(DATA) - 1}"]
+        )
+        self.assertEqual(self.alternate.calls, [])
         self.assertEqual(self.counters(), [0, 0])
 
-    def test_success_never_resolves_an_alternate_and_resume_does_not_switch(self):
-        self.a.mode = "ok"
-        with patch.object(views, "_select_vod_stream", wraps=views._select_vod_stream) as select:
+    def test_success_and_resume_stay_on_the_first_provider(self):
+        self.primary.mode = "ok"
+        with patch.object(
+            views, "_select_vod_stream", wraps=views._select_vod_stream
+        ) as select:
             response = self.get()
             self.assertEqual(response.status_code, 200)
             self.assertEqual(select.call_count, 1)
             response.close()
-        self.a.mode = "drop"
+
+        self.primary.mode = "drop"
         self.assertEqual(self.get().status_code, 500)
-        self.assertEqual(self.a.calls, [None, None])
-        self.assertEqual(self.b.calls, [])
+        self.assertEqual(self.primary.calls, [None, None])
+        self.assertEqual(self.alternate.calls, [])
         self.assertEqual(self.counters(), [0, 0])
 
     def test_no_alternate(self):
-        M3UMovieRelation.objects.filter(movie=self.movie, stream_id="1").delete()
+        M3UMovieRelation.objects.filter(
+            movie=self.movie, stream_id="1"
+        ).delete()
         self.assertEqual(self.get().status_code, 500)
-        self.assertEqual(self.a.calls, [None])
-        self.assertEqual(self.b.calls, [])
+        self.assertEqual(self.primary.calls, [None])
+        self.assertEqual(self.alternate.calls, [])
         self.assertEqual(self.counters(), [0, 0])
 
     def test_both_disconnect_no_third_attempt_or_stale_cleanup(self):
         third = self.origin("ok", 0)
-        self.b.mode = "drop"
+        self.alternate.mode = "drop"
         self.assertEqual(self.get().status_code, 500)
-        self.assertEqual([self.a.calls, self.b.calls, third.calls], [[None], [None], []])
+        self.assertEqual(
+            [self.primary.calls, self.alternate.calls, third.calls],
+            [[None], [None], []],
+        )
         self.assertEqual(self.counters(), [0, 0, 0])
         self.threads.Thread.assert_called_once()
         with patch.object(manager, "SESSION_SETTLE_SECONDS", 0):
             self.threads.Thread.call_args.kwargs["target"]()
         self.assertFalse(self.db.exists(self.key))
-        self.assertEqual(self.release.call_args_list, [call(p.id) for p in self.profiles[:2]])
+        self.assertEqual(
+            self.release.call_args_list,
+            [call(p.id) for p in self.profiles[:2]],
+        )

@@ -13,6 +13,7 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 from urllib.parse import urlparse
 from typing import Optional, Dict, Any, NamedTuple
+
 from gevent import Timeout as GeventTimeout, monkey
 from urllib3.exceptions import ProtocolError
 from urllib3.util import Timeout
@@ -61,6 +62,11 @@ _UPSTREAM_RETRY_EXCEPTIONS = (
 
 # Consecutive failed reopens before giving up. Successful chunks reset the count.
 _MAX_CONSECUTIVE_UPSTREAM_RETRIES = 3
+
+# Both providers share the startup budget. The read timeout limits
+# inactivity while waiting for one provider's response headers.
+STARTUP_BUDGET = 20.0
+HEADER_TIMEOUT = 10.0
 
 # Window for a session's previous connection to close. It is how long an idle
 # session's state outlives its last stream (so a reconnect can rejoin it) and
@@ -128,18 +134,17 @@ def _session_matches(data, client_ip, client_user_agent, utc_start, utc_end, off
     )
 
 
-STARTUP_BUDGET = 20.0
-HEADER_TIMEOUT = 10.0
-
-
 def _retryable_open_error(error):
-    """Only a header read timeout or peer reset before a response is available."""
+    """Retry a peer reset or read timeout while waiting for headers."""
     if isinstance(error, requests.ReadTimeout):
         return True
+
+    # Exclude subclasses such as ProxyError, SSLError and ConnectTimeout.
     if type(error) is not requests.ConnectionError:
         return False
-    # Requests wraps http.client.RemoteDisconnected (a ConnectionResetError)
-    # inside urllib3's ProtocolError. Don't match strings or TLS/proxy failures.
+
+    # urllib3 wraps RemoteDisconnected (a ConnectionResetError) in
+    # ProtocolError. Check the exception types, not the message text.
     for arg in error.args:
         causes = arg.args if isinstance(arg, ProtocolError) else (arg,)
         if any(isinstance(cause, ConnectionResetError) for cause in causes):
@@ -162,21 +167,29 @@ redis.call('HSET', key, 'last_activity', activity, 'joined', '1')
 return new_count
 """
 
-# Rebind in place so no idle hash, delayed cleanup or second active_streams
-# reservation can race the switch. A sibling that already left counts too.
+# Keep the session ID and active_streams reservation across the switch.
+# A sibling can join and leave before we check the count, so also check
+# the marker set by the first increment.
 _LUA_REBIND_STARTUP = """
+-- vod_rebind_startup
 local key = KEYS[1]
-local state = redis.call('HMGET', key, 'created_at', 'worker_id', 'm3u_profile_id',
-                         'active_streams', 'request_count', 'bytes_sent', 'joined')
--- Redis may replay the command after a lost reply.
+local state = redis.call(
+  'HMGET', key, 'created_at', 'worker_id', 'm3u_profile_id',
+  'active_streams', 'request_count', 'bytes_sent', 'joined'
+)
+-- The Redis client may replay the command after a lost reply.
 if state[1] == ARGV[1] and state[3] == ARGV[4] then
   return 1
 end
+-- Match the creator and original profile, then check for any use.
 if state[1] ~= ARGV[1] or state[2] ~= ARGV[2] or state[3] ~= ARGV[3]
    or state[4] ~= '1' or state[5] ~= '0' or state[6] ~= '0' or state[7] then
   return 0
 end
-redis.call('HSET', key, 'm3u_profile_id', ARGV[4], 'stream_url', ARGV[5], 'headers', ARGV[6])
+redis.call(
+  'HSET', key, 'm3u_profile_id', ARGV[4],
+  'stream_url', ARGV[5], 'headers', ARGV[6]
+)
 return 1
 """
 
@@ -632,18 +645,28 @@ class RedisBackedVODConnection:
             self._release_lock()
 
     def rebind_startup(self, worker_id, old_profile_id, alternate):
-        """Only the creator can replace an unused binding, before the first join."""
+        """Switch providers only while the creator owns the session alone."""
         if self._created_at is None:
             return False
+
+        # Don't forward authorization or origin hints to another account.
         headers = {
             'Accept': ACCEPT_MEDIA,
             'User-Agent': alternate['m3u_account'].get_user_agent_string(),
         }
-        return bool(self.redis_client.eval(
-            _LUA_REBIND_STARTUP, 1, self.connection_key,
-            self._created_at, worker_id, old_profile_id,
-            alternate['m3u_profile'].id, alternate['final_stream_url'], json.dumps(headers),
-        ))
+        return bool(
+            self.redis_client.eval(
+                _LUA_REBIND_STARTUP,
+                1,
+                self.connection_key,
+                self._created_at,
+                worker_id,
+                old_profile_id,
+                alternate['m3u_profile'].id,
+                alternate['final_stream_url'],
+                json.dumps(headers),
+            )
+        )
 
     def get_stream(self, range_header: str = None, *, deadline=None):
         """Get stream with optional range header - works across workers"""
@@ -689,13 +712,19 @@ class RedisBackedVODConnection:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise requests.Timeout("VOD startup deadline expired")
-                # Socket timeouts alone reset on redirects and slow header bytes.
-                # Bound the entire open in uWSGI, never the streaming body.
+
+                # Redirects and slow headers can reset socket timeouts.
+                # In gevent, apply the deadline only until headers arrive.
                 if monkey.is_module_patched("socket"):
                     timeout = (10, HEADER_TIMEOUT)
-                    guard = GeventTimeout(remaining, requests.Timeout("VOD startup deadline expired"))
+                    guard = GeventTimeout(
+                        remaining,
+                        requests.Timeout("VOD startup deadline expired"),
+                    )
                 else:
-                    timeout = Timeout(total=remaining, connect=10, read=HEADER_TIMEOUT)
+                    timeout = Timeout(
+                        total=remaining, connect=10, read=HEADER_TIMEOUT
+                    )
 
             with guard:
                 response = self.local_session.get(
@@ -703,7 +732,7 @@ class RedisBackedVODConnection:
                     headers=headers,
                     stream=True,
                     timeout=timeout,
-                    allow_redirects=allow_redirects
+                    allow_redirects=allow_redirects,
                 )
 
             # If the cached final_url returned an error (e.g. an ephemeral dispatcharr session
@@ -1314,10 +1343,13 @@ class MultiWorkerVODConnectionManager:
             return True
         return False
 
-    def _switch_startup_provider(self, connection, current, select_alternate, deadline):
-        """Transfer this request's slot only if it still owns an unused session."""
+    def _switch_startup_provider(
+        self, connection, current, select_alternate, deadline
+    ):
+        """Reserve the alternate before releasing the original slot."""
         if time.monotonic() >= deadline:
             return None
+
         alternate = select_alternate()
         if not alternate or time.monotonic() >= deadline:
             return None
@@ -1325,19 +1357,36 @@ class MultiWorkerVODConnectionManager:
         profile = alternate['m3u_profile']
         if not self._check_and_reserve_profile_slot(profile):
             return None
+
         switched = False
         try:
             if time.monotonic() < deadline:
-                switched = connection.rebind_startup(self.worker_id, current.id, alternate)
+                switched = connection.rebind_startup(
+                    self.worker_id, current.id, alternate
+                )
         finally:
-            # The normal teardown owns exactly one slot, including on failure.
-            self._decrement_profile_connections(current.id if switched else profile.id)
+            # Teardown will release the slot still bound to the session.
+            self._decrement_profile_connections(
+                current.id if switched else profile.id
+            )
         return profile if switched else None
 
-    def stream_content_with_session(self, session_id, content_obj, stream_url, m3u_profile,
-                                  client_ip, client_user_agent, request,
-                                  utc_start=None, utc_end=None, offset=None, range_header=None, user=None,
-                                  select_alternate=None):
+    def stream_content_with_session(
+        self,
+        session_id,
+        content_obj,
+        stream_url,
+        m3u_profile,
+        client_ip,
+        client_user_agent,
+        request,
+        utc_start=None,
+        utc_end=None,
+        offset=None,
+        range_header=None,
+        user=None,
+        select_alternate=None,
+    ):
         """Stream content with Redis-backed persistent connection"""
 
         # Generate client ID
@@ -1564,7 +1613,7 @@ class MultiWorkerVODConnectionManager:
                     if new_count == 0:
                         logger.error(f"[{client_id}] Failed to increment active streams")
                         return HttpResponse("Failed to reserve stream", status=500)
-                    # The creator may have switched providers between lookup and INCR.
+                    # The provider may have changed before our INCR.
                     existing_state = redis_connection._get_connection_state()
                     effective_profile = self._resolve_effective_profile(
                         existing_state,
@@ -1605,18 +1654,30 @@ class MultiWorkerVODConnectionManager:
             if session_is_new and select_alternate is not None:
                 deadline = time.monotonic() + STARTUP_BUDGET
                 try:
-                    upstream_response = redis_connection.get_stream(range_header, deadline=deadline)
+                    upstream_response = redis_connection.get_stream(
+                        range_header, deadline=deadline
+                    )
                 except requests.RequestException as error:
                     if not _retryable_open_error(error):
                         raise
+
                     profile = self._switch_startup_provider(
-                        redis_connection, effective_profile, select_alternate, deadline
+                        redis_connection,
+                        effective_profile,
+                        select_alternate,
+                        deadline,
                     )
                     if profile is None:
                         raise
+
                     effective_profile = profile
-                    logger.info(f"[{client_id}] Retrying VOD startup on profile {profile.id}")
-                    upstream_response = redis_connection.get_stream(range_header, deadline=deadline)
+                    logger.info(
+                        f"[{client_id}] Retrying VOD startup "
+                        f"on profile {profile.id}"
+                    )
+                    upstream_response = redis_connection.get_stream(
+                        range_header, deadline=deadline
+                    )
             else:
                 upstream_response = redis_connection.get_stream(range_header)
 

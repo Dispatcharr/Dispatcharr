@@ -283,7 +283,11 @@ def _select_vod_stream(
 
     ordered = _order_candidates(candidates, relation)
     if exclude_account_id is not None:
-        ordered = [cand for cand in ordered if cand.m3u_account_id != exclude_account_id]
+        ordered = [
+            cand
+            for cand in ordered
+            if cand.m3u_account_id != exclude_account_id
+        ]
     if allowed_m3u_profiles is not None:
         candidate_profiles = [
             (cand, selected_profile)
@@ -973,10 +977,12 @@ def stream_vod(
         connection_manager = MultiWorkerVODConnectionManager.get_instance()
 
         def select_alternate():
-            # Recheck capacity only on failure. Don't reuse the failed session's profile.
+            # Omit session_id so selection cannot reuse the failed profile.
             try:
                 return _select_vod_stream(
-                    content_type, content_id, exclude_account_id=m3u_account.id
+                    content_type,
+                    content_id,
+                    exclude_account_id=m3u_account.id,
                 )
             finally:
                 close_old_connections()
@@ -986,7 +992,10 @@ def stream_vod(
             and content_type in ("movie", "episode")
             and range_header in (None, "bytes=0-")
             and not any((profile_id, utc_start, utc_end, offset))
-            and not any(key in request.GET for key in ("profile_id", "m3u_account_id", "stream_id"))
+            and not any(
+                key in request.GET
+                for key in ("profile_id", "m3u_account_id", "stream_id")
+            )
             and not any(key.startswith("HTTP_IF_") for key in request.META)
         )
 
