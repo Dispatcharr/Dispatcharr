@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Channel groups can be ordered manually.** Admins can set the order groups appear in without changing any channel numbers. - Thanks [@purplehat93](https://github.com/purplehat93)
+  - Group Manager adds **Reorder Groups**: drag (or use the keyboard) to arrange groups that have channels, then **Save Group Order**.
+  - **Reset to Auto** clears every saved position after a confirmation.
+  - The saved order controls the live category order in Xtream Codes clients (`get_live_categories`). Groups without a saved position follow the ranked ones by lowest visible channel number, as before.
+  - Renaming a ranked provider group keeps its position. Groups left out of a save, such as temporarily empty ones, keep their existing positions.
+  - Sorting the Channels table by **Group** uses this order, with unranked groups listed A to Z by name. Row drag reordering is disabled while that sort is active.
+  - API: channel groups gain `sort_order` and `min_channel_number`, and `POST /api/channels/groups/reorder/` (admin only, full replacement, an empty list resets all) saves the order.
 - **Configurable HDHR tuner count.** Settings → Stream Settings adds **HDHR Tuner Count** (default **Auto**, or `1` to `99`). Auto keeps the count calculated from your M3U profiles and custom streams; a configured value is reported as `TunerCount` in `discover.json` across every HDHR route. It is client metadata only and does not limit actual connections. (Closes #1948) - Thanks [@nilleiz](https://github.com/nilleiz)
 - **Random User-Agents for live streams.** Use `{rand}` in a User-Agent to generate a fresh value per upstream connection. (Closes #1906)
 - **Safe mode helps recover from startup problems.** Set `DISPATCHARR_SAFE_MODE=true` and recreate the container to disable plugins and automatic M3U/EPG refreshes without changing saved settings. The sidebar shows when safe mode is active. For modular deployments, set the variable on both web and Celery.
