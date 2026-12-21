@@ -117,7 +117,7 @@ class StreamBuffer(DiscontinuitySidecarMixin):
         self._disc_stamped_pids = set()
         self._disc_mark_index = 0
 
-        # Experimental ingest: score each chunk by end-of-chunk media time so
+        # Advanced stream analysis: score each chunk by end-of-chunk media time so
         # joins use stream time behind the head. Samples are passed through from
         # the ingest hook (no second TS parse): (offset into _write_buffer,
         # media seconds, is_rap) triples, consumed as chunks flush to Redis.
@@ -162,7 +162,7 @@ class StreamBuffer(DiscontinuitySidecarMixin):
         self._hook_failure_logged = False
 
     def enable_media_index(self, enabled=True):
-        """Turn stream-time chunk scoring on or off (experimental ingest).
+        """Turn stream-time chunk scoring on or off (Advanced stream analysis).
 
         Either direction drops the published scores: a new session must not
         read the previous one's, and readers must stop joining on a timeline
@@ -271,7 +271,7 @@ class StreamBuffer(DiscontinuitySidecarMixin):
     def _coalesce_span_seconds_unlocked(self, now=None):
         """Seconds held in the coalesce buffer: max of PTS span and wall age.
 
-        PTS needs at least two samples. Wall age covers non-experimental and
+        PTS needs at least two samples. Wall age covers advanced stream analysis off and
         pre-score feeds so either clock can trip the flush.
         """
         now = time.time() if now is None else float(now)
@@ -951,7 +951,7 @@ class StreamBuffer(DiscontinuitySidecarMixin):
     def find_chunk_index_behind(self, seconds_behind):
         """Find the chunk index approximately *seconds_behind* the buffer head.
 
-        Stream-time path (experimental ingest scoring): one behind-head Lua
+        Stream-time path (Advanced stream analysis scoring): one behind-head Lua
         round trip on ``chunk_media_scores``. Otherwise the wall-clock join
         script on ``chunk_timestamps`` (also one round trip). Index-only
         callers (for example fMP4 remux seeding) use this; MPEG-TS clients
@@ -1125,12 +1125,12 @@ class StreamBuffer(DiscontinuitySidecarMixin):
 
         The owning writer sets ``media_index_enabled``. A reader on another
         worker never enables indexing (that clears the published scores), so it
-        follows the experimental setting, which is cached in-process. With the
+        follows the advanced_stream_analysis setting, which is cached in-process. With the
         feature off this costs no Redis call, so the default join stays a
         single wall-clock script.
         """
         return bool(self.chunk_media_scores_key) and (
-            self.media_index_enabled or ConfigHelper.experimental_ingest_buffer()
+            self.media_index_enabled or ConfigHelper.advanced_stream_analysis()
         )
 
     def _find_media_join(self, seconds_behind):

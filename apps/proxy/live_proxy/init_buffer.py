@@ -1,7 +1,7 @@
-"""Channel init readiness: chunk gate vs experimental stream-time buffer.
+"""Channel init readiness: chunk gate vs advanced stream analysis stream-time buffer.
 
-Non-experimental channels still promote once ``INITIAL_BEHIND_CHUNKS`` Redis
-chunks exist. With experimental ingest on, promotion waits for stream-time
+With Advanced stream analysis off, channels still promote once ``INITIAL_BEHIND_CHUNKS`` Redis
+chunks exist. With Advanced stream analysis on, promotion waits for stream-time
 depth from chunk end PTS minus the oldest chunk start PTS:
 
 - Prefer the full New Client Buffer depth.
@@ -57,7 +57,7 @@ class InitBufferStatus:
     """Snapshot from one readiness evaluation (for callers / logging)."""
 
     ready: bool
-    experimental: bool
+    advanced_stream_analysis: bool
     buffer_index: int
     media_depth: float | None
     behind_seconds: float
@@ -68,7 +68,7 @@ class InitBufferStatus:
 
     def progress_label(self):
         """Short human-readable fill progress using values already measured."""
-        if not self.experimental:
+        if not self.advanced_stream_analysis:
             return f"{self.buffer_index}/{self.chunks_needed} chunks"
 
         depth = self.media_depth
@@ -103,7 +103,7 @@ def effective_init_min_buffer_seconds(behind_seconds, min_seconds):
 
 def evaluate_init_buffer_ready(
     *,
-    experimental,
+    advanced_stream_analysis,
     buffer_index,
     media_depth,
     behind_seconds,
@@ -119,7 +119,7 @@ def evaluate_init_buffer_ready(
 
     ``media_depth`` is stream-time seconds (or None when unscored).
     ``chunks_needed`` is the chunk-count gate and is required when
-    ``experimental`` is False; it is ignored otherwise.
+    ``advanced_stream_analysis`` is False; it is ignored otherwise.
     ``min_reached_at`` is a wall-clock timestamp set when the minimum was first
     observed; pass None until that happens. ``next_min_reached_at`` is the
     anchor for the caller to store for subsequent polls, or None when no
@@ -135,7 +135,7 @@ def evaluate_init_buffer_ready(
     def status(ready, depth=None, wait_elapsed=None, chunks=0):
         return InitBufferStatus(
             ready=ready,
-            experimental=bool(experimental),
+            advanced_stream_analysis=bool(advanced_stream_analysis),
             buffer_index=index,
             media_depth=depth,
             behind_seconds=behind,
@@ -145,9 +145,9 @@ def evaluate_init_buffer_ready(
             wait_elapsed=wait_elapsed,
         )
 
-    if not experimental:
+    if not advanced_stream_analysis:
         if chunks_needed is None:
-            raise ValueError("chunks_needed is required when experimental is False")
+            raise ValueError("chunks_needed is required when advanced_stream_analysis is False")
         ready = index >= chunks_needed
         return ready, None, status(ready, chunks=int(chunks_needed))
 
@@ -179,15 +179,15 @@ def channel_init_buffer_ready(channel_id, redis_client, stream_manager=None, now
     ingest buffer can still promote. The max-wait anchor is stored on channel
     metadata for the same reason.
 
-    Experimental vs chunk-count gating uses, in order: the owner
+    Advanced stream analysis vs chunk-count gating uses, in order: the owner
     ``stream_manager``'s frozen flag when provided, else
-    ``ChannelMetadataField.EXPERIMENTAL_INGEST_BUFFER`` on metadata (written at
+    ``ChannelMetadataField.ADVANCED_STREAM_ANALYSIS`` on metadata (written at
     owner start), else the live ``ConfigHelper`` setting for legacy channels.
     """
     if not redis_client:
         empty = InitBufferStatus(
             ready=False,
-            experimental=False,
+            advanced_stream_analysis=False,
             buffer_index=0,
             media_depth=None,
             behind_seconds=0.0,
@@ -198,21 +198,21 @@ def channel_init_buffer_ready(channel_id, redis_client, stream_manager=None, now
 
     metadata_key = RedisKeys.channel_metadata(channel_id)
     clock_field = ChannelMetadataField.INIT_MIN_BUFFER_REACHED_AT
-    experimental_field = ChannelMetadataField.EXPERIMENTAL_INGEST_BUFFER
+    advanced_stream_analysis_field = ChannelMetadataField.ADVANCED_STREAM_ANALYSIS
 
     # Owner freeze, then Redis (written at CONNECTING), then live setting.
-    experimental = ConfigHelper.experimental_ingest_buffer()
+    advanced_stream_analysis = ConfigHelper.advanced_stream_analysis()
     if stream_manager is not None:
-        experimental = bool(
-            getattr(stream_manager, "experimental_ingest_buffer", experimental)
+        advanced_stream_analysis = bool(
+            getattr(stream_manager, "advanced_stream_analysis", advanced_stream_analysis)
         )
     else:
         try:
             frozen = _truthy_redis_flag(
-                redis_client.hget(metadata_key, experimental_field)
+                redis_client.hget(metadata_key, advanced_stream_analysis_field)
             )
             if frozen is not None:
-                experimental = frozen
+                advanced_stream_analysis = frozen
         except Exception:
             pass
 
@@ -223,7 +223,7 @@ def channel_init_buffer_ready(channel_id, redis_client, stream_manager=None, now
 
     media_depth = None
     depth_read_failed = False
-    if experimental:
+    if advanced_stream_analysis:
         try:
             media_depth = media_score_depth_seconds(
                 redis_client,
@@ -243,7 +243,7 @@ def channel_init_buffer_ready(channel_id, redis_client, stream_manager=None, now
 
     min_reached_at = None
     clock_known = True
-    if experimental:
+    if advanced_stream_analysis:
         try:
             raw = redis_client.hget(metadata_key, clock_field)
             if raw:
@@ -256,20 +256,20 @@ def channel_init_buffer_ready(channel_id, redis_client, stream_manager=None, now
             min_reached_at = None
 
     ready, next_reached_at, status = evaluate_init_buffer_ready(
-        experimental=experimental,
+        advanced_stream_analysis=advanced_stream_analysis,
         buffer_index=buffer_index,
         media_depth=media_depth,
         behind_seconds=ConfigHelper.new_client_behind_seconds(),
         min_seconds=ConfigHelper.init_min_buffer_seconds(),
         max_wait_seconds=ConfigHelper.init_buffer_max_wait_seconds(),
         min_reached_at=min_reached_at,
-        chunks_needed=None if experimental else ConfigHelper.initial_behind_chunks(),
+        chunks_needed=None if advanced_stream_analysis else ConfigHelper.initial_behind_chunks(),
         now=now,
     )
 
     # A failed depth or clock read must leave the stored anchor alone. An
     # empty timeline still returns no depth and clears it.
-    if experimental and not depth_read_failed and clock_known:
+    if advanced_stream_analysis and not depth_read_failed and clock_known:
         try:
             if next_reached_at is None:
                 if min_reached_at is not None:

@@ -174,7 +174,7 @@ class RecordingOutput:
         self.media_score_from_chunk_end = False
 
     def enable_media_index(self, enabled=True):
-        """No-op: production buffers score chunks when experimental ingest is on."""
+        """No-op: production buffers score chunks when Advanced stream analysis is on."""
 
     def add_chunk(self, data):
         with self.lock:

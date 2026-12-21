@@ -37,8 +37,8 @@ export const PROXY_SETTINGS_OPTIONS = {
     description:
       'Maximum time (in seconds) to stay in buffering before switching streams.',
   },
-  experimental_ingest_buffer: {
-    label: 'Experimental ingest buffer detection',
+  advanced_stream_analysis: {
+    label: 'Advanced stream analysis',
     type: 'boolean',
     description:
       'On by default. When on, hard buffering uses MPEG-TS cushion debt (empty New Client Buffer held for 1s) from socket-arrival PTS/PCR, not FFmpeg lifetime speed, new clients join by stream time behind the buffer head, and channel startup waits for stream-time buffer (see Stream Ready Minimum Buffer / Stream Ready Buffer Wait) instead of a fixed chunk count. Buffering Speed still colors the Current Speed badge, with a small tolerance (see Buffering Speed). Applies the next time a channel starts.',
@@ -46,7 +46,7 @@ export const PROXY_SETTINGS_OPTIONS = {
   buffering_speed: {
     label: 'Buffering Speed',
     description:
-      'Speed threshold for the Current Speed badge and for FFmpeg-based buffering when experimental ingest detection is off (1.0 = normal speed). With experimental on, badge color is relative to this value: green within 2%, orange from 5% to 2% below, red farther below. Not the experimental debt trip line.',
+      'Speed threshold for the Current Speed badge and for FFmpeg-based buffering when Advanced stream analysis is off (1.0 = normal speed). With Advanced stream analysis on, badge color is relative to this value: green within 2%, orange from 5% to 2% below, red farther below. Not the cushion debt trip line.',
   },
   stream_startup_timeout: {
     label: 'Stream Startup Timeout',
@@ -86,19 +86,19 @@ export const PROXY_SETTINGS_OPTIONS = {
   new_client_behind_seconds: {
     label: 'New Client Buffer (seconds)',
     description:
-      'Seconds to start behind live when a new client connects (0 = start at live). Default 6. With experimental ingest buffer detection on, this is stream time (PTS/PCR) behind the buffer head, the cushion runway before hard buffering, and the preferred init depth for the first client. With experimental off, join position uses chunk receive wall time.',
+      'Seconds to start behind live when a new client connects (0 = start at live). Default 6. With Advanced stream analysis on, this is stream time (PTS/PCR) behind the buffer head, the cushion runway before hard buffering, and the preferred init depth for the first client. With Advanced stream analysis off, join position uses chunk receive wall time.',
   },
   init_min_buffer_seconds: {
     label: 'Stream Ready Minimum Buffer (seconds)',
     advanced: true,
     description:
-      'With experimental ingest on, minimum stream time (PTS/PCR) required before the stream is ready for clients. The channel will not open below this. When New Client Buffer is above 0, a higher minimum is capped at that target and Stream Ready Buffer Wait does not run. Default 2. Ignored when experimental is off.',
+      'With Advanced stream analysis on, minimum stream time (PTS/PCR) required before the stream is ready for clients. The channel will not open below this. When New Client Buffer is above 0, a higher minimum is capped at that target and Stream Ready Buffer Wait does not run. Default 2. Ignored when Advanced stream analysis is off.',
   },
   init_buffer_max_wait_seconds: {
     label: 'Stream Ready Buffer Wait (seconds)',
     advanced: true,
     description:
-      'With experimental ingest on, after Stream Ready Minimum Buffer is met, wall-clock seconds to keep waiting for the full New Client Buffer before opening anyway. Skipped when New Client Buffer is 0 or the minimum is already at least that target. Default 3. Ignored when experimental is off.',
+      'With Advanced stream analysis on, after Stream Ready Minimum Buffer is met, wall-clock seconds to keep waiting for the full New Client Buffer before opening anyway. Skipped when New Client Buffer is 0 or the minimum is already at least that target. Default 3. Ignored when Advanced stream analysis is off.',
   },
   max_retries: {
     label: 'Max Connection Attempts',

@@ -257,7 +257,7 @@ class StreamGenerator:
             return False
 
         # Client state tracking: start this many seconds behind the buffer
-        # head (stream time when experimental media scores exist, else wall).
+        # head (stream time when advanced stream analysis media scores exist, else wall).
         # behind_seconds == 0 starts at live. Stream-time joins also carry a
         # target media clock so the first chunk can be mid-chunk trimmed.
         behind_seconds = ConfigHelper.new_client_behind_seconds()

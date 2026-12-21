@@ -886,12 +886,12 @@ class PromoteChannelWhenBufferReadyTests(TestCase):
         ), proxy_server
 
     @patch(
-        "apps.proxy.live_proxy.init_buffer.ConfigHelper.experimental_ingest_buffer",
+        "apps.proxy.live_proxy.init_buffer.ConfigHelper.advanced_stream_analysis",
         return_value=False,
     )
     @patch("apps.proxy.live_proxy.init_buffer.ConfigHelper.initial_behind_chunks", return_value=4)
-    def test_buffer_ready_with_clients_becomes_active(self, _mock_chunks, _mock_experimental):
-        # Chunk-count gate path (experimental ingest off).
+    def test_buffer_ready_with_clients_becomes_active(self, _mock_chunks, _mock_advanced_stream_analysis):
+        # Chunk-count gate path (Advanced stream analysis off).
         redis = MagicMock()
         redis.hget.return_value = ChannelState.CONNECTING.encode()
         redis.get.return_value = b"4"
@@ -908,12 +908,12 @@ class PromoteChannelWhenBufferReadyTests(TestCase):
         self.assertEqual(args[2]["clients_at_activation"], "2")
 
     @patch(
-        "apps.proxy.live_proxy.init_buffer.ConfigHelper.experimental_ingest_buffer",
+        "apps.proxy.live_proxy.init_buffer.ConfigHelper.advanced_stream_analysis",
         return_value=False,
     )
     @patch("apps.proxy.live_proxy.init_buffer.ConfigHelper.initial_behind_chunks", return_value=4)
-    def test_buffer_ready_without_clients_becomes_waiting(self, _mock_chunks, _mock_experimental):
-        # Chunk-count gate path (experimental ingest off).
+    def test_buffer_ready_without_clients_becomes_waiting(self, _mock_chunks, _mock_advanced_stream_analysis):
+        # Chunk-count gate path (Advanced stream analysis off).
         redis = MagicMock()
         redis.hget.return_value = ChannelState.CONNECTING.encode()
         redis.get.return_value = b"5"
@@ -934,12 +934,12 @@ class PromoteChannelWhenBufferReadyTests(TestCase):
         )
 
     @patch(
-        "apps.proxy.live_proxy.init_buffer.ConfigHelper.experimental_ingest_buffer",
+        "apps.proxy.live_proxy.init_buffer.ConfigHelper.advanced_stream_analysis",
         return_value=False,
     )
     @patch("apps.proxy.live_proxy.init_buffer.ConfigHelper.initial_behind_chunks", return_value=4)
-    def test_buffer_not_ready_does_not_promote(self, _mock_chunks, _mock_experimental):
-        # Chunk-count gate path (experimental ingest off).
+    def test_buffer_not_ready_does_not_promote(self, _mock_chunks, _mock_advanced_stream_analysis):
+        # Chunk-count gate path (Advanced stream analysis off).
         redis = MagicMock()
         redis.hget.return_value = ChannelState.CONNECTING.encode()
         redis.get.return_value = b"2"
@@ -957,7 +957,7 @@ class PromoteChannelWhenBufferReadyTests(TestCase):
 
         return InitBufferStatus(
             ready=ready,
-            experimental=True,
+            advanced_stream_analysis=True,
             buffer_index=buffer_index,
             media_depth=6.0 if ready else 1.0,
             behind_seconds=6.0,
@@ -1020,12 +1020,12 @@ class PromoteChannelWhenBufferReadyTests(TestCase):
         self.assertIsNone(result)
         proxy_server.update_channel_state.assert_not_called()
 
-    def test_owner_stream_manager_supplies_the_frozen_experimental_flag(self):
+    def test_owner_stream_manager_supplies_the_frozen_advanced_stream_analysis_flag(self):
         """Without a status, the local manager's frozen flag drives the readiness check."""
         redis = MagicMock()
         redis.hget.return_value = ChannelState.CONNECTING.encode()
         manager = MagicMock()
-        manager.experimental_ingest_buffer = True
+        manager.advanced_stream_analysis = True
 
         ctx, proxy_server = self._mock_proxy(redis)
         proxy_server.stream_managers = {CHANNEL_ID: manager}

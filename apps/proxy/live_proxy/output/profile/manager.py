@@ -387,13 +387,13 @@ class OutputProfileManager:
         )
 
     def _enable_output_media_scores(self, buffer: StreamBuffer):
-        """Score each flushed chunk from its last PTS/PCR when experimental is on.
+        """Score each flushed chunk from its last PTS/PCR when advanced stream analysis is on.
 
         Unlike ingest, there is no dense sample map or cushion tracking here:
         only an end-of-chunk clock so later clients can stream-time join and
         mid-chunk trim the profile ring.
         """
-        if not ConfigHelper.experimental_ingest_buffer():
+        if not ConfigHelper.advanced_stream_analysis():
             return
         buffer.media_score_from_chunk_end = True
         buffer.enable_media_index(True)

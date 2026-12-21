@@ -42,7 +42,7 @@ class StreamManager:
 
     # Distinct from a missing stream id (None), which can still time out once.
     _NO_BUFFERING_TIMEOUT_ERROR = object()
-    # Experimental ingest detection state. None means the feature is off, and
+    # Advanced stream analysis state. None means the feature is off, and
     # __init__ replaces it only when the setting is on.
     ingest_lag = None
     # VLC has no end-of-probe marker. Buffer its stream info and write the DB
@@ -84,7 +84,7 @@ class StreamManager:
         self.buffering = False
         self.buffering_timeout = ConfigHelper.buffering_timeout()
         self.buffering_speed = ConfigHelper.buffering_speed()
-        self.experimental_ingest_buffer = ConfigHelper.experimental_ingest_buffer()
+        self.advanced_stream_analysis = ConfigHelper.advanced_stream_analysis()
         self.buffering_start_time = None
         self._buffering_state_written_at = 0.0
         self._last_buffering_event_at = None
@@ -99,9 +99,9 @@ class StreamManager:
         self.buffering_timeout_error_stream_id = self._NO_BUFFERING_TIMEOUT_ERROR
         # Store worker_id for ownership checks
         self.worker_id = worker_id
-        # Tracker, timers, and the socket hook only when experimental detection
+        # Tracker, timers, and the socket hook only when advanced stream analysis
         # is on. The off path must not allocate or sample PTS.
-        if self.experimental_ingest_buffer:
+        if self.advanced_stream_analysis:
             self.new_client_behind_seconds = ConfigHelper.new_client_behind_seconds()
             self.cushion_trip_seconds = IngestLagTracker.cushion_trip_seconds(
                 self.new_client_behind_seconds
@@ -1832,7 +1832,7 @@ class StreamManager:
         Shared by the FFmpeg stats path and MPEG-TS ingest detection.
         ``failover_async`` spawns the next-stream attempt so the reader
         greenlet is not blocked on URL switch work. ``empty_for`` is seconds
-        the New Client Buffer stayed empty before an experimental trip.
+        the New Client Buffer stayed empty before an advanced stream analysis trip.
         """
         switched_after_buffering_timeout = False
         was_buffering = self.buffering
@@ -1931,7 +1931,7 @@ class StreamManager:
             # discontinuity may have cleared it before this write.
             if not switched_after_buffering_timeout and self.buffering:
                 if not was_buffering:
-                    if self.experimental_ingest_buffer:
+                    if self.advanced_stream_analysis:
                         logger.debug(
                             f"Ingest cushion empty on channel {self.channel_id}"
                             " - buffering detected"
@@ -2078,9 +2078,9 @@ class StreamManager:
             actual_fps = None
             if ffmpeg_fps is not None and ffmpeg_speed is not None and ffmpeg_speed > 0:
                 actual_fps = ffmpeg_fps / ffmpeg_speed
-            # Experimental ingest detection owns buffering. Otherwise FFmpeg
+            # Advanced stream analysis owns buffering. Otherwise FFmpeg
             # speed= is still the signal, and its value is published.
-            publish_speed = None if self.experimental_ingest_buffer else ffmpeg_speed
+            publish_speed = None if self.advanced_stream_analysis else ffmpeg_speed
             if any(x is not None for x in [publish_speed, ffmpeg_fps, actual_fps, ffmpeg_output_bitrate]):
                 self._update_ffmpeg_stats_in_redis(
                     publish_speed, ffmpeg_fps, actual_fps, ffmpeg_output_bitrate
@@ -2112,10 +2112,10 @@ class StreamManager:
             logger.debug(f"FFmpeg stats for channel {self.channel_id}: - Speed: {ffmpeg_speed}x, FFmpeg FPS: {ffmpeg_fps}, "
                         f"Actual FPS: {actual_fps_str}, "
                         f"Output Bitrate: {ffmpeg_output_bitrate_str} kbps")
-            # Experimental ingest detection owns buffering. Otherwise FFmpeg
+            # Advanced stream analysis owns buffering. Otherwise FFmpeg
             # speed= is still the signal (including buffering-timeout failover,
             # stable-connection reset, and one-timeout retry spacing).
-            if not self.experimental_ingest_buffer:
+            if not self.advanced_stream_analysis:
                 if ffmpeg_speed is not None and ffmpeg_speed < self.buffering_speed:
                     self._update_buffering_state(
                         True, speed=ffmpeg_speed, failover_async=False
@@ -2553,7 +2553,7 @@ class StreamManager:
         self._clear_init_min_buffer_clock()
 
     def _clear_init_min_buffer_clock(self):
-        """Drop the shared experimental init max-wait anchor for this channel."""
+        """Drop the shared advanced stream analysis init max-wait anchor for this channel."""
         channel_id = getattr(self, "channel_id", None)
         redis_client = getattr(getattr(self, "buffer", None), "redis_client", None)
         if not channel_id or not redis_client:
@@ -2979,7 +2979,7 @@ class StreamManager:
             success = self.buffer.add_chunk(chunk)
             if (
                 success
-                and getattr(self, "experimental_ingest_buffer", False)
+                and getattr(self, "advanced_stream_analysis", False)
                 and not getattr(self, "_init_buffer_promoted", False)
                 and getattr(self.buffer, "index", 0) != index_before
             ):

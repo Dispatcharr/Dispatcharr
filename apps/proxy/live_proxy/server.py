@@ -814,8 +814,8 @@ class ProxyServer:
                     "init_time": str(time.time()),
                     "owner": self.worker_id,
                     # Frozen at manager construction so non-owner workers match.
-                    ChannelMetadataField.EXPERIMENTAL_INGEST_BUFFER: (
-                        "1" if stream_manager.experimental_ingest_buffer else "0"
+                    ChannelMetadataField.ADVANCED_STREAM_ANALYSIS: (
+                        "1" if stream_manager.advanced_stream_analysis else "0"
                     ),
                 })
 

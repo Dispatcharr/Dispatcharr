@@ -89,7 +89,7 @@ class RedisKeys:
     def chunk_media_scores(channel_id):
         """Sorted set mapping end-of-chunk media seconds (PTS/PCR) to chunk indices.
 
-        Written when experimental ingest buffer detection is on so new clients
+        Written when Advanced stream analysis is on so new clients
         can join by stream time behind the buffer head.
         """
         return f"live:channel:{channel_id}:input:buffer:chunk_media_scores"

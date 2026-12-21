@@ -21,10 +21,10 @@ READINESS = "apps.proxy.live_proxy.init_buffer.channel_init_buffer_ready"
 TIMER = "apps.proxy.live_proxy.input.manager.threading.Timer"
 
 
-def _status(ready, *, experimental=True):
+def _status(ready, *, advanced_stream_analysis=True):
     return InitBufferStatus(
         ready=ready,
-        experimental=experimental,
+        advanced_stream_analysis=advanced_stream_analysis,
         buffer_index=3,
         media_depth=6.0 if ready else 1.0,
         behind_seconds=6.0,
@@ -33,12 +33,12 @@ def _status(ready, *, experimental=True):
     )
 
 
-def _make_manager(redis, *, experimental=True, promoted=False):
+def _make_manager(redis, *, advanced_stream_analysis=True, promoted=False):
     sm = StreamManager.__new__(StreamManager)
     sm.channel_id = CHANNEL_ID
     sm.running = True
     sm.stopping = False
-    sm.experimental_ingest_buffer = experimental
+    sm.advanced_stream_analysis = advanced_stream_analysis
     sm._init_buffer_promoted = promoted
     sm._buffer_check_timers = []
     sm.buffer = MagicMock(channel_id=CHANNEL_ID, redis_client=redis)
@@ -298,7 +298,7 @@ class SetWaitingForClientsInitGateTests(SimpleTestCase):
 
 
 class FetchChunkInitPromotionTests(SimpleTestCase):
-    """Promote on the read that publishes a Redis chunk, for experimental init only."""
+    """Promote on the read that publishes a Redis chunk, for advanced stream analysis init only."""
 
     class _Buffer:
         redis_client = None
@@ -314,14 +314,14 @@ class FetchChunkInitPromotionTests(SimpleTestCase):
                 self.index += 1
             return self._success
 
-    def _fetch(self, *, experimental=True, promoted=False, **buffer_kwargs):
+    def _fetch(self, *, advanced_stream_analysis=True, promoted=False, **buffer_kwargs):
         sock = MagicMock()
         sock.recv.return_value = b"x" * 188
         sock.gettimeout.return_value = 1.0
         sm = _make_fetch_manager(
             socket=sock,
             buffer=self._Buffer(**buffer_kwargs),
-            experimental_ingest_buffer=experimental,
+            advanced_stream_analysis=advanced_stream_analysis,
             _init_buffer_promoted=promoted,
         )
         evaluate = Mock()
@@ -355,8 +355,8 @@ class FetchChunkInitPromotionTests(SimpleTestCase):
         evaluate.assert_not_called()
 
     def test_chunk_count_gate_keeps_polling_only(self):
-        """Non-experimental behavior is unchanged: no check on chunk publish."""
-        result, evaluate, _sm = self._fetch(experimental=False)
+        """With Advanced stream analysis off, behavior is unchanged: no check on chunk publish."""
+        result, evaluate, _sm = self._fetch(advanced_stream_analysis=False)
 
         self.assertTrue(result)
         evaluate.assert_not_called()
@@ -368,7 +368,7 @@ class FetchChunkInitPromotionTests(SimpleTestCase):
         sm = _make_fetch_manager(
             socket=sock,
             buffer=self._Buffer(),
-            experimental_ingest_buffer=True,
+            advanced_stream_analysis=True,
             _init_buffer_promoted=False,
         )
         sm._evaluate_init_buffer = Mock(side_effect=RuntimeError("boom"))

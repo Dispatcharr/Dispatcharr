@@ -57,7 +57,7 @@ class ConfigHelper:
 
     @staticmethod
     def init_min_buffer_seconds():
-        """Minimum stream-time seconds before experimental channel init may promote."""
+        """Minimum stream-time seconds before advanced stream analysis channel init may promote."""
         from apps.proxy.config import TSConfig
         return TSConfig.get_init_min_buffer_seconds()
 
@@ -143,9 +143,9 @@ class ConfigHelper:
         return Config.get_buffering_speed()
 
     @staticmethod
-    def experimental_ingest_buffer():
+    def advanced_stream_analysis():
         """True when MPEG-TS ingest buffer detection is enabled."""
-        return Config.get_experimental_ingest_buffer()
+        return Config.get_advanced_stream_analysis()
 
     @staticmethod
     def channel_init_grace_period():

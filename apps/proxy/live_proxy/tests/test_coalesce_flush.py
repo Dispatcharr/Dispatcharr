@@ -25,7 +25,7 @@ class CoalesceTimeFlushTests(SimpleTestCase):
         return buf, redis
 
     def test_wall_clock_flushes_undersized_coalesce(self):
-        """Non-experimental: age alone publishes under target size."""
+        """With Advanced stream analysis off,: age alone publishes under target size."""
         buf, redis = self._buffer(media_index=False, target_packets=64)
         self.assertTrue(buf.add_chunk(_pkt(256, 0) + _pkt(256, 1)))
         self.assertEqual(buf.index, 0)
@@ -40,7 +40,7 @@ class CoalesceTimeFlushTests(SimpleTestCase):
         self.assertIn(f"{buf.buffer_prefix}1", redis.kv)
 
     def test_pts_span_flushes_undersized_coalesce(self):
-        """Experimental: media span across samples trips the cap before size."""
+        """Advanced stream analysis: media span across samples trips the cap before size."""
         buf, redis = self._buffer(media_index=True, target_packets=64)
         # One packet per add so each note lands in the coalesce map.
         self.assertTrue(buf.add_chunk(_chunk_with_pts(100.0, packets=1)))
@@ -88,7 +88,7 @@ class CoalesceTimeFlushTests(SimpleTestCase):
         self.assertIsNone(buf._coalesce_started_at)
 
     def test_remainder_anchor_with_ingest_hook(self):
-        """Same re-anchor on the experimental path, where the flush runs after the hook."""
+        """Same re-anchor on the advanced stream analysis path, where the flush runs after the hook."""
         buf, _redis = self._buffer(media_index=True, target_packets=4)
         self.assertTrue(buf.add_chunk(_chunk_with_pts(100.0, packets=1)))
         buf._coalesce_started_at -= buf.MAX_COALESCE_SECONDS + 1.0

@@ -240,13 +240,13 @@ class InitializeChannelConnectingOrderTests(SimpleTestCase):
     @patch("apps.proxy.live_proxy.server.StreamBuffer")
     @patch("apps.proxy.live_proxy.server.StreamManager")
     @patch("apps.proxy.live_proxy.server.RedisClient")
-    def test_connecting_publishes_the_managers_frozen_experimental_flag(
+    def test_connecting_publishes_the_managers_frozen_advanced_stream_analysis_flag(
         self, _redis_cls, manager_cls, _buffer_cls, _client_cls, _log_event, _close
     ):
         """Workers without the manager gate init on the value it froze, not the live setting."""
         for frozen, stored in ((True, "1"), (False, "0")):
             with self.subTest(frozen=frozen):
-                manager_cls.return_value.experimental_ingest_buffer = frozen
+                manager_cls.return_value.advanced_stream_analysis = frozen
                 order = []
                 proxy = self._make_proxy(order)
 
@@ -254,6 +254,6 @@ class InitializeChannelConnectingOrderTests(SimpleTestCase):
 
                 extra = proxy.update_channel_state.call_args.args[2]
                 self.assertEqual(
-                    extra[ChannelMetadataField.EXPERIMENTAL_INGEST_BUFFER], stored
+                    extra[ChannelMetadataField.ADVANCED_STREAM_ANALYSIS], stored
                 )
                 self.assertEqual(extra["owner"], WORKER)

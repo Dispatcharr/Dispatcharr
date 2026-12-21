@@ -1050,7 +1050,7 @@ def make_manager():
     manager.buffering_speed = SPEED_THRESHOLD
     manager.new_client_behind_seconds = CLIENT_BEHIND
     manager.cushion_trip_seconds = TRIP_SECONDS
-    manager.experimental_ingest_buffer = True
+    manager.advanced_stream_analysis = True
     manager.buffer = MagicMock()
     manager.buffer.redis_client = None
     manager._update_ffmpeg_stats_in_redis = MagicMock()
@@ -1302,9 +1302,9 @@ class IngestSampleGateTests(SimpleTestCase):
             calls.index("clear_media_scores"), calls.index("note_media_clock")
         )
 
-    def test_reset_does_not_allocate_when_experimental_off(self):
+    def test_reset_does_not_allocate_when_advanced_stream_analysis_off(self):
         manager = StreamManager.__new__(StreamManager)
-        manager.experimental_ingest_buffer = False
+        manager.advanced_stream_analysis = False
         manager.ingest_lag = None
         manager._ingest_timer = None
         manager._ingest_gap_timer = None

@@ -10,14 +10,14 @@ export const getBufferingSpeedThreshold = (proxySetting) => {
   return Number.isFinite(value) && value > 0 ? value : 1.0;
 };
 
-// Classic: hard green/red at Buffering Speed. Experimental: green within 2%
+// Classic: hard green/red at Buffering Speed. Advanced stream analysis: green within 2%
 // of that threshold, orange from 5% to 2% below, red farther below.
 export const getSpeedBadgeColor = (speed, proxySetting) => {
   if (!Number.isFinite(speed)) {
     return 'gray';
   }
   const threshold = getBufferingSpeedThreshold(proxySetting);
-  if (!proxySetting?.value?.experimental_ingest_buffer) {
+  if (!proxySetting?.value?.advanced_stream_analysis) {
     return speed >= threshold ? 'green' : 'red';
   }
   const ratio = speed / threshold;
@@ -26,7 +26,7 @@ export const getSpeedBadgeColor = (speed, proxySetting) => {
   return 'red';
 };
 
-// New Client Buffer budget for the experimental cushion badge.
+// New Client Buffer budget for the advanced stream analysis cushion badge.
 export const getNewClientBehindSeconds = (proxySetting) => {
   try {
     if (proxySetting?.value) {

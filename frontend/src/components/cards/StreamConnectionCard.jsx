@@ -556,7 +556,7 @@ const StreamConnectionCard = ({
   const cushionRemaining = parseFloat(channel.cushion_remaining);
   const hasCushion =
     Number.isFinite(cushionRemaining) &&
-    settings['proxy_settings']?.value?.experimental_ingest_buffer;
+    settings['proxy_settings']?.value?.advanced_stream_analysis;
 
   return (
     <Card

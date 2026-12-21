@@ -13,8 +13,8 @@ vi.mock('../../../../constants.js', () => ({
       label: 'Buffering Speed',
       description: 'Speed threshold',
     },
-    experimental_ingest_buffer: {
-      label: 'Experimental ingest buffer detection',
+    advanced_stream_analysis: {
+      label: 'Advanced stream analysis',
       type: 'boolean',
       description: 'Use MPEG-TS ingest timing',
     },
@@ -145,7 +145,7 @@ const mockDefaults = {
 };
 
 const makeFormMock = (overrides = {}) => ({
-  values: { experimental_ingest_buffer: false },
+  values: { advanced_stream_analysis: false },
   getInputProps: vi.fn((field) => ({
     value: mockInitialValues[field] ?? '',
     onChange: vi.fn(),
@@ -394,7 +394,7 @@ describe('ProxySettingsForm', () => {
       expect(formMock.getInputProps).toHaveBeenCalledWith('buffering_timeout');
       expect(formMock.getInputProps).toHaveBeenCalledWith('buffering_speed');
       expect(formMock.getInputProps).toHaveBeenCalledWith(
-        'experimental_ingest_buffer',
+        'advanced_stream_analysis',
         { type: 'checkbox' }
       );
       expect(formMock.getInputProps).toHaveBeenCalledWith('redis_url');
