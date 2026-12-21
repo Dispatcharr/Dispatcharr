@@ -299,12 +299,12 @@ class ProxySettingsViewSet(viewsets.ViewSet):
     def list(self, request):
         """Return proxy settings"""
         settings_obj, settings_data = self._get_or_create_settings()
-        return Response(settings_data)
+        return Response(CoreSettings.with_proxy_setting_defaults(settings_data))
 
     def retrieve(self, request, pk=None):
         """Return proxy settings regardless of ID"""
         settings_obj, settings_data = self._get_or_create_settings()
-        return Response(settings_data)
+        return Response(CoreSettings.with_proxy_setting_defaults(settings_data))
 
     def update(self, request, pk=None):
         """Update proxy settings"""

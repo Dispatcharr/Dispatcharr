@@ -142,6 +142,12 @@ class CoreSettingsSerializer(serializers.ModelSerializer):
         model = CoreSettings
         fields = "__all__"
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.key == PROXY_SETTINGS_KEY:
+            data["value"] = CoreSettings.with_proxy_setting_defaults(data.get("value"))
+        return data
+
     def validate(self, attrs):
         key = attrs.get("key")
         if key is None and self.instance is not None:

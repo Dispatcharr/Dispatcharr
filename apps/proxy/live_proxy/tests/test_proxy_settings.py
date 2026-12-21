@@ -298,6 +298,7 @@ class ProxySettingsSerializerTests(SimpleTestCase):
 class CoreSettingsProxyDefaultsTests(TestCase):
     def test_get_proxy_settings_defaults_when_missing(self):
         CoreSettings.objects.filter(key="proxy_settings").delete()
+        CoreSettings.invalidate_group_cache("proxy_settings")
         defaults = CoreSettings.get_proxy_settings()
         self.assertTrue(defaults["advanced_stream_analysis"])
         self.assertEqual(defaults["channel_init_grace_period"], 60)
@@ -310,6 +311,34 @@ class CoreSettingsProxyDefaultsTests(TestCase):
         self.assertTrue(defaults["validate_redirect_urls"])
         self.assertEqual(defaults["max_retries"], 3)
         self.assertEqual(defaults["stream_retry_timeout"], 3)
+
+    def test_missing_proxy_keys_are_filled_on_read_without_saving(self):
+        settings_obj, _ = CoreSettings.objects.update_or_create(
+            key="proxy_settings",
+            defaults={
+                "name": "Proxy Settings",
+                "value": {
+                    "buffering_timeout": 15,
+                    "advanced_stream_analysis": False,
+                },
+            },
+        )
+        CoreSettings.invalidate_group_cache("proxy_settings")
+
+        filled = CoreSettings.get_proxy_settings()
+        self.assertFalse(filled["advanced_stream_analysis"])
+        self.assertEqual(filled["new_client_behind_seconds"], 6)
+        self.assertTrue(filled["validate_redirect_urls"])
+
+        settings_obj.refresh_from_db()
+        self.assertNotIn("new_client_behind_seconds", settings_obj.value)
+        self.assertFalse(settings_obj.value["advanced_stream_analysis"])
+
+        represented = CoreSettingsSerializer(settings_obj).data["value"]
+        self.assertFalse(represented["advanced_stream_analysis"])
+        self.assertEqual(represented["buffering_speed"], 1.0)
+        settings_obj.refresh_from_db()
+        self.assertNotIn("buffering_speed", settings_obj.value)
 
     def test_settings_update_rejects_max_retries_outside_range(self):
         settings_obj, _ = CoreSettings.objects.get_or_create(

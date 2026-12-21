@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Missing proxy settings use their defaults when read.** If saved proxy settings omit a key, the settings API and the proxy return that key's default without writing it to the database. A missing **Advanced stream analysis** setting is returned as on, so the Stats connection cards use the advanced speed colors and show the buffer budget badge. Saved values, including off, are kept.
+
 ## [0.35.0] - 2026-12-21
 
 ### Added
