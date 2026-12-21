@@ -727,7 +727,12 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
             "An empty list resets all ranks."
         ),
     )
-    @action(detail=False, methods=["post"], url_path="reorder")
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="reorder",
+        permission_classes=[IsAdmin],
+    )
     def reorder(self, request, *args, **kwargs):
         serializer = ChannelGroupReorderSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
