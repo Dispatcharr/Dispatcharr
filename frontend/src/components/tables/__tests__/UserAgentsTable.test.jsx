@@ -40,6 +40,9 @@ vi.mock('../../forms/UserAgent', () => ({
 
 vi.mock('../CustomTable', () => ({
   CustomTable: () => <div data-testid="custom-table" />,
+}));
+
+vi.mock('../CustomTable/useTable', () => ({
   useTable: vi.fn(),
 }));
 
@@ -88,7 +91,7 @@ vi.mock('lucide-react', () => ({
 // ── Imports after mocks ────────────────────────────────────────────────────────
 import useUserAgentsStore from '../../../store/userAgents';
 import useSettingsStore from '../../../store/settings';
-import { useTable } from '../CustomTable';
+import { useTable } from '../CustomTable/useTable';
 import { showNotification } from '../../../utils/notificationUtils.js';
 import API from '../../../api';
 import UserAgentsTable from '../UserAgentsTable';

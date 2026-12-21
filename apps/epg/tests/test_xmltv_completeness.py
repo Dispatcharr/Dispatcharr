@@ -18,6 +18,7 @@ from apps.epg.tasks import (
     parse_programs_for_source,
     parse_programs_for_tvg_id,
 )
+from core.utils import ACCEPT_XMLTV
 
 
 TRUNCATED_XML = (
@@ -151,6 +152,21 @@ class FetchXmltvCompletenessTests(TestCase):
         response.__enter__ = MagicMock(return_value=response)
         response.__exit__ = MagicMock(return_value=False)
         return response
+
+    @patch('apps.epg.tasks.send_epg_update')
+    @patch('apps.epg.tasks.requests.get')
+    def test_fetch_sends_xmltv_accept_header(self, mock_get, _send):
+        body = b'<?xml version="1.0"?><tv><channel id="new"/></tv>\n'
+        mock_get.return_value = self._mock_response(body, content_length=len(body))
+
+        self.assertTrue(fetch_xmltv(self.source))
+
+        headers = mock_get.call_args.kwargs['headers']
+        self.assertEqual(headers['Accept'], ACCEPT_XMLTV)
+        self.assertIn('application/xml', ACCEPT_XMLTV)
+        self.assertIn('application/x-xz', ACCEPT_XMLTV)
+        self.assertIn('*/*;q=0.1', ACCEPT_XMLTV)
+        self.assertIn('User-Agent', headers)
 
     @patch('apps.epg.tasks.send_epg_update')
     @patch('apps.epg.tasks.requests.get')

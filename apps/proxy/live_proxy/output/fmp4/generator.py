@@ -6,7 +6,6 @@ so the zero-clients shutdown path applies here too.
 
 import time
 import gevent
-from core.utils import log_system_event
 from django.db import close_old_connections
 from ...server import ProxyServer
 from ...redis_keys import RedisKeys
@@ -14,7 +13,7 @@ from ...constants import ChannelMetadataField
 from ..buffer import OutputStreamBuffer
 from .manager import INIT_SEGMENT_TIMEOUT
 from ...config_helper import ConfigHelper
-from ...utils import get_logger, resolve_channel_display_name
+from ...utils import get_logger, log_system_event, resolve_channel_display_name
 
 logger = get_logger()
 
@@ -204,14 +203,14 @@ class FMP4StreamGenerator:
             self.local_index = 0
             logger.info(f"[{self.client_id}] fMP4 channel initializer: starting at index 0")
         else:
-            # Same time-based join as a TS client.
+            # Same behind-head join as a TS client (PublishedClock scores).
             behind_seconds = ConfigHelper.new_client_behind_seconds()
             if behind_seconds > 0:
-                time_index = self.fmp4_buffer.find_chunk_index_by_time(behind_seconds)
+                time_index = self.fmp4_buffer.find_chunk_index_behind(behind_seconds)
                 if time_index is not None:
                     self.local_index = max(0, time_index)
                     logger.info(
-                        f"[{self.client_id}] fMP4 time-based start: "
+                        f"[{self.client_id}] fMP4 behind-head start: "
                         f"{behind_seconds}s behind -> index {self.local_index} "
                         f"(buffer head at {current})"
                     )
@@ -407,16 +406,22 @@ class FMP4StreamGenerator:
                             if (
                                 client_count <= 1
                                 and proxy_server.am_i_owner(self.channel_id)
-                                and ConfigHelper.channel_shutdown_delay() <= 0
                             ):
-                                try:
-                                    from ...url_utils import release_worker_stream
+                                from ...url_utils import (
+                                    last_client_releases_slot,
+                                    release_worker_stream,
+                                )
 
-                                    release_worker_stream(self.channel_id)
-                                except Exception as e:
-                                    logger.error(
-                                        f"[{self.client_id}] Error releasing stream: {e}"
-                                    )
+                                if last_client_releases_slot(
+                                    self.channel_id,
+                                    ConfigHelper.channel_shutdown_delay(),
+                                ):
+                                    try:
+                                        release_worker_stream(self.channel_id)
+                                    except Exception as e:
+                                        logger.error(
+                                            f"[{self.client_id}] Error releasing stream: {e}"
+                                        )
                 except Exception as e:
                     logger.error(f"[{self.client_id}] Error in stream release check: {e}")
 

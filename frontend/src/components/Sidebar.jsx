@@ -8,6 +8,8 @@ import {
   Heart,
   HelpCircle,
   LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { getVisibleSettingsGroups } from '../config/settingsNav';
 import { buildPluginsNavEntries } from '../config/pluginsNav';
@@ -39,12 +41,15 @@ import { canViewDvr } from '../utils/dvrAccess';
 import { canViewVod } from '../utils/vodAccess';
 import UserForm from './forms/User';
 import NotificationCenter from './NotificationCenter';
+import { SafeModeSidebar } from './SafeModeNotice';
 
 // Settings is the only remaining sub-panel (plugins used to have one too -
 // removed in favor of pinned rows directly in the primary nav). Kept as a
 // small table rather than a single hard-coded check so adding another panel
 // later doesn't mean re-deriving this logic.
-const PANEL_OPEN_ROUTES = [{ test: (p) => p.startsWith('/settings'), type: 'settings' }];
+const PANEL_OPEN_ROUTES = [
+  { test: (p) => p.startsWith('/settings'), type: 'settings' },
+];
 const PANEL_SCOPE_PREFIXES = ['/settings'];
 
 // ─── Small shared components ─────────────────────────────────────────────────
@@ -99,7 +104,13 @@ const NavRow = ({
         <Text
           size={NAV_LABEL_SIZE}
           fw={fontWeight}
-          style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, minWidth: 0 }}
+          style={{
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            flex: 1,
+            minWidth: 0,
+          }}
         >
           {label}
         </Text>
@@ -131,7 +142,10 @@ const NavItem = ({ item, isActive, collapsed }) => (
     trailing={
       !collapsed &&
       item.badge && (
-        <Text size={NAV_LABEL_SIZE} style={{ color: '#D4D4D8', whiteSpace: 'nowrap' }}>
+        <Text
+          size={NAV_LABEL_SIZE}
+          style={{ color: '#D4D4D8', whiteSpace: 'nowrap' }}
+        >
           {item.badge}
         </Text>
       )
@@ -150,7 +164,11 @@ const PanelRow = ({ item, collapsed, isActive, onOpen }) => (
     isActive={isActive}
     collapsed={collapsed}
     onClick={onOpen}
-    trailing={!collapsed && <ChevronRight size={14} style={{ flexShrink: 0, opacity: 0.5 }} />}
+    trailing={
+      !collapsed && (
+        <ChevronRight size={14} style={{ flexShrink: 0, opacity: 0.5 }} />
+      )
+    }
   />
 );
 
@@ -185,7 +203,14 @@ const PluginNavItem = ({ entry, isActive, collapsed }) => (
 );
 
 /** Flat group with a decorative heading, matches the settings sub-panel design language. */
-function NavGroup({ label, paths, location, collapsed, onSettingsClick, settingsPanelOpen }) {
+function NavGroup({
+  label,
+  paths,
+  location,
+  collapsed,
+  onSettingsClick,
+  settingsPanelOpen,
+}) {
   return (
     <Box style={{ width: '100%' }}>
       {!collapsed && (
@@ -194,7 +219,11 @@ function NavGroup({ label, paths, location, collapsed, onSettingsClick, settings
           fw={700}
           tt="uppercase"
           c="dimmed"
-          style={{ padding: '2px 10px 4px', letterSpacing: '0.05em', whiteSpace: 'nowrap' }}
+          style={{
+            padding: '2px 10px 4px',
+            letterSpacing: '0.05em',
+            whiteSpace: 'nowrap',
+          }}
         >
           {label}
         </Text>
@@ -207,13 +236,20 @@ function NavGroup({ label, paths, location, collapsed, onSettingsClick, settings
                 key={child.path}
                 item={child}
                 collapsed={collapsed}
-                isActive={settingsPanelOpen || location.pathname.startsWith('/settings')}
+                isActive={
+                  settingsPanelOpen || location.pathname.startsWith('/settings')
+                }
                 onOpen={onSettingsClick}
               />
             );
           }
           return (
-            <NavItem key={child.path} item={child} isActive={location.pathname === child.path} collapsed={collapsed} />
+            <NavItem
+              key={child.path}
+              item={child}
+              isActive={location.pathname === child.path}
+              collapsed={collapsed}
+            />
           );
         })}
       </Stack>
@@ -223,7 +259,13 @@ function NavGroup({ label, paths, location, collapsed, onSettingsClick, settings
 
 /** Back button shown at the top of every sub-panel. */
 const BackButton = ({ label, collapsed, onClick }) => (
-  <NavRow icon={ArrowLeft} label={label} collapsed={collapsed} onClick={onClick} fontWeight={500} />
+  <NavRow
+    icon={ArrowLeft}
+    label={label}
+    collapsed={collapsed}
+    onClick={onClick}
+    fontWeight={500}
+  />
 );
 
 // ─── Sidebar ─────────────────────────────────────────────────────────────────
@@ -290,15 +332,19 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
   const { push: pushPanel } = nav;
 
   // Which panel (if any) the current route should force open right now.
-  const forceOpenType = PANEL_OPEN_ROUTES.find((r) => r.test(location.pathname))?.type ?? null;
+  const forceOpenType =
+    PANEL_OPEN_ROUTES.find((r) => r.test(location.pathname))?.type ?? null;
   // Whether the current route still belongs to a panel's scope at all -
   // false only once the location has left every panel-owning route entirely.
-  const inAnyPanelScope = PANEL_SCOPE_PREFIXES.some((p) => location.pathname.startsWith(p));
+  const inAnyPanelScope = PANEL_SCOPE_PREFIXES.some((p) =>
+    location.pathname.startsWith(p)
+  );
 
   // Sync route → panel state without causing loops.
   useEffect(() => {
     pushPanel((curr) => {
-      if (forceOpenType && curr?.type !== forceOpenType) return { type: forceOpenType };
+      if (forceOpenType && curr?.type !== forceOpenType)
+        return { type: forceOpenType };
       if (!inAnyPanelScope && curr) return null;
       return curr;
     });
@@ -319,10 +365,16 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
 
   const primaryPanel = (
     <ScrollArea h="100%" type="scroll" scrollbars="y">
-      <Stack gap={4} mt="lg" style={{ minHeight: 0, overflowX: 'hidden', paddingRight: 2 }}>
+      <Stack
+        gap={4}
+        mt="lg"
+        style={{ minHeight: 0, overflowX: 'hidden', paddingRight: 2 }}
+      >
         {navItems.flatMap((item, idx) => {
           const withDivider = (el) =>
-            isGroupBoundary(navItems, idx) ? [<NavDivider key={`div-${item.id}`} />, el] : [el];
+            isGroupBoundary(navItems, idx)
+              ? [<NavDivider key={`div-${item.id}`} />, el]
+              : [el];
 
           if (item.paths) {
             return withDivider(
@@ -350,7 +402,11 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                     fw={700}
                     tt="uppercase"
                     c="dimmed"
-                    style={{ padding: '2px 10px 4px', letterSpacing: '0.05em', whiteSpace: 'nowrap' }}
+                    style={{
+                      padding: '2px 10px 4px',
+                      letterSpacing: '0.05em',
+                      whiteSpace: 'nowrap',
+                    }}
                   >
                     {item.label}
                   </Text>
@@ -412,7 +468,11 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
 
   const secondaryPanel = (
     <Box style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      <ScrollArea style={{ flex: 1, minHeight: 0 }} type="scroll" scrollbars="y">
+      <ScrollArea
+        style={{ flex: 1, minHeight: 0 }}
+        type="scroll"
+        scrollbars="y"
+      >
         <Stack gap={4} mt="xs" style={{ overflowX: 'hidden', paddingRight: 2 }}>
           {/* Settings sub-panel */}
           {nav.displayed?.type === 'settings' &&
@@ -425,7 +485,11 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                     fw={700}
                     tt="uppercase"
                     c="dimmed"
-                    style={{ padding: '2px 10px 2px', letterSpacing: '0.05em', whiteSpace: 'nowrap' }}
+                    style={{
+                      padding: '2px 10px 2px',
+                      letterSpacing: '0.05em',
+                      whiteSpace: 'nowrap',
+                    }}
                   >
                     {group.label}
                   </Text>
@@ -438,7 +502,11 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                       label={section.label}
                       isActive={activeSettingsId === section.id}
                       collapsed={collapsed}
-                      onClick={() => navigate(`/settings#${section.id}`, { replace: isSettingsPage })}
+                      onClick={() =>
+                        navigate(`/settings#${section.id}`, {
+                          replace: isSettingsPage,
+                        })
+                      }
                     />
                   ))}
                 </Stack>
@@ -467,15 +535,13 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
         flexDirection: 'column',
       }}
     >
-      {/* Brand: click to toggle collapse */}
       <Group
-        onClick={toggleDrawer}
+        wrap="nowrap"
         style={{
-          cursor: 'pointer',
           display: 'flex',
           alignItems: 'center',
           gap: 12,
-          padding: '16px 12px',
+          padding: collapsed ? '16px 0' : '16px 4px 16px 12px',
           fontSize: 18,
           fontWeight: 600,
           color: '#FFFFFF',
@@ -483,13 +549,46 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
           whiteSpace: 'nowrap',
         }}
       >
-        <img width={30} src={logo} alt="Dispatcharr" />
         {!collapsed && (
-          <Text style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 150 }}>
-            Dispatcharr
-          </Text>
+          <>
+            <img width={30} src={logo} alt="Dispatcharr" />
+            <Text
+              style={{
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                flex: 1,
+                minWidth: 0,
+              }}
+            >
+              Dispatcharr
+            </Text>
+          </>
         )}
+        <Tooltip
+          label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          position="right"
+          withArrow
+        >
+          <UnstyledButton
+            className={`sidebar-toggle${collapsed ? ' sidebar-toggle-collapsed' : ''}`}
+            onClick={toggleDrawer}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!collapsed}
+          >
+            {collapsed ? (
+              <>
+                <img className="sidebar-toggle-logo" width={30} src={logo} alt="" />
+                <PanelLeftOpen className="sidebar-toggle-expand" size={20} />
+              </>
+            ) : (
+              <PanelLeftClose size={20} style={{ opacity: 0.5 }} />
+            )}
+          </UnstyledButton>
+        </Tooltip>
       </Group>
+
+      <SafeModeSidebar collapsed={collapsed} />
 
       <SlidingPanels
         isOpen={nav.isOpen}
@@ -515,7 +614,9 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
               environment.ip_lookup_enabled !== false &&
               environment.ip_lookup_pending && (
                 <Box>
-                  <Text size="xs" fw={500} mb={4}>Public IP</Text>
+                  <Text size="xs" fw={500} mb={4}>
+                    Public IP
+                  </Text>
                   <Skeleton height={36} radius="sm" />
                 </Box>
               )}
@@ -525,8 +626,13 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
               !environment.ip_lookup_pending &&
               environment.public_ip &&
               !environment.public_ip.startsWith('Error') && (
-                <Box onClick={() => setIpRevealed((v) => !v)} style={{ cursor: 'pointer' }}>
-                  <Text size="xs" fw={500} mb={4}>Public IP</Text>
+                <Box
+                  onClick={() => setIpRevealed((v) => !v)}
+                  style={{ cursor: 'pointer' }}
+                >
+                  <Text size="xs" fw={500} mb={4}>
+                    Public IP
+                  </Text>
                   <Box
                     style={{
                       display: 'flex',
@@ -542,14 +648,27 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                     {environment.country_code && (
                       <img
                         src={`https://flagcdn.com/16x12/${environment.country_code.toLowerCase()}.png`}
-                        alt={environment.country_name || environment.country_code}
-                        title={[environment.country_name || environment.country_code, environment.city]
-                          .filter(Boolean).join(', ')}
+                        alt={
+                          environment.country_name || environment.country_code
+                        }
+                        title={[
+                          environment.country_name || environment.country_code,
+                          environment.city,
+                        ]
+                          .filter(Boolean)
+                          .join(', ')}
                         style={{ flexShrink: 0 }}
                       />
                     )}
                     <Box style={{ flex: 1, overflow: 'hidden' }}>
-                      <span style={{ display: 'block', whiteSpace: 'nowrap', fontSize: 'var(--mantine-font-size-sm)', color: 'var(--mantine-color-text)' }}>
+                      <span
+                        style={{
+                          display: 'block',
+                          whiteSpace: 'nowrap',
+                          fontSize: 'var(--mantine-font-size-sm)',
+                          color: 'var(--mantine-color-text)',
+                        }}
+                      >
                         {(() => {
                           const ip = environment.public_ip;
                           const isIPv6 = ip.includes(':');
@@ -559,7 +678,13 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                           return (
                             <>
                               {parts.slice(0, splitAt).join(sep) + sep}
-                              <span style={{ filter: ipRevealed ? 'none' : 'blur(5px)', transition: 'filter 0.15s', userSelect: ipRevealed ? 'text' : 'none' }}>
+                              <span
+                                style={{
+                                  filter: ipRevealed ? 'none' : 'blur(5px)',
+                                  transition: 'filter 0.15s',
+                                  userSelect: ipRevealed ? 'text' : 'none',
+                                }}
+                              >
                                 {parts.slice(splitAt).join(sep)}
                               </span>
                             </>
@@ -567,7 +692,15 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                         })()}
                       </span>
                     </Box>
-                    <ActionIcon variant="transparent" color="gray.9" onClick={(e) => { e.stopPropagation(); copyPublicIP(); }} style={{ flexShrink: 0 }}>
+                    <ActionIcon
+                      variant="transparent"
+                      color="gray.9"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        copyPublicIP();
+                      }}
+                      style={{ flexShrink: 0 }}
+                    >
                       <Copy />
                     </ActionIcon>
                   </Box>
@@ -575,9 +708,17 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
               )}
 
             {!collapsed && authUser && (
-              <Group gap="xs" style={{ justifyContent: 'space-between', width: '100%' }}>
+              <Group
+                gap="xs"
+                style={{ justifyContent: 'space-between', width: '100%' }}
+              >
                 <Group gap="xs">
-                  <Avatar src="" radius="xl" />
+                  <UnstyledButton
+                    aria-label="Open user form"
+                    onClick={() => setUserFormOpen(true)}
+                  >
+                    <Avatar src="" radius="xl" />
+                  </UnstyledButton>
                   <UnstyledButton onClick={() => setUserFormOpen(true)}>
                     {authUser.first_name || authUser.username}
                   </UnstyledButton>
@@ -589,7 +730,14 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
             )}
             {collapsed && (
               <Group justify="center" style={{ width: '100%' }}>
-                <Avatar src="" radius="xl" />
+                <UnstyledButton
+                  aria-label="Open user form"
+                  aria-description="Open the currently logged-in user form"
+                  onClick={() => setUserFormOpen(true)}
+                  data-testid="user-avatar-button"
+                >
+                  <Avatar src="" radius="xl" role />
+                </UnstyledButton>
               </Group>
             )}
           </Stack>
@@ -598,7 +746,11 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
 
       {/* Version and Notifications */}
       {!collapsed && (
-        <Group gap="xs" wrap="nowrap" style={{ padding: '0 16px 16px', justifyContent: 'space-between' }}>
+        <Group
+          gap="xs"
+          wrap="nowrap"
+          style={{ padding: '0 16px 16px', justifyContent: 'space-between' }}
+        >
           <Tooltip
             label={`v${appVersion?.version || '0.0.0'}${appVersion?.timestamp ? `-${appVersion.timestamp}` : ''}`}
             position="top"
@@ -606,20 +758,35 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
             <Text
               size="xs"
               c="dimmed"
-              style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1, cursor: 'pointer' }}
+              style={{
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                minWidth: 0,
+                flex: 1,
+                cursor: 'pointer',
+              }}
               onClick={() =>
                 copyToClipboard(
                   `v${appVersion?.version || '0.0.0'}${appVersion?.timestamp ? `-${appVersion.timestamp}` : ''}`,
-                  { successTitle: 'Copied', successMessage: 'Version copied to clipboard' }
+                  {
+                    successTitle: 'Copied',
+                    successMessage: 'Version copied to clipboard',
+                  }
                 )
               }
             >
-              v{appVersion?.version || '0.0.0'}{appVersion?.timestamp ? `-${appVersion.timestamp}` : ''}
+              v{appVersion?.version || '0.0.0'}
+              {appVersion?.timestamp ? `-${appVersion.timestamp}` : ''}
             </Text>
           </Tooltip>
           <Group gap="xs" wrap="nowrap">
             <Tooltip label="About" position="top">
-              <ActionIcon variant="transparent" color="gray" onClick={() => setAboutOpen(true)}>
+              <ActionIcon
+                variant="transparent"
+                color="gray"
+                onClick={() => setAboutOpen(true)}
+              >
                 <HelpCircle size={20} />
               </ActionIcon>
             </Tooltip>
@@ -629,18 +796,34 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
         </Group>
       )}
       {collapsed && (
-        <Box style={{ padding: '0 16px 16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+        <Box
+          style={{
+            padding: '0 16px 16px',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
           {isAuthenticated && <NotificationCenter />}
           <DonateButton tooltipPosition="right" />
           <Tooltip label="About" position="right">
-            <ActionIcon variant="transparent" color="gray" onClick={() => setAboutOpen(true)}>
+            <ActionIcon
+              variant="transparent"
+              color="gray"
+              onClick={() => setAboutOpen(true)}
+            >
               <HelpCircle size={20} />
             </ActionIcon>
           </Tooltip>
         </Box>
       )}
 
-      <UserForm user={authUser} isOpen={userFormOpen} onClose={() => setUserFormOpen(false)} />
+      <UserForm
+        user={authUser}
+        isOpen={userFormOpen}
+        onClose={() => setUserFormOpen(false)}
+      />
       <AboutModal isOpen={aboutOpen} onClose={() => setAboutOpen(false)} />
     </AppShellNavbar>
   );

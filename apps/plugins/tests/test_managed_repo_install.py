@@ -126,7 +126,7 @@ class ManagedPluginRepoInstallTests(TestCase):
 
             with open(os.path.join(existing_dir, "plugin.py")) as plugin_file:
                 self.assertEqual(plugin_file.read(), "UPDATED = True\n")
-            plugin_manager.discover_plugins.assert_called_once_with(force_reload=True)
+            plugin_manager.discover_plugins.assert_called_once_with(changed_keys=["zip_plugin"])
             response.close.assert_called_once()
 
     def test_legacy_normalized_key_lookup_remains_available(self):

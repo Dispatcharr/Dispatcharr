@@ -3,7 +3,7 @@ from xml.etree.ElementTree import fromstring
 from django.test import SimpleTestCase
 
 from apps.epg.tasks import extract_custom_properties
-from apps.epg.utils import fill_original_air_date_if_missing
+from apps.epg.utils import fill_original_air_date_if_missing, to_xmltv_date
 
 
 def _programme(*children_xml):
@@ -67,7 +67,7 @@ class OriginalAirDateIngestTests(SimpleTestCase):
         self.assertTrue(props.get('previously_shown'))
         self.assertEqual(
             props['previously_shown_details']['start'],
-            '2026-06-24 00:00:00',
+            '20260624000000',
         )
         self.assertEqual(props['date'], '2020')
 
@@ -78,7 +78,7 @@ class OriginalAirDateIngestTests(SimpleTestCase):
         self.assertNotIn('previously_shown', props)
         self.assertEqual(
             props['previously_shown_details']['start'],
-            '2026-06-24 00:00:00',
+            '20260624000000',
         )
 
     def test_date_is_not_used_as_original_air_fallback(self):
@@ -98,16 +98,75 @@ class OriginalAirDateIngestTests(SimpleTestCase):
             props['previously_shown_details'],
             {
                 'channel': 'channel-one.tv',
-                'start': '2026-06-24 00:00:00',
+                'start': '20260624000000',
             },
         )
+
+    def test_feed_supplied_start_is_stored_as_received(self):
+        props = extract_custom_properties(_programme(
+            '<episode-num system="original-air-date">2026-06-24 00:00:00</episode-num>',
+            '<previously-shown start="20260101000000 +0100" />',
+        ))
+        self.assertEqual(
+            props['previously_shown_details']['start'],
+            '20260101000000 +0100',
+        )
+
+    def test_feed_supplied_date_is_stored_as_received(self):
+        props = extract_custom_properties(_programme('<date>20170202</date>'))
+        self.assertEqual(props['date'], '20170202')
+
+
+class ToXmltvDateTests(SimpleTestCase):
+    def test_dashed_date_becomes_compact(self):
+        self.assertEqual(to_xmltv_date('2025-11-15'), '20251115')
+
+    def test_dashed_datetime_becomes_compact_timestamp(self):
+        self.assertEqual(to_xmltv_date('2026-06-24 00:00:00'), '20260624000000')
+        self.assertEqual(to_xmltv_date('2026-06-24T20:30:15'), '20260624203015')
+        self.assertEqual(to_xmltv_date('2026-06-24 20:30'), '202606242030')
+
+    def test_other_values_are_returned_unchanged(self):
+        values = (
+            '2024',
+            '202511',
+            '20251115',
+            '20260624000000',
+            '20260624000000 +0100',
+            '',
+            None,
+            2024,
+            '2025-11-1',
+            '2025/11/15',
+            '2025-1x-15',
+            '2026-06-24 00:00:00 +0100',
+            '2026-06-24T00:00:00Z',
+            '2026-06-24 00:00:0x',
+            '\u0662\u0660\u0662\u0665-\u0661\u0661-\u0661\u0665',
+        )
+        for value in values:
+            with self.subTest(value=value):
+                self.assertEqual(to_xmltv_date(value), value)
 
 
 class FillOriginalAirDateIfMissingTests(SimpleTestCase):
     def test_sets_start_when_absent(self):
         props = {}
         fill_original_air_date_if_missing(props, '2016-12-15')
-        self.assertEqual(props['previously_shown_details']['start'], '2016-12-15')
+        self.assertEqual(props['previously_shown_details']['start'], '20161215')
+
+    def test_converts_dashed_datetime_candidate(self):
+        props = {}
+        fill_original_air_date_if_missing(props, '2026-06-24 00:00:00')
+        self.assertEqual(
+            props['previously_shown_details']['start'],
+            '20260624000000',
+        )
+
+    def test_keeps_a_candidate_that_is_already_compact(self):
+        props = {}
+        fill_original_air_date_if_missing(props, '20161215')
+        self.assertEqual(props['previously_shown_details']['start'], '20161215')
 
     def test_does_not_overwrite_existing_start(self):
         props = {'previously_shown_details': {'start': '2007-07-01'}}
@@ -122,8 +181,8 @@ class FillOriginalAirDateIfMissingTests(SimpleTestCase):
     def test_sd_style_mapping_keeps_date_and_sets_start(self):
         """Mirrors Schedules Direct ingest: date stays, canonical start is filled."""
         props = {'previously_shown': True}
-        original_air_date = '2016-12-15'
+        original_air_date = '20161215'
         props['date'] = original_air_date
         fill_original_air_date_if_missing(props, original_air_date)
-        self.assertEqual(props['date'], '2016-12-15')
-        self.assertEqual(props['previously_shown_details']['start'], '2016-12-15')
+        self.assertEqual(props['date'], '20161215')
+        self.assertEqual(props['previously_shown_details']['start'], '20161215')

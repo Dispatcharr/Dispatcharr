@@ -63,6 +63,9 @@ vi.mock('../../ConfirmationDialog', () => ({
 
 vi.mock('../CustomTable', () => ({
   CustomTable: () => <div data-testid="custom-table" />,
+}));
+
+vi.mock('../CustomTable/useTable', () => ({
   useTable: vi.fn(),
 }));
 
@@ -127,7 +130,7 @@ import useOutputProfilesStore from '../../../store/outputProfiles';
 import useWarningsStore from '../../../store/warnings';
 import useBrowserStorage from '../../../hooks/useBrowserStorage';
 import * as OutputProfilesTableUtils from '../../../utils/tables/OutputProfilesTableUtils.js';
-import { useTable } from '../CustomTable';
+import { useTable } from '../CustomTable/useTable';
 import OutputProfiles from '../OutputProfilesTable';
 
 // ── Factories ──────────────────────────────────────────────────────────────────

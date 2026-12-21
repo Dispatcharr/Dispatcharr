@@ -1,9 +1,12 @@
+import copy
 import json
 import redis
 import logging
 import time
 import os
 import threading
+import uuid
+from collections import namedtuple
 from pathlib import Path
 import re
 
@@ -37,18 +40,81 @@ def dispatcharr_dvr_user_agent(recording_id):
     return f'Dispatcharr-DVR/recording-{recording_id}'
 
 
-def dispatcharr_http_headers(*, token=None, content_type='application/json', route_to=None):
+# Prefer typed Accept values over the requests default (*/*) so CDNs/WAFs see
+# a real client. Keep a low-priority wildcard so odd providers still work.
+# Advertise only what each client path can actually consume.
+ACCEPT_JSON = 'application/json'
+ACCEPT_IMAGE = 'image/*, */*;q=0.1'
+ACCEPT_MPEGTS = (
+    'video/MP2T, '
+    'application/octet-stream, '
+    '*/*;q=0.1'
+)
+# Live HLS proxy: playlist labels plus TS/segment types the player may pull.
+# Not the same as ACCEPT_M3U (provider channel-list refreshes).
+ACCEPT_HLS = (
+    'application/vnd.apple.mpegurl, '
+    'application/x-mpegurl, '
+    'audio/x-mpegurl, '
+    'video/MP2T, '
+    'video/*, '
+    'application/octet-stream, '
+    '*/*;q=0.1'
+)
+ACCEPT_MEDIA = (
+    'video/*, '
+    'audio/*, '
+    'application/octet-stream, '
+    '*/*;q=0.1'
+)
+ACCEPT_ZIP = (
+    'application/zip, '
+    'application/octet-stream, '
+    '*/*;q=0.1'
+)
+# Provider M3U account refreshes: plaintext channel lists (Content-Encoding
+# still decompresses). Includes text/plain and audio/mpegurl; not for live HLS.
+ACCEPT_M3U = (
+    'application/vnd.apple.mpegurl, '
+    'application/x-mpegurl, '
+    'audio/x-mpegurl, '
+    'audio/mpegurl, '
+    'text/plain, '
+    '*/*;q=0.1'
+)
+# XMLTV refreshes: guide XML plus compressed containers fetch_xmltv extracts.
+ACCEPT_XMLTV = (
+    'application/xml, '
+    'text/xml, '
+    'application/gzip, '
+    'application/x-gzip, '
+    'application/zip, '
+    'application/x-xz, '
+    '*/*;q=0.1'
+)
+
+
+def dispatcharr_http_headers(
+    *,
+    token=None,
+    content_type='application/json',
+    accept=ACCEPT_JSON,
+    route_to=None,
+):
     """
     Build HTTP headers for outbound Dispatcharr requests.
 
     content_type=None omits Content-Type (e.g. simple GET proxies).
-    token is included when authenticating with Schedules Direct.
+    accept=None omits Accept (rare; prefer the ACCEPT_* constants in this
+    module). token is included when authenticating with Schedules Direct.
     route_to is an optional Schedules Direct load-balancer steer value
     (e.g. "debug"); only set when coordinated with Schedules Direct support.
     """
     headers = {'User-Agent': dispatcharr_user_agent()}
     if content_type:
         headers['Content-Type'] = content_type
+    if accept:
+        headers['Accept'] = accept
     if token:
         headers['token'] = token
     if route_to:
@@ -125,6 +191,19 @@ def clamp_int(value, default, lo, hi):
         return max(lo, min(hi, int(value)))
     except (TypeError, ValueError):
         return default
+
+
+def is_uuid(value):
+    """True when ``uuid.UUID`` can parse ``str(value)``.
+
+    Live proxy ids are either a channel UUID or a stream-preview worker id
+    built from a stream hash. Use this to tell them apart without a lookup.
+    """
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return True
 
 
 def truncate_with_warning(value, max_length, *, label):
@@ -368,6 +447,36 @@ def release_task_lock(task_name, id):
     redis_client.delete(lock_id)
 
 
+def acquire_owned_task_lock(task_name, id):
+    """Acquire a task lock with a unique owner, or return None if held."""
+    token = uuid.uuid4().hex
+    client = RedisClient.get_client()
+    if client.set(f"task_lock_{task_name}_{id}", token, ex=300, nx=True):
+        return token
+    logger.info("Lock for %s and id=%s already acquired.", task_name, id)
+    return None
+
+
+def renew_owned_task_lock(task_name, id, token, ttl=300):
+    return bool(RedisClient.get_client().eval(
+        """if redis.call('GET', KEYS[1]) == ARGV[1] then
+            return redis.call('EXPIRE', KEYS[1], ARGV[2])
+        end
+        return 0""",
+        1, f"task_lock_{task_name}_{id}", token, ttl,
+    ))
+
+
+def release_owned_task_lock(task_name, id, token):
+    return RedisClient.get_client().eval(
+        """if redis.call('GET', KEYS[1]) == ARGV[1] then
+            return redis.call('DEL', KEYS[1])
+        end
+        return 0""",
+        1, f"task_lock_{task_name}_{id}", token,
+    )
+
+
 def is_task_lock_held(task_name, id):
     """Return True when another worker holds the task lock (read-only check)."""
     redis_client = RedisClient.get_client()
@@ -405,6 +514,13 @@ class TaskLockRenewer:
         """Background loop that extends the lock TTL until stopped."""
         while not self._stop_event.wait(self.renewal_interval):
             try:
+                if self.expected_value is not None:
+                    if not renew_owned_task_lock(
+                        self.task_name, self.id, self.expected_value, self.ttl
+                    ):
+                        logger.warning("Lock %s lost, stopping renewal", self.lock_id)
+                        break
+                    continue
                 redis_client = RedisClient.get_client()
                 current = redis_client.get(self.lock_id)
                 if isinstance(current, bytes):
@@ -931,9 +1047,209 @@ def _dispatch_system_event_integrations(
         _run()
 
 
+_SystemEvent = namedtuple("_SystemEvent", "event_type channel_id channel_name details")
+
+# Upper bound on events waiting for the writer. Far above any real burst; it only
+# fills when the database has stalled, and then new events are dropped, not queued
+# without limit.
+_SYSTEM_EVENT_QUEUE_SIZE = 1000
+# Events written per round of database work when a burst has queued up.
+_SYSTEM_EVENT_BATCH_SIZE = 50
+_SYSTEM_EVENT_DROP_LOG_INTERVAL = 10.0
+
+
+def _system_events_use_gevent_writer():
+    """True where a queued system event will actually be written (uWSGI gevent workers).
+
+    Celery workers can inherit gevent patching without a running hub, so a
+    greenlet queued there would never run. Tests and management commands are not
+    patched at all. Both write inline.
+    """
+    return _is_gevent_monkey_patched() and not _is_celery_worker_context()
+
+
+class _SystemEventWriter:
+    """One greenlet per process that persists queued system events.
+
+    Bounded on purpose. A single writer holds at most one pooled DB connection,
+    and only while it is writing, so a burst of events cannot compete with
+    request handlers for the small per-worker connection pool the way one
+    spawned greenlet per event would. Events are written in the order they were
+    logged, and events that pile up while a write is in flight go out together.
+    """
+
+    def __init__(self):
+        self._pid = None
+        self._queue = None
+        self._greenlet = None
+        self._dropped = 0
+        self._last_drop_log = None
+
+    def submit(self, event):
+        """Queue an event for the writer without touching the database."""
+        import gevent.queue
+
+        queue = self._ensure_running()
+        try:
+            queue.put_nowait(event)
+        except gevent.queue.Full:
+            self._note_dropped()
+
+    def _ensure_running(self):
+        import gevent
+        import gevent.queue
+
+        pid = os.getpid()
+        if self._queue is None or self._pid != pid:
+            # First use, or a forked worker: the parent's queue and greenlet do
+            # not run in this process.
+            self._queue = gevent.queue.Queue(maxsize=_SYSTEM_EVENT_QUEUE_SIZE)
+            self._greenlet = None
+            self._pid = pid
+        if self._greenlet is None or self._greenlet.dead:
+            self._greenlet = gevent.spawn(self._run, self._queue)
+        return self._queue
+
+    def _note_dropped(self):
+        self._dropped += 1
+        now = time.monotonic()
+        if (
+            self._last_drop_log is None
+            or now - self._last_drop_log >= _SYSTEM_EVENT_DROP_LOG_INTERVAL
+        ):
+            logger.warning(
+                "System event queue is full (%d); dropped %d event(s)",
+                _SYSTEM_EVENT_QUEUE_SIZE,
+                self._dropped,
+            )
+            self._dropped = 0
+            self._last_drop_log = now
+
+    @staticmethod
+    def _run(queue):
+        import gevent.queue
+
+        while True:
+            batch = [queue.get()]
+            while len(batch) < _SYSTEM_EVENT_BATCH_SIZE:
+                try:
+                    batch.append(queue.get_nowait())
+                except gevent.queue.Empty:
+                    break
+            try:
+                _write_system_events(batch)
+            except Exception:
+                # _write_system_events already contains database errors. This
+                # only guarantees that nothing can end the writer.
+                logger.exception("System event writer failed")
+
+
+_system_event_writer = _SystemEventWriter()
+
+
+def _insert_system_events(events):
+    """Insert events and return the ones that were stored.
+
+    A batch goes in with one statement. If that fails, events are retried one at
+    a time so a single malformed event (bad UUID, detail that is not JSON) does
+    not cost the rest of its batch.
+    """
+    from core.models import SystemEvent
+
+    def _row(event):
+        return SystemEvent(
+            event_type=event.event_type,
+            channel_id=event.channel_id,
+            channel_name=event.channel_name,
+            details=event.details,
+        )
+
+    if len(events) > 1:
+        try:
+            SystemEvent.objects.bulk_create([_row(event) for event in events])
+            return list(events)
+        except Exception as e:
+            logger.warning(
+                "Batch insert of %d system events failed (%s); retrying individually",
+                len(events),
+                e,
+            )
+
+    stored = []
+    for event in events:
+        try:
+            SystemEvent.objects.create(
+                event_type=event.event_type,
+                channel_id=event.channel_id,
+                channel_name=event.channel_name,
+                details=event.details,
+            )
+            stored.append(event)
+        except Exception as e:
+            logger.error(f"Failed to log system event {event.event_type}: {e}")
+    return stored
+
+
+def _trim_system_events():
+    """Delete events beyond the configured max_system_events history."""
+    from core.models import SystemEvent, CoreSettings
+
+    # Get max events from settings (default 100)
+    try:
+        max_events = int(
+            CoreSettings.get_system_settings().get("max_system_events", 100) or 100
+        )
+    except Exception:
+        max_events = 100
+
+    # Delete old events beyond the limit (keep it efficient with a single query)
+    total_count = SystemEvent.objects.count()
+    if total_count > max_events:
+        # Get the ID of the event at the cutoff point
+        cutoff_event = SystemEvent.objects.values_list('id', flat=True)[max_events]
+        # Delete all events with ID less than cutoff (older events)
+        SystemEvent.objects.filter(id__lt=cutoff_event).delete()
+
+
+def _write_system_events(events):
+    """Persist events, trim the history, then hand them to Connect and plugins."""
+    from django.db import close_old_connections
+
+    try:
+        stored = _insert_system_events(events)
+
+        # Connect integrations and plugin event hooks (non-blocking on gevent uWSGI)
+        for event in stored:
+            _dispatch_system_event_integrations(
+                event.event_type,
+                channel_id=event.channel_id,
+                channel_name=event.channel_name,
+                **event.details,
+            )
+
+        if stored:
+            _trim_system_events()
+
+    except Exception as e:
+        # Don't let event logging break the main application
+        logger.error(f"Failed to log system events: {e}")
+    finally:
+        # geventpool keeps checked-out connections until close(); release promptly
+        # when logging from proxy greenlets/threads outside a normal request cycle.
+        if _is_gevent_monkey_patched():
+            close_old_connections()
+
+
 def log_system_event(event_type, channel_id=None, channel_name=None, **details):
     """
     Log a system event and maintain the configured max history.
+
+    Safe to call from any hot path (request handlers, streaming generators, the
+    stream manager thread). On uWSGI gevent workers the event is queued and
+    written by a background greenlet, so the caller never waits on the database
+    and the call cannot raise. The event time is when it was written, which is
+    normally immediately. Celery workers, management commands and tests write
+    inline.
 
     Args:
         event_type: Type of event (e.g., 'channel_start', 'client_connect')
@@ -945,51 +1261,22 @@ def log_system_event(event_type, channel_id=None, channel_name=None, **details):
         log_system_event('channel_start', channel_id=uuid, channel_name='CNN',
                         stream_url='http://...', user='admin')
     """
-    from core.models import SystemEvent, CoreSettings
-    from django.db import close_old_connections
-
-    try:
-        # Create the event
-        SystemEvent.objects.create(
-            event_type=event_type,
-            channel_id=channel_id,
-            channel_name=channel_name,
-            details=details
-        )
-
-        # Connect integrations and plugin event hooks (non-blocking on gevent uWSGI)
-        _dispatch_system_event_integrations(
-            event_type,
-            channel_id=channel_id,
-            channel_name=channel_name,
-            **details,
-        )
-
-        # Get max events from settings (default 100)
+    if _system_events_use_gevent_writer():
         try:
-            from .models import CoreSettings
-            max_events = int(
-                CoreSettings.get_system_settings().get("max_system_events", 100) or 100
+            # Snapshot so later changes by the caller cannot alter a queued event.
+            try:
+                queued_details = copy.deepcopy(details)
+            except Exception:
+                queued_details = details
+            _system_event_writer.submit(
+                _SystemEvent(event_type, channel_id, channel_name, queued_details)
             )
-        except Exception:
-            max_events = 100
+            return
+        except Exception as e:
+            # Queueing failed; fall back to writing here rather than losing the event.
+            logger.error(f"Could not queue system event {event_type}: {e}")
 
-        # Delete old events beyond the limit (keep it efficient with a single query)
-        total_count = SystemEvent.objects.count()
-        if total_count > max_events:
-            # Get the ID of the event at the cutoff point
-            cutoff_event = SystemEvent.objects.values_list('id', flat=True)[max_events]
-            # Delete all events with ID less than cutoff (older events)
-            SystemEvent.objects.filter(id__lt=cutoff_event).delete()
-
-    except Exception as e:
-        # Don't let event logging break the main application
-        logger.error(f"Failed to log system event {event_type}: {e}")
-    finally:
-        # geventpool keeps checked-out connections until close(); release promptly
-        # when logging from proxy greenlets/threads outside a normal request cycle.
-        if _is_gevent_monkey_patched():
-            close_old_connections()
+    _write_system_events([_SystemEvent(event_type, channel_id, channel_name, details)])
 
 
 def _send_async(channel_layer, group, message):

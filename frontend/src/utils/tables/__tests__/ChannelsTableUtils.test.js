@@ -516,12 +516,18 @@ describe('ChannelsTableUtils', () => {
       expect(params.get('ordering')).toBe('-name');
     });
 
-    it('maps channel_group sort field to channel_group__name', () => {
+    it('maps channel_group sort field to group_order', () => {
       const params = ChannelsTableUtils.buildFetchParams({
         ...defaults,
         sorting: [{ id: 'channel_group', desc: false }],
       });
-      expect(params.get('ordering')).toBe('channel_group__name');
+      expect(params.get('ordering')).toBe('group_order');
+
+      const descParams = ChannelsTableUtils.buildFetchParams({
+        ...defaults,
+        sorting: [{ id: 'channel_group', desc: true }],
+      });
+      expect(descParams.get('ordering')).toBe('-group_order');
     });
 
     it('maps epg sort field to epg_data__name', () => {

@@ -1,5 +1,4 @@
 # core/serializers.py
-import json
 import ipaddress
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -15,8 +14,10 @@ from .models import (
     EPG_HISTORY_MAX_DAYS_DEFAULT,
     EPG_HISTORY_MIN_DAYS_DEFAULT,
     EPG_SETTINGS_KEY,
+    HDHR_TUNER_COUNT_MAX,
     NETWORK_ACCESS_KEY,
     PROXY_SETTINGS_KEY,
+    STREAM_SETTINGS_KEY,
     SYSTEM_SETTINGS_KEY,
     REVERSE_PROXY_AUTH_KEY,
 )
@@ -125,6 +126,17 @@ def _clamp_epg_history_fields(value):
         )
 
 
+def _clamp_stream_settings_fields(value):
+    """Clamp stream settings numeric fields on write (in-place)."""
+    if not isinstance(value, dict) or "hdhr_tuner_count" not in value:
+        return
+    raw = value["hdhr_tuner_count"]
+    if raw is None or isinstance(raw, bool):
+        value["hdhr_tuner_count"] = 0
+    else:
+        value["hdhr_tuner_count"] = clamp_int(raw, 0, 0, HDHR_TUNER_COUNT_MAX)
+
+
 class CoreSettingsSerializer(serializers.ModelSerializer):
     class Meta:
         model = CoreSettings
@@ -144,6 +156,8 @@ class CoreSettingsSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         if validated_data.get("key") == EPG_SETTINGS_KEY:
             _clamp_epg_history_fields(validated_data.get("value"))
+        if validated_data.get("key") == STREAM_SETTINGS_KEY:
+            _clamp_stream_settings_fields(validated_data.get("value"))
         return super().create(validated_data)
 
     def update(self, instance, validated_data):
@@ -191,6 +205,9 @@ class CoreSettingsSerializer(serializers.ModelSerializer):
         if instance.key == EPG_SETTINGS_KEY:
             _clamp_epg_history_fields(validated_data.get("value"))
 
+        if instance.key == STREAM_SETTINGS_KEY:
+            _clamp_stream_settings_fields(validated_data.get("value"))
+
         if instance.key == REVERSE_PROXY_AUTH_KEY:
             value = validated_data.get("value") or {}
             header = (value.get("header") or "").strip()
@@ -235,11 +252,14 @@ class ProxySettingsSerializer(serializers.Serializer):
     """Serializer for proxy settings stored as JSON in CoreSettings"""
     buffering_timeout = serializers.IntegerField(min_value=0, max_value=300)
     buffering_speed = serializers.FloatField(min_value=0.1, max_value=10.0)
+    advanced_stream_analysis = serializers.BooleanField(required=False, default=True)
     redis_chunk_ttl = serializers.IntegerField(min_value=10, max_value=3600)
     channel_shutdown_delay = serializers.IntegerField(min_value=0, max_value=300)
     channel_init_grace_period = serializers.IntegerField(min_value=0, max_value=300)
-    channel_client_wait_period = serializers.IntegerField(min_value=0, max_value=300, required=False, default=5)
-    new_client_behind_seconds = serializers.IntegerField(min_value=0, max_value=120, required=False, default=5)
+    channel_client_wait_period = serializers.IntegerField(min_value=0, max_value=300, required=False, default=6)
+    new_client_behind_seconds = serializers.IntegerField(min_value=0, max_value=120, required=False, default=6)
+    init_min_buffer_seconds = serializers.IntegerField(min_value=0, max_value=120, required=False, default=2)
+    init_buffer_max_wait_seconds = serializers.IntegerField(min_value=0, max_value=120, required=False, default=3)
     stream_startup_timeout = serializers.IntegerField(min_value=1, max_value=120, required=False, default=8)
     connection_timeout = serializers.IntegerField(min_value=1, max_value=120, required=False, default=10)
     validate_redirect_urls = serializers.BooleanField(required=False, default=True)

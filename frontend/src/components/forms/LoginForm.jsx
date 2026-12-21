@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { TriangleAlert } from 'lucide-react';
 import useAuthStore from '../../store/auth';
 import useSettingsStore from '../../store/settings';
 import {
@@ -17,6 +18,7 @@ import {
   Anchor,
   Code,
   Checkbox,
+  Alert,
 } from '@mantine/core';
 import logo from '../../assets/logo.png';
 import { showNotification } from '../../utils/notificationUtils.js';
@@ -231,29 +233,17 @@ const LoginForm = () => {
               </Anchor>
             </Group>
 
-            <div
-              style={{
-                position: 'relative',
-                height: '0',
-                overflow: 'visible',
-                marginBottom: '-4px',
-              }}
-            >
-              {savePassword && (
-                <Text
-                  size="xs"
-                  color="red"
-                  style={{
-                    marginTop: '-10px',
-                    marginBottom: '0',
-                    lineHeight: '1.2',
-                  }}
-                >
-                  ⚠ Password will be stored locally without encryption. Only use
-                  on trusted devices.
-                </Text>
-              )}
-            </div>
+            {savePassword && (
+              <Alert
+                icon={<TriangleAlert size={16} />}
+                color="red"
+                styles={{ wrapper: { alignItems: 'center' } }}
+              >
+                Password will be stored locally without encryption.
+                <br />
+                Only use on trusted devices.
+              </Alert>
+            )}
 
             <Button
               type="submit"

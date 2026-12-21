@@ -9,6 +9,7 @@ import gzip, zipfile
 import lzma
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from celery import shared_task
+from dispatcharr.safe_mode import skip_periodic_refresh
 from apps.plugins.internal_tasks import plugin_callable_task
 from django.conf import settings
 from django.db import models, transaction
@@ -23,8 +24,11 @@ from django.utils import timezone
 import time
 import json
 from core.utils import (
+    ACCEPT_M3U,
     acquire_task_lock,
     release_task_lock,
+    acquire_owned_task_lock,
+    release_owned_task_lock,
     TaskLockRenewer,
     natural_sort_key,
     log_system_event,
@@ -210,7 +214,10 @@ def fetch_m3u_lines(account, use_cache=False):
                 logger.debug(
                     f"Using user agent: {user_agent} for M3U account: {account.name}"
                 )
-                headers = {"User-Agent": user_agent}
+                headers = {
+                    "User-Agent": user_agent,
+                    "Accept": ACCEPT_M3U,
+                }
                 logger.info(f"Fetching from URL {account.server_url}")
 
                 # Set account status to FETCHING before starting download
@@ -724,6 +731,7 @@ def iter_m3u_entries(lines):
 
 
 @shared_task
+@skip_periodic_refresh("Scheduled M3U refresh skipped in safe mode.")
 def refresh_m3u_accounts():
     """Queue background parse for all active M3UAccounts."""
     active_accounts = M3UAccount.objects.filter(is_active=True)
@@ -1619,7 +1627,10 @@ def _process_stream_batches_with_retry(
                     streams_updated += updated_count
                     streams_unchanged += unchanged_count
 
-                progress = int((completed_batches / total_batches) * 100)
+                # 100 is reserved for the final update in
+                # _refresh_single_m3u_account_impl, which carries the counts:
+                # the frontend treats any parsing update at 100 as completion.
+                progress = min(99, int((completed_batches / total_batches) * 100))
                 current_elapsed = time.time() - start_time
 
                 if progress > 0:
@@ -1757,6 +1768,7 @@ def cleanup_streams(account_id, scan_start_time=timezone.now):
 
 
 @shared_task
+@skip_periodic_refresh(("Scheduled M3U refresh skipped in safe mode.", None))
 def refresh_m3u_groups(account_id, use_cache=False, full_refresh=False, scan_start_time=None):
     """Refresh M3U groups for an account.
 
@@ -1856,15 +1868,6 @@ def refresh_m3u_groups(account_id, use_cache=False, full_refresh=False, scan_sta
                     account.server_url, account.username, account.password, user_agent_string
                 ) as xc_client:
                     logger.info(f"XCClient instance created successfully")
-
-                    # Queue async profile refresh task to run in background
-                    # This prevents any delay in the main refresh process
-                    try:
-                        logger.info(f"Queueing background profile refresh for account {account.name}")
-                        refresh_account_profiles.delay(account.id)
-                    except Exception as e:
-                        logger.warning(f"Failed to queue profile refresh task: {str(e)}")
-                        # Don't fail the main refresh if profile refresh can't be queued
 
                     # Get categories with detailed error handling
                     try:
@@ -3514,23 +3517,52 @@ def refresh_account_info(profile_id):
 
         release_task_lock("refresh_account_info", profile_id)
         return error_msg
+def queue_vod_refresh(account_id):
+    try:
+        from apps.vod.tasks import refresh_vod_content
+        refresh_vod_content.delay(account_id)
+    except Exception:
+        logger.exception("Failed to queue VOD refresh for account %s", account_id)
+
+
+@shared_task
+def refresh_profiles_then_vod(account_id, refresh_vod=False):
+    """Run profile requests before starting the optional automatic VOD refresh."""
+    try:
+        refresh_account_profiles(account_id)
+    finally:
+        if refresh_vod:
+            queue_vod_refresh(account_id)
+
+
+def queue_xc_refresh_continuation(account_id, refresh_vod=False):
+    try:
+        refresh_profiles_then_vod.delay(account_id, refresh_vod)
+    except Exception:
+        logger.exception("Failed to queue XC refresh continuation for account %s", account_id)
+        if refresh_vod:
+            queue_vod_refresh(account_id)
+
+
 @plugin_callable_task
 @shared_task(time_limit=3600, soft_time_limit=3500)
+@skip_periodic_refresh("Scheduled M3U refresh skipped in safe mode.")
 def refresh_single_m3u_account(account_id):
     """Splits M3U processing into chunks and dispatches them as parallel tasks."""
-    if not acquire_task_lock("refresh_single_m3u_account", account_id):
+    lock_token = acquire_owned_task_lock("refresh_single_m3u_account", account_id)
+    if not lock_token:
         return f"Task already running for account_id={account_id}."
 
     # Keep the lock alive while this long-running task is working.
     # Without renewal, the 300s lock TTL can expire during large
     # downloads/parses, allowing duplicate tasks to start.
-    lock_renewer = TaskLockRenewer("refresh_single_m3u_account", account_id)
-    lock_renewer.start()
-
-    _release_task_db_connection()
-
+    lock_renewer = None
+    continuation = {"profiles": False, "vod": False}
     try:
-        return _refresh_single_m3u_account_impl(account_id)
+        lock_renewer = TaskLockRenewer("refresh_single_m3u_account", account_id, expected_value=lock_token)
+        lock_renewer.start()
+        _release_task_db_connection()
+        return _refresh_single_m3u_account_impl(account_id, continuation)
     except Exception as e:
         logger.error(
             f"refresh_single_m3u_account failed for account {account_id}: {e}",
@@ -3554,13 +3586,20 @@ def refresh_single_m3u_account(account_id):
             ws_error=str(e)[:500],
         )
     finally:
-        _ensure_m3u_refresh_terminal_status(account_id)
-        _release_task_db_connection()
-        lock_renewer.stop()
-        release_task_lock("refresh_single_m3u_account", account_id)
+        try:
+            if continuation["profiles"]:
+                queue_xc_refresh_continuation(account_id, continuation["vod"])
+            _ensure_m3u_refresh_terminal_status(account_id)
+            _release_task_db_connection()
+        finally:
+            try:
+                if lock_renewer is not None:
+                    lock_renewer.stop()
+            finally:
+                release_owned_task_lock("refresh_single_m3u_account", account_id, lock_token)
 
 
-def _refresh_single_m3u_account_impl(account_id):
+def _refresh_single_m3u_account_impl(account_id, continuation=None):
     """Implementation of M3U account refresh with guaranteed memory cleanup."""
     # Record start time
     refresh_start_timestamp = timezone.now()  # For the cleanup function
@@ -3576,6 +3615,9 @@ def _refresh_single_m3u_account_impl(account_id):
         if not account.is_active:
             logger.debug(f"Account {account_id} is not active, skipping.")
             return
+
+        if continuation is not None and account.account_type == M3UAccount.Types.XC:
+            continuation["profiles"] = True
 
         # Set status to fetching and replace stale completion messages.
         _set_m3u_account_status(
@@ -4072,13 +4114,10 @@ def _refresh_single_m3u_account_impl(account_id):
 
         # Trigger VOD refresh if enabled and account is XtreamCodes type
         if vod_enabled and account.account_type == M3UAccount.Types.XC:
-            logger.info(f"VOD is enabled for account {account_id}, triggering VOD refresh")
-            try:
-                from apps.vod.tasks import refresh_vod_content
-                refresh_vod_content.delay(account_id)
-                logger.info(f"VOD refresh task queued for account {account_id}")
-            except Exception as e:
-                logger.error(f"Failed to queue VOD refresh for account {account_id}: {str(e)}")
+            if continuation is not None:
+                continuation["vod"] = True
+            else:
+                queue_xc_refresh_continuation(account_id, refresh_vod=True)
 
     except Exception as e:
         logger.error(f"Error processing M3U for account {account_id}: {str(e)}")

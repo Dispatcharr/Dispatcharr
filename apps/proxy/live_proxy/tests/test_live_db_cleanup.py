@@ -172,20 +172,22 @@ class UrlUtilsDbCleanupTests(SimpleTestCase):
         mock_close.assert_called_once()
 
     @patch("apps.proxy.live_proxy.url_utils.close_old_connections")
-    @patch("apps.proxy.live_proxy.url_utils.get_stream_object")
-    def test_get_alternate_streams_closes_db(self, mock_get_object, mock_close):
+    @patch("apps.proxy.live_proxy.url_utils.Channel.objects")
+    def test_get_alternate_streams_closes_db(self, channel_objects, mock_close):
         channel = MagicMock()
         streams_qs = MagicMock()
         streams_qs.values_list.return_value = []
         channel.streams.select_related.return_value.order_by.return_value = streams_qs
-        mock_get_object.return_value = channel
+        channel_objects.filter.return_value.first.return_value = channel
 
         from apps.proxy.live_proxy.url_utils import get_alternate_streams
 
-        result = get_alternate_streams("channel-uuid", current_stream_id=1)
+        channel_id = "11111111-2222-3333-4444-555555555555"
+        result = get_alternate_streams(channel_id, current_stream_id=1)
 
         self.assertEqual(result, [])
         mock_close.assert_called_once()
+        channel_objects.filter.assert_called_once_with(uuid=channel_id)
 
     @patch("apps.proxy.live_proxy.url_utils.close_old_connections")
     @patch("apps.proxy.live_proxy.url_utils.get_object_or_404")

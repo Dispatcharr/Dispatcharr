@@ -22,7 +22,8 @@ import {
 import { ExternalLink, Trash, SquareMinus } from 'lucide-react';
 import useVODLogosStore from '../../store/vodLogos';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
-import { CustomTable, useTable } from './CustomTable';
+import { CustomTable } from './CustomTable';
+import { useTable } from './CustomTable/useTable';
 import ConfirmationDialog from '../ConfirmationDialog';
 import { showNotification } from '../../utils/notificationUtils.js';
 

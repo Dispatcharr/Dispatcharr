@@ -46,7 +46,9 @@ vi.mock('../../../utils/notificationUtils.js', () => ({
 vi.mock('../../../utils/cards/StreamConnectionCardUtils.js', () => ({
   connectedAccessor: vi.fn(() => () => '01/01/2024 10:00 AM'),
   durationAccessor: vi.fn(() => () => '5m 30s'),
-  getBufferingSpeedThreshold: vi.fn(() => 0.9),
+  getSpeedBadgeColor: vi.fn((speed) => (speed >= 1 ? 'green' : 'red')),
+  getBufferBudgetColor: vi.fn(() => 'green'),
+  getNewClientBehindSeconds: vi.fn(() => 5),
   getChannelStreams: vi.fn(() => Promise.resolve([])),
   getLogoUrl: vi.fn(() => null),
   getM3uAccountsMap: vi.fn(() => ({})),
@@ -60,6 +62,9 @@ vi.mock('../../../utils/cards/StreamConnectionCardUtils.js', () => ({
 // ── CustomTable / useTable ────────────────────────────────────────────────────
 vi.mock('../../../components/tables/CustomTable/index.jsx', () => ({
   CustomTable: () => <div data-testid="custom-table" />,
+}));
+
+vi.mock('../../../components/tables/CustomTable/useTable.jsx', () => ({
   useTable: vi.fn(() => ({ table: {} })),
 }));
 
@@ -99,8 +104,8 @@ vi.mock('@mantine/core', () => ({
       {children}
     </span>
   ),
-  Box: ({ children, style, pos }) => (
-    <div style={style} data-pos={pos}>
+  Box: ({ children, style, pos, 'data-testid': testId }) => (
+    <div style={style} data-pos={pos} data-testid={testId}>
       {children}
     </div>
   ),
@@ -140,9 +145,11 @@ vi.mock('@mantine/core', () => ({
     </select>
   ),
   Stack: ({ children }) => <div data-testid="stack">{children}</div>,
-  Text: ({ children, size, c, fw, style }) => (
+  Text: ({ children, size, c, fw, style, lineClamp, truncate }) => (
     <span
       data-testid="text"
+      data-line-clamp={lineClamp}
+      data-truncate={truncate ? 'true' : undefined}
       data-size={size}
       data-color={c}
       data-fw={fw}
@@ -152,6 +159,11 @@ vi.mock('@mantine/core', () => ({
     </span>
   ),
   Tooltip: ({ children, label }) => <div data-tooltip={label}>{children}</div>,
+  UnstyledButton: ({ children, onClick, 'aria-expanded': ariaExpanded }) => (
+    <button aria-expanded={ariaExpanded} onClick={onClick}>
+      {children}
+    </button>
+  ),
   useMantineTheme: vi.fn(() => ({
     tailwind: { green: { 5: '#22c55e' } },
   })),
@@ -416,6 +428,122 @@ describe('StreamConnectionCard', () => {
     });
   });
 
+  // ── Client list collapse / scroll ──────────────────────────────────────────
+
+  describe('client list', () => {
+    const manyClients = (n) =>
+      Array.from({ length: n }, (_, i) => ({
+        client_id: `client-${i}`,
+        channel: { channel_id: 'ch-uuid-1', uuid: 'ch-uuid-1' },
+        ip_address: `10.0.0.${i}`,
+        user_id: i % 2 === 0 ? '1' : '2',
+        connected_at: Date.now() / 1000 - 60,
+        streams: [],
+      }));
+
+    it('shows the client count and unique user count in the header', () => {
+      render(
+        <StreamConnectionCard {...defaultProps({ clients: manyClients(4) })} />
+      );
+      expect(screen.getByText('Clients (4)')).toBeInTheDocument();
+      expect(screen.getByText('2 users')).toBeInTheDocument();
+    });
+
+    it('counts clients without a user as one anonymous user', () => {
+      render(<StreamConnectionCard {...defaultProps()} />);
+      expect(screen.getByText('Clients (1)')).toBeInTheDocument();
+      expect(screen.getByText('1 user')).toBeInTheDocument();
+    });
+
+    it.each([1, 4, 12])(
+      'starts expanded and scrollable with %i clients',
+      (count) => {
+        render(
+          <StreamConnectionCard
+            {...defaultProps({ clients: manyClients(count) })}
+          />
+        );
+        const area = screen.getByTestId('clients-scroll-area');
+        expect(area.style.overflowY).toBe('auto');
+        expect(area.style.maxHeight).toBeTruthy();
+        expect(screen.getByTestId('custom-table')).toBeInTheDocument();
+        expect(
+          screen.getByRole('button', { name: /Clients \(/ })
+        ).toHaveAttribute('aria-expanded', 'true');
+      }
+    );
+
+    it('collapses and expands when the header button is toggled', () => {
+      render(
+        <StreamConnectionCard {...defaultProps({ clients: manyClients(4) })} />
+      );
+      const toggle = screen.getByRole('button', { name: /Clients \(4\)/ });
+
+      fireEvent.click(toggle);
+      expect(screen.queryByTestId('custom-table')).not.toBeInTheDocument();
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(toggle);
+      expect(screen.getByTestId('custom-table')).toBeInTheDocument();
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    });
+  });
+
+  // ── Long names ─────────────────────────────────────────────────────────────
+
+  describe('long names', () => {
+    const longName =
+      'UEFANL | Germany vs Netherlands | Nov 16 @ 19:45 GMT | Extra long event title';
+    const longProfile =
+      'Secondary (DIR) - 1st Account - Very Long Profile Name';
+
+    it('clamps a long channel name and exposes the full text in a tooltip', () => {
+      render(
+        <StreamConnectionCard
+          {...defaultProps({ channel: makeChannel({ name: longName }) })}
+        />
+      );
+      const name = screen.getByText(longName);
+      expect(name).toHaveAttribute('data-line-clamp', '2');
+      expect(name.closest('[data-tooltip]')).toHaveAttribute(
+        'data-tooltip',
+        longName
+      );
+    });
+
+    it('truncates a long M3U profile name and exposes it in a tooltip', () => {
+      render(
+        <StreamConnectionCard
+          {...defaultProps({
+            channel: makeChannel({ m3u_profile: { name: longProfile } }),
+          })}
+        />
+      );
+      const profile = screen.getByText(longProfile);
+      expect(profile).toHaveAttribute('data-truncate', 'true');
+      expect(profile.closest('[data-tooltip]')).toHaveAttribute(
+        'data-tooltip',
+        `Current M3U Profile: ${longProfile}`
+      );
+    });
+
+    it('truncates a long stream profile name and exposes it in a tooltip', () => {
+      render(
+        <StreamConnectionCard
+          {...defaultProps({
+            channel: makeChannel({ stream_profile: { name: longProfile } }),
+          })}
+        />
+      );
+      const profile = screen.getByText(longProfile);
+      expect(profile).toHaveAttribute('data-truncate', 'true');
+      expect(profile.closest('[data-tooltip]')).toHaveAttribute(
+        'data-tooltip',
+        `Active Stream Profile: ${longProfile}`
+      );
+    });
+  });
+
   // ── Stream information badges ──────────────────────────────────────────────
 
   describe('stream info badges', () => {
@@ -453,25 +581,33 @@ describe('StreamConnectionCard', () => {
       expect(screen.queryByText('1920x1080')).not.toBeInTheDocument();
     });
 
-    it('renders ffmpeg_speed badge with green color when above threshold', () => {
-      render(
-        <StreamConnectionCard
-          {...defaultProps({ channel: makeChannel({ ffmpeg_speed: '1.10' }) })}
-        />
-      );
+    it('colors the speed badge green at or above the buffering speed', () => {
+      render(<StreamConnectionCard {...defaultProps()} />);
       const badges = screen.getAllByTestId('badge');
-      const speedBadge = badges.find((b) => b.textContent === '1.10x');
+      const speedBadge = badges.find((b) => b.textContent === '1.05x');
       expect(speedBadge).toHaveAttribute('data-color', 'green');
     });
 
-    it('renders ffmpeg_speed badge with red color when below threshold', () => {
+    it('colors the speed badge red below the buffering speed', () => {
       render(
         <StreamConnectionCard
-          {...defaultProps({ channel: makeChannel({ ffmpeg_speed: '0.50' }) })}
+          {...defaultProps({ channel: makeChannel({ ffmpeg_speed: '0.40' }) })}
         />
       );
       const badges = screen.getAllByTestId('badge');
-      const speedBadge = badges.find((b) => b.textContent === '0.50x');
+      const speedBadge = badges.find((b) => b.textContent === '0.40x');
+      expect(speedBadge).toHaveAttribute('data-color', 'red');
+    });
+
+    it('shows the speed badge when numeric speed is zero', () => {
+      render(
+        <StreamConnectionCard
+          {...defaultProps({ channel: makeChannel({ ffmpeg_speed: 0 }) })}
+        />
+      );
+      const badges = screen.getAllByTestId('badge');
+      const speedBadge = badges.find((b) => b.textContent === '0.00x');
+      expect(speedBadge).toBeTruthy();
       expect(speedBadge).toHaveAttribute('data-color', 'red');
     });
   });
@@ -571,8 +707,9 @@ describe('StreamConnectionCard', () => {
         .closest('button');
       fireEvent.click(chevronBtn);
       expect(screen.getByText('Daily news broadcast.')).toBeInTheDocument();
+      // The program chevron renders before the clients-list chevron.
       const chevronDownBtn = screen
-        .getByTestId('icon-chevron-down')
+        .getAllByTestId('icon-chevron-down')[0]
         .closest('button');
       fireEvent.click(chevronDownBtn);
       expect(

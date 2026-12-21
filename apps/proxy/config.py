@@ -18,7 +18,7 @@ class BaseConfig:
     MAX_STREAM_SWITCHES = 10  # Maximum number of stream switch attempts before giving up
     FAILOVER_ROTATION_COOLDOWN = 60 # Wait this long after exhausting all streams before wrapping back to the top.
     BUFFER_CHUNK_SIZE = 188 * 1361  # ~256KB
-    BUFFERING_TIMEOUT = 15  # Seconds to wait for buffering before switching streams
+    BUFFERING_TIMEOUT = 15  # Seconds to wait in buffering before switching streams
     BUFFER_SPEED = 1 # What speed to condsider the stream buffering, 1x is normal speed, 2x is double speed, etc.
 
     # Cache for proxy settings (class-level, shared across all instances).
@@ -55,11 +55,14 @@ class BaseConfig:
             return {
                 "buffering_timeout": 15,
                 "buffering_speed": 1.0,
+                "advanced_stream_analysis": True,
                 "redis_chunk_ttl": 60,
                 "channel_shutdown_delay": 0,
                 "channel_init_grace_period": 60,
                 "channel_client_wait_period": 5,
-                "new_client_behind_seconds": 5,
+                "new_client_behind_seconds": 6,
+                "init_min_buffer_seconds": 2,
+                "init_buffer_max_wait_seconds": 3,
                 "stream_startup_timeout": 8,
                 "connection_timeout": 10,
                 "validate_redirect_urls": True,
@@ -103,7 +106,11 @@ class TSConfig(BaseConfig):
     # Buffer settings
     INITIAL_BEHIND_CHUNKS = 4  # How many chunks behind to start a client (4 chunks = ~1MB)
     CHUNK_BATCH_SIZE = 5       # How many chunks to fetch in one batch
-    NEW_CLIENT_BEHIND_SECONDS = 5  # Start new clients this many seconds behind live (0 = start at live)
+    NEW_CLIENT_BEHIND_SECONDS = 6  # Start new clients this many seconds behind live (0 = start at live)
+    # Advanced stream analysis init: wait for at least this much stream time before promoting.
+    INIT_MIN_BUFFER_SECONDS = 2
+    # After min is met, wait this long (wall clock) for the full New Client Buffer.
+    INIT_BUFFER_MAX_WAIT_SECONDS = 3
     KEEPALIVE_INTERVAL = 0.5   # Seconds between keepalive packets when at buffer head
     # Chunk read timeout
     CHUNK_TIMEOUT = 5        # Seconds to wait for each chunk read
@@ -163,6 +170,12 @@ class TSConfig(BaseConfig):
         return settings.get("buffering_speed", 1.0)
 
     @classmethod
+    def get_advanced_stream_analysis(cls):
+        """Use MPEG-TS stream analysis instead of FFmpeg speed."""
+        settings = cls.get_proxy_settings()
+        return bool(settings.get("advanced_stream_analysis", True))
+
+    @classmethod
     def get_channel_init_grace_period(cls):
         """Max seconds to wait for initial buffer fill during channel startup."""
         settings = cls.get_proxy_settings()
@@ -173,6 +186,20 @@ class TSConfig(BaseConfig):
         """Seconds to keep a ready channel alive waiting for the first client to connect."""
         settings = cls.get_proxy_settings()
         return settings.get("channel_client_wait_period", 5)
+
+    @classmethod
+    def get_init_min_buffer_seconds(cls):
+        """Minimum stream-time seconds before advanced stream analysis channel init may promote."""
+        settings = cls.get_proxy_settings()
+        return settings.get("init_min_buffer_seconds", cls.INIT_MIN_BUFFER_SECONDS)
+
+    @classmethod
+    def get_init_buffer_max_wait_seconds(cls):
+        """Wall-clock seconds to wait for full New Client Buffer after min is met."""
+        settings = cls.get_proxy_settings()
+        return settings.get(
+            "init_buffer_max_wait_seconds", cls.INIT_BUFFER_MAX_WAIT_SECONDS
+        )
 
     @classmethod
     def get_validate_redirect_urls(cls):

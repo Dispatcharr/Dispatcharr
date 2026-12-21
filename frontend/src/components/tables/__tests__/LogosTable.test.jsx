@@ -107,6 +107,9 @@ vi.mock('../../ConfirmationDialog', () => ({
 
 vi.mock('../CustomTable', () => ({
   CustomTable: () => <div data-testid="custom-table" />,
+}));
+
+vi.mock('../CustomTable/useTable', () => ({
   useTable: vi.fn(),
 }));
 
@@ -244,7 +247,7 @@ import useWarningsStore from '../../../store/warnings';
 import useBrowserStorage from '../../../hooks/useBrowserStorage';
 import { showNotification } from '../../../utils/notificationUtils.js';
 import * as LogosTableUtils from '../../../utils/tables/LogosTableUtils.js';
-import { useTable } from '../CustomTable';
+import { useTable } from '../CustomTable/useTable';
 import LogosTable from '../LogosTable';
 
 // ── Factories ──────────────────────────────────────────────────────────────────

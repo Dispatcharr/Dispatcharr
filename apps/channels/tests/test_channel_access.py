@@ -6,6 +6,7 @@ from django.contrib.auth import get_user_model
 from django.http import Http404
 from django.test import TestCase
 from django.utils import timezone
+from rest_framework.test import APIClient, APIRequestFactory
 
 from apps.channels.access import (
     channels_queryset_for_user,
@@ -19,8 +20,10 @@ from apps.channels.models import (
     ChannelGroup,
     ChannelProfile,
     ChannelProfileMembership,
+    Logo,
     Recording,
 )
+from apps.channels.serializers import LogoSerializer
 from apps.output.views import xc_get_live_categories
 from apps.proxy.live_proxy.views import _resolve_xc_live_channel
 
@@ -139,6 +142,32 @@ class ChannelsQuerysetForUserTests(TestCase):
 
     def test_admin_can_access_any_channel(self):
         self.assertTrue(user_can_access_channel(self.admin, self.over_admin_level))
+
+    def test_logo_usage_only_includes_visible_channels(self):
+        logo = Logo.objects.create(name="Shared", url="http://example.test/logo.png")
+        Channel.objects.filter(id__in=[self.allowed.id, self.high_level.id, self.profile_hidden.id]).update(logo=logo)
+        client = APIClient()
+        client.force_authenticate(self.standard)
+        response = client.get(f"/api/channels/logos/{logo.id}/")
+        request = APIRequestFactory().get("/")
+        request.user = self.standard
+        for data in (response.data, LogoSerializer(logo, context={"request": request}).data):
+            self.assertEqual(data["channel_count"], 1)
+            self.assertEqual(data["channel_names"], ["Channel: Allowed"])
+        client.force_authenticate(self.admin)
+        self.assertEqual(client.get(f"/api/channels/logos/{logo.id}/").data["channel_count"], 3)
+
+    def test_series_rule_pinned_channel_must_be_visible(self):
+        self.standard.custom_properties = {"dvr_access": "manage"}
+        self.standard.save(update_fields=["custom_properties"])
+        client = APIClient()
+        client.force_authenticate(self.standard)
+        for channel_id in (self.high_level.id, self.profile_hidden.id, 999999999):
+            response = client.post("/api/channels/series-rules/", {"title": "Test", "channel_id": channel_id}, format="json")
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data["error"], "channel_id does not exist")
+        response = client.post("/api/channels/series-rules/", {"title": "Test", "channel_id": self.allowed.id}, format="json")
+        self.assertEqual(response.status_code, 200)
 
     def test_user_may_use_profile(self):
         other = ChannelProfile.objects.create(name="Not assigned")

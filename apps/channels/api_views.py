@@ -13,16 +13,20 @@ from django.shortcuts import get_object_or_404, get_list_or_404
 from django.core.paginator import Paginator
 from django.db import DataError, connection, transaction
 from django.db.models import (
+    Case,
     Count,
     Exists,
+    F,
     IntegerField,
+    Min,
     OuterRef,
     Prefetch,
     Q,
     Subquery,
     Value,
+    When,
 )
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, Lower
 import os, json, requests, logging, mimetypes, threading, time
 from urllib.parse import urlencode
 from datetime import timedelta
@@ -37,6 +41,7 @@ from apps.accounts.permissions import (
 )
 from apps.channels.access import (
     channels_queryset_for_user,
+    get_channel_for_user,
     is_admin_user,
     scope_by_channel_access,
     user_may_use_profile,
@@ -89,6 +94,7 @@ from .serializers import (
     StreamSerializer,
     ChannelSerializer,
     ChannelGroupSerializer,
+    ChannelGroupReorderSerializer,
     LogoSerializer,
     ChannelProfileMembershipSerializer,
     BulkChannelProfileMembershipSerializer,
@@ -105,7 +111,7 @@ from .tasks import (
     purge_recurring_rule_impl,
 )
 import django_filters
-from django_filters.rest_framework import DjangoFilterBackend
+from django_filters.rest_framework import BooleanFilter, DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 from apps.epg.models import EPGData
 from apps.vod.models import Movie, Series
@@ -163,6 +169,10 @@ class OrInFilter(django_filters.Filter):
                 query |= Q(**{self.field_name: val})
             return queryset.filter(query)
         return queryset
+
+
+class NumberInFilter(django_filters.BaseInFilter, django_filters.NumberFilter):
+    """Comma-separated numbers validated by NumberFilter (supports decimal_places)."""
 
 
 class StreamPagination(PageNumberPagination):
@@ -703,6 +713,49 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         return permissions_for_action(self)
 
+    @extend_schema(
+        request=ChannelGroupReorderSerializer,
+        responses={
+            204: None,
+            400: inline_serializer(
+                name="ChannelGroupReorderError",
+                fields={"detail": serializers.CharField(required=False)},
+            ),
+        },
+        description=(
+            "Replace channel group order. Omitted groups lose their rank. "
+            "An empty list resets all ranks."
+        ),
+    )
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="reorder",
+        permission_classes=[IsAdmin],
+    )
+    def reorder(self, request, *args, **kwargs):
+        serializer = ChannelGroupReorderSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        group_ids = serializer.validated_data["group_ids"]
+
+        order_by_id = {group_id: index for index, group_id in enumerate(group_ids)}
+        with transaction.atomic():
+            groups = list(ChannelGroup.objects.select_for_update().order_by("pk"))
+            if not order_by_id.keys() <= {group.pk for group in groups}:
+                return Response(
+                    {"detail": "One or more channel groups do not exist."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            changed = []
+            for group in groups:
+                sort_order = order_by_id.get(group.pk)
+                if group.sort_order != sort_order:
+                    group.sort_order = sort_order
+                    changed.append(group)
+            ChannelGroup.objects.bulk_update(changed, ["sort_order"])
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     @staticmethod
     def _has_effective_channels(group):
         return Channel.objects.annotate(
@@ -830,8 +883,8 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
 
         # Count effective groups in one GROUP BY query rather than using a
         # correlated count subquery for every group in the list query.
-        effective_group_counts = {
-            row['gid']: row['c']
+        effective_group_stats = {
+            row['gid']: row
             for row in (
                 Channel.objects.annotate(
                     gid=Coalesce(
@@ -841,11 +894,19 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
                 )
                 .filter(gid__in=group_ids)
                 .values('gid')
-                .annotate(c=Count('id'))
+                .annotate(
+                    c=Count("id"),
+                    min_number=Min(
+                        Coalesce("override__channel_number", "channel_number"),
+                        filter=Q(hidden_from_output=False),
+                    ),
+                )
             )
         }
         for group in groups:
-            group.channel_count = effective_group_counts.get(group.id, 0)
+            stats = effective_group_stats.get(group.id, {})
+            group.channel_count = stats.get("c", 0)
+            group.min_channel_number = stats.get("min_number")
 
         # Pre-aggregate stream counts for all (account, group) pairs in a
         # single query so the nested ChannelGroupM3UAccountSerializer never
@@ -907,6 +968,29 @@ class ChannelGroupViewSet(viewsets.ModelViewSet):
                     channel_group=renamed_group
                 )
                 instance.m3u_accounts.filter(m3u_account__locked=True).delete()
+                locked_groups = {
+                    group.pk: group
+                    for group in ChannelGroup.objects.select_for_update().order_by("pk")
+                }
+                locked_instance = locked_groups[instance.pk]
+                locked_renamed = locked_groups[renamed_group.pk]
+                original_rank = locked_instance.sort_order
+                if original_rank is not None:
+                    if not self._has_effective_channels(locked_instance):
+                        if locked_renamed.sort_order is None:
+                            locked_renamed.sort_order = original_rank
+                            locked_renamed.save(update_fields=["sort_order"])
+                        locked_instance.sort_order = None
+                        locked_instance.save(update_fields=["sort_order"])
+                    elif locked_renamed.sort_order is None:
+                        ChannelGroup.objects.filter(
+                            sort_order__gt=original_rank
+                        ).update(sort_order=F("sort_order") + 1)
+                        locked_renamed.sort_order = original_rank
+                        locked_renamed.save(update_fields=["sort_order"])
+                        locked_instance.sort_order = original_rank + 1
+                        locked_instance.save(update_fields=["sort_order"])
+                renamed_group = ChannelGroup.objects.get(pk=renamed_group.pk)
                 demoted_group = ChannelGroup.objects.get(pk=instance.pk)
             response_data = self.get_serializer(renamed_group).data
             response_data["demoted_group"] = self.get_serializer(demoted_group).data
@@ -1121,7 +1205,33 @@ class EPGFilter(django_filters.Filter):
 
 class ChannelFilter(django_filters.FilterSet):
     name = django_filters.CharFilter(method="filter_effective_name")
-    channel_group = django_filters.CharFilter(method="filter_effective_channel_group")
+    channel_group = django_filters.CharFilter(
+        method="filter_effective_channel_group",
+        help_text=(
+            "Comma-separated exact effective group names, not ids. "
+            "Use channel_group_id to filter by id."
+        ),
+    )
+    channel_group_id = NumberInFilter(
+        method="filter_effective_channel_group_id",
+        # decimal_places=0 so a fractional id is rejected rather than truncated
+        # to a different group's id.
+        decimal_places=0,
+        help_text=(
+            "Comma-separated effective channel group ids "
+            "(the override's group wins when set)."
+        ),
+    )
+    # The rest_framework BooleanFilter, not django_filters.BooleanFilter: its
+    # BooleanWidget lowercases the query value and accepts 1/0, where the plain
+    # filter's NullBooleanSelect drops anything but true/True/false/False.
+    auto_created = BooleanFilter(
+        help_text=(
+            "True for channels created by M3U auto channel sync, false for "
+            "manually created ones. Accepts true/false and 1/0; any other "
+            "value skips this filter instead of rejecting the request."
+        )
+    )
     epg = EPGFilter(
         help_text=(
             "Comma-separated exact EPG source names. "
@@ -1134,6 +1244,8 @@ class ChannelFilter(django_filters.FilterSet):
         fields = [
             "name",
             "channel_group",
+            "channel_group_id",
+            "auto_created",
             "epg",
         ]
 
@@ -1150,6 +1262,14 @@ class ChannelFilter(django_filters.FilterSet):
                 "channel_group", val, lookup="exact"
             )
         return queryset.filter(query)
+
+    def filter_effective_channel_group_id(self, queryset, name, value):
+        # NumberInFilter passes a non-empty list. Same effective-value
+        # semantics as filter_effective_channel_group, so filtering by id and
+        # by name agree on an overridden channel.
+        return queryset.filter(
+            effective_field_lookup_q("channel_group_id", "in", value)
+        )
 
 
 class EffectiveChannelSearchFilter(SearchFilter):
@@ -1203,6 +1323,40 @@ class EffectiveChannelOrderingFilter(OrderingFilter):
         for term in ordering:
             prefix = "-" if term.startswith("-") else ""
             field = term.lstrip("-")
+            if field == "group_order":
+                number_alias, number_coalesce = self.EFFECTIVE_ORDER_MAP["channel_number"]
+                _, group_name_coalesce = self.EFFECTIVE_ORDER_MAP["channel_group__name"]
+                aliases.update(
+                    group_rank=Case(
+                        When(
+                            override__channel_group_id__isnull=False,
+                            then=F("override__channel_group__sort_order"),
+                        ),
+                        default=F("channel_group__sort_order"),
+                        output_field=IntegerField(),
+                    ),
+                    # Fall back to case-insensitive A-Z group name when no custom
+                    # sort_order is set. Ungrouped channels evaluate to NULL and
+                    # always sort after groups.
+                    group_name_lower=Lower(Coalesce(*group_name_coalesce)),
+                    effective_group_id=Coalesce(
+                        "override__channel_group_id", "channel_group_id"
+                    ),
+                    **{number_alias: Coalesce(*number_coalesce)},
+                )
+                direction = (
+                    lambda expr: expr.desc(nulls_last=True)
+                    if prefix
+                    else expr.asc(nulls_last=True)
+                )
+                terms.extend([
+                    direction(F("group_rank")),
+                    direction(F("group_name_lower")),
+                    direction(F("effective_group_id")),
+                    F(number_alias).asc(nulls_last=True),
+                    "pk",
+                ])
+                break
             mapped = self.EFFECTIVE_ORDER_MAP.get(field)
             if mapped:
                 alias, coalesce_args = mapped
@@ -1226,7 +1380,10 @@ class ChannelViewSet(viewsets.ModelViewSet):
         EffectiveChannelOrderingFilter,
     ]
     filterset_class = ChannelFilter
-    ordering_fields = ["channel_number", "name", "channel_group__name", "epg_data__name"]
+    ordering_fields = [
+        "channel_number", "name", "channel_group__name", "epg_data__name",
+        "group_order",
+    ]
     ordering = ["-channel_number"]
 
     def create(self, request, *args, **kwargs):
@@ -2173,7 +2330,15 @@ class ChannelViewSet(viewsets.ModelViewSet):
             "exist after filtering, not the entire list."
         ),
     )
-    @action(detail=False, methods=["get"], url_path="numbers-in-range", permission_classes=[IsStandardUser])
+    # filter_backends=[]: this action builds its own number-range queryset and
+    # never calls filter_queryset, so ChannelFilter must not be advertised here.
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="numbers-in-range",
+        permission_classes=[IsStandardUser],
+        filter_backends=[],
+    )
     def numbers_in_range(self, request, *args, **kwargs):
         raw_start = request.query_params.get("start")
         raw_end = request.query_params.get("end")
@@ -2264,7 +2429,15 @@ class ChannelViewSet(viewsets.ModelViewSet):
         ),
         responses={200: ChannelSerializer(many=True)},
     )
-    @action(detail=False, methods=["post"], url_path="by-uuids", permission_classes=[IsStandardUser])
+    # filter_backends=[]: this action looks channels up by the posted uuids and
+    # never calls filter_queryset, so ChannelFilter must not be advertised here.
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="by-uuids",
+        permission_classes=[IsStandardUser],
+        filter_backends=[],
+    )
     def get_by_uuids(self, request, *args, **kwargs):
         uuids = request.data.get("uuids", [])
         if not isinstance(uuids, list):
@@ -3003,10 +3176,11 @@ class BulkDeleteLogosAPIView(APIView):
 
         for logo in logos_to_delete:
             # Handle file deletion for local files
-            if delete_files and logo.url and logo.url.startswith('/data/logos'):
+            local_path = resolve_safe_local_data_path(logo.url) if delete_files else None
+            if local_path:
                 try:
-                    if os.path.exists(logo.url):
-                        os.remove(logo.url)
+                    if os.path.exists(local_path):
+                        os.remove(local_path)
                         local_files_deleted += 1
                         logger.info(f"Deleted local logo file: {logo.url}")
                 except Exception as e:
@@ -3068,10 +3242,11 @@ class CleanupUnusedLogosAPIView(APIView):
         # Handle file deletion for local files if requested
         if delete_files:
             for logo in unused_logos:
-                if logo.url and logo.url.startswith('/data/logos'):
+                local_path = resolve_safe_local_data_path(logo.url)
+                if local_path:
                     try:
-                        if os.path.exists(logo.url):
-                            os.remove(logo.url)
+                        if os.path.exists(local_path):
+                            os.remove(local_path)
                             local_files_deleted += 1
                             logger.info(f"Deleted local logo file: {logo.url}")
                     except Exception as e:
@@ -3120,11 +3295,11 @@ class LogoViewSet(RawImageContentNegotiationMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         """Optimize queryset with prefetch and add filtering"""
-        # Annotate channel_count and prefetch channels to avoid N+1 in LogoSerializer.
+        visible_channels = channels_queryset_for_user(Channel.objects.all(), self.request.user)
         queryset = (
             Logo.objects
-            .annotate(channel_count=Count('channels'))
-            .prefetch_related('channels')
+            .annotate(channel_count=Count('channels', filter=Q(channels__in=visible_channels)))
+            .prefetch_related(Prefetch('channels', queryset=visible_channels))
             .order_by('name')
         )
 
@@ -3178,10 +3353,11 @@ class LogoViewSet(RawImageContentNegotiationMixin, viewsets.ModelViewSet):
         delete_file = request.query_params.get('delete_file', 'false').lower() == 'true'
 
         # Check if it's a local file that should be deleted
-        if delete_file and logo.url and logo.url.startswith('/data/logos'):
+        local_path = resolve_safe_local_data_path(logo.url) if delete_file else None
+        if local_path:
             try:
-                if os.path.exists(logo.url):
-                    os.remove(logo.url)
+                if os.path.exists(local_path):
+                    os.remove(local_path)
                     logger.info(f"Deleted local logo file: {logo.url}")
             except Exception as e:
                 logger.error(f"Failed to delete logo file {logo.url}: {str(e)}")
@@ -3455,7 +3631,7 @@ class GetChannelStreamStatsAPIView(APIView):
 
 
 class UpdateChannelMembershipAPIView(APIView):
-    permission_classes = [Authenticated]
+    permission_classes = [IsStandardUser]
 
     def patch(self, request, profile_id, channel_id):
         """Enable or disable a channel for a specific group"""
@@ -3468,7 +3644,10 @@ class UpdateChannelMembershipAPIView(APIView):
         else:
             profiles = user.channel_profiles.all()
         channel_profile = get_object_or_404(profiles, id=profile_id)
-        channel = get_object_or_404(Channel, id=channel_id)
+        channel = get_object_or_404(
+            channels_queryset_for_user(Channel.objects.all(), user, profiles=False),
+            id=channel_id,
+        )
         try:
             membership = ChannelProfileMembership.objects.get(
                 channel_profile=channel_profile, channel=channel
@@ -3779,7 +3958,7 @@ class RecordingViewSet(viewsets.ModelViewSet):
         is still running (or the MKV is not yet produced), it is redirected to
         the HLS playlist endpoint.
         """
-        if not network_access_allowed(request, "STREAMS"):
+        if not network_access_allowed(request, "STREAMS", request.user):
             return JsonResponse({"error": "Forbidden"}, status=403)
         recording, denied = self._playable_recording(request, pk)
         if denied is not None:
@@ -3872,7 +4051,7 @@ class RecordingViewSet(viewsets.ModelViewSet):
         to route through this endpoint so authentication and path isolation are
         preserved.
         """
-        if not network_access_allowed(request, "STREAMS"):
+        if not network_access_allowed(request, "STREAMS", request.user):
             return JsonResponse({"error": "Forbidden"}, status=403)
         recording, denied = self._playable_recording(request, pk)
         if denied is not None:
@@ -4479,8 +4658,7 @@ class SeriesRulesAPIView(APIView):
                 pinned_channel_id = int(channel_id)
             except (TypeError, ValueError):
                 return Response({"error": "channel_id must be an integer"}, status=status.HTTP_400_BAD_REQUEST)
-            from .models import Channel
-            if not Channel.objects.filter(id=pinned_channel_id).exists():
+            if get_channel_for_user(request.user, id=pinned_channel_id) is None:
                 return Response({"error": "channel_id does not exist"}, status=status.HTTP_400_BAD_REQUEST)
 
         untagged_is_new = bool(data.get("untagged_is_new"))

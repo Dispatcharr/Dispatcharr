@@ -75,6 +75,12 @@ class ChannelMetadataField:
     STATE_CHANGED_AT = "state_changed_at"
     INIT_TIME = "init_time"
     CONNECTION_READY_TIME = "connection_ready_time"
+    # Wall clock when advanced stream analysis init first reached Stream Ready Minimum
+    # Buffer. Shared across workers so a non-owner promote can finish the wait.
+    INIT_MIN_BUFFER_REACHED_AT = "init_min_buffer_reached_at"
+    # Frozen when the owner StreamManager starts so non-owner promote uses the
+    # same init gate even if the global setting flips mid-channel.
+    ADVANCED_STREAM_ANALYSIS = "advanced_stream_analysis"
 
     # Buffer and data tracking
     BUFFER_CHUNKS = "buffer_chunks"
@@ -91,6 +97,8 @@ class ChannelMetadataField:
     FFMPEG_OUTPUT_BITRATE = "ffmpeg_output_bitrate"
     FFMPEG_BITRATE = "ffmpeg_bitrate"
     FFMPEG_STATS_UPDATED = "ffmpeg_stats_updated"
+    # Advanced stream analysis: seconds of New Client Buffer runway still left.
+    CUSHION_REMAINING = "cushion_remaining"
 
     # Video stream info
     VIDEO_CODEC = "video_codec"

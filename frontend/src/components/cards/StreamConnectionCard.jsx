@@ -15,9 +15,12 @@ import {
   Stack,
   Text,
   Tooltip,
+  UnstyledButton,
   useMantineTheme,
 } from '@mantine/core';
 import {
+  ChevronDown,
+  ChevronRight,
   CirclePlay,
   Gauge,
   HardDriveDownload,
@@ -33,7 +36,8 @@ import {
   formatExactDuration,
   useDateTimeFormat,
 } from '../../utils/dateTimeUtils.js';
-import { CustomTable, useTable } from '../tables/CustomTable/index.jsx';
+import { CustomTable } from '../tables/CustomTable/index.jsx';
+import { useTable } from '../tables/CustomTable/useTable.jsx';
 import { TableHelper } from '../../helpers/index.jsx';
 import logo from '../../images/logo.png';
 import LazyLogo from '../LazyLogo.jsx';
@@ -43,7 +47,9 @@ import { showNotification } from '../../utils/notificationUtils.js';
 import {
   connectedAccessor,
   durationAccessor,
-  getBufferingSpeedThreshold,
+  getSpeedBadgeColor,
+  getBufferBudgetColor,
+  getNewClientBehindSeconds,
   getChannelStreams,
   getM3uAccountsMap,
   getSelectedStream,
@@ -54,6 +60,12 @@ import {
 } from '../../utils/cards/StreamConnectionCardUtils.js';
 import useVideoStore from '../../store/useVideoStore';
 import { buildLiveStreamUrl } from '../../utils/components/FloatingVideoUtils.js';
+
+// Max width of the right-hand Stream/M3U profile column on the card header.
+const PROFILE_COLUMN_WIDTH = 180;
+
+// Max height of the client list before it scrolls (about 4 rows + header).
+const CLIENTS_LIST_MAX_HEIGHT = 190;
 
 // Create a separate component for each channel card to properly handle the hook
 const StreamConnectionCard = ({
@@ -72,6 +84,7 @@ const StreamConnectionCard = ({
   const [currentM3UProfile, setCurrentM3UProfile] = useState(null); // Add state for current M3U profile
   const [data, setData] = useState([]);
   const [previewedStream, setPreviewedStream] = useState(null);
+  const [clientsOpen, setClientsOpen] = useState(true);
 
   const theme = useMantineTheme();
 
@@ -387,6 +400,7 @@ const StreamConnectionCard = ({
 
   const channelClientsTable = useTable({
     ...TableHelper.defaultProperties,
+    headerPinned: true,
     columns: clientsColumns,
     data,
     allRowIds: data.map((client) => client.id),
@@ -447,7 +461,7 @@ const StreamConnectionCard = ({
         </Box>
       );
     },
-    mantineExpandButtonProps: ({ row, table }) => ({
+    mantineExpandButtonProps: ({ row }) => ({
       size: 'xs',
       style: {
         transform: row.getIsExpanded() ? 'rotate(180deg)' : 'rotate(-90deg)',
@@ -490,6 +504,13 @@ const StreamConnectionCard = ({
   const totalBytes = channel.total_bytes || 0;
   const clientCount = channel.client_count || 0;
   const avgBitrate = channel.avg_bitrate || '0 Kbps';
+  const uniqueUserCount = new Set(
+    data.map((client) =>
+      client.user_id && String(client.user_id) !== '0'
+        ? String(client.user_id)
+        : 'anonymous'
+    )
+  ).size;
   const streamProfileName = channel.stream_profile?.name || 'Unknown Profile';
 
   // Use currentM3UProfile if available, otherwise fall back to channel data
@@ -527,6 +548,15 @@ const StreamConnectionCard = ({
   if (!channel || !channel.channel_id) {
     return null;
   }
+
+  // parseFloat is NaN for null, '' and undefined, so a real 0 still shows.
+  const speedValue = parseFloat(channel.ffmpeg_speed);
+  const hasSpeed = Number.isFinite(speedValue);
+  const cushionBudget = getNewClientBehindSeconds(settings['proxy_settings']);
+  const cushionRemaining = parseFloat(channel.cushion_remaining);
+  const hasCushion =
+    Number.isFinite(cushionRemaining) &&
+    settings['proxy_settings']?.value?.advanced_stream_analysis;
 
   return (
     <Card
@@ -589,28 +619,49 @@ const StreamConnectionCard = ({
         </Group>
 
         {/* Stream Profile on right - absolutely positioned */}
-        <Box pos="absolute" top={65} right={16} style={{ zIndex: 1 }}>
-          <Tooltip label="Active Stream Profile">
-            <Group gap={5}>
-              <Video size="18" />
-              {streamProfileName}
+        <Box
+          pos="absolute"
+          top={65}
+          right={0}
+          maw={PROFILE_COLUMN_WIDTH}
+          style={{ zIndex: 1 }}
+        >
+          <Tooltip label={`Active Stream Profile: ${streamProfileName}`}>
+            <Group gap={5} wrap="nowrap">
+              <Video size="18" style={{ flexShrink: 0 }} />
+              <Text size="sm" truncate>
+                {streamProfileName}
+              </Text>
             </Group>
           </Tooltip>
         </Box>
 
         {/* M3U Profile on right - absolutely positioned */}
-        <Box pos="absolute" top={95} right={16} style={{ zIndex: 1 }}>
-          <Group gap={5}>
-            <HardDriveUpload size="18" />
-            <Tooltip label="Current M3U Profile">
-              <Text size="xs">{m3uProfileName}</Text>
-            </Tooltip>
-          </Group>
+        <Box
+          pos="absolute"
+          top={95}
+          right={0}
+          maw={PROFILE_COLUMN_WIDTH}
+          style={{ zIndex: 1 }}
+        >
+          <Tooltip label={`Current M3U Profile: ${m3uProfileName}`}>
+            <Group gap={5} wrap="nowrap">
+              <HardDriveUpload size="18" style={{ flexShrink: 0 }} />
+              <Text size="sm" truncate>
+                {m3uProfileName}
+              </Text>
+            </Group>
+          </Tooltip>
         </Box>
 
         {/* Channel Name on left */}
-        <Box mt={4}>
-          <Text fw={500}>{channelName}</Text>
+        {/* Reserve the profile column's width so the name never runs under it */}
+        <Box mt={4} pr={PROFILE_COLUMN_WIDTH + 8}>
+          <Tooltip label={channelName} multiline maw={400} openDelay={300}>
+            <Text fw={500} lineClamp={2} style={{ wordBreak: 'break-word' }}>
+              {channelName}
+            </Text>
+          </Tooltip>
         </Box>
 
         {/* Display current program on its own line */}
@@ -689,21 +740,30 @@ const StreamConnectionCard = ({
               </Badge>
             </Tooltip>
           )}
-          {channel.ffmpeg_speed && (
+          {hasSpeed && (
+            <Tooltip label={`Current Speed: ${speedValue.toFixed(2)}x`}>
+              <Badge
+                size="sm"
+                variant="light"
+                color={getSpeedBadgeColor(
+                  speedValue,
+                  settings['proxy_settings']
+                )}
+              >
+                {speedValue.toFixed(2)}x
+              </Badge>
+            </Tooltip>
+          )}
+          {hasCushion && (
             <Tooltip
-              label={`Current Speed: ${parseFloat(channel.ffmpeg_speed).toFixed(2)}x`}
+              label={`Buffer budget: ${cushionRemaining.toFixed(1)} s of ${cushionBudget.toFixed(1)} s`}
             >
               <Badge
                 size="sm"
                 variant="light"
-                color={
-                  parseFloat(channel.ffmpeg_speed) >=
-                  getBufferingSpeedThreshold(settings['proxy_settings'])
-                    ? 'green'
-                    : 'red'
-                }
+                color={getBufferBudgetColor(cushionRemaining, cushionBudget)}
               >
-                {parseFloat(channel.ffmpeg_speed).toFixed(2)}x
+                {cushionRemaining.toFixed(1)} s
               </Badge>
             </Tooltip>
           )}
@@ -748,7 +808,38 @@ const StreamConnectionCard = ({
           </Group>
         </Group>
 
-        <CustomTable table={channelClientsTable} />
+        <Box>
+          <UnstyledButton
+            mb={clientsOpen ? 4 : 0}
+            aria-expanded={clientsOpen}
+            onClick={() => setClientsOpen((open) => !open)}
+          >
+            <Group gap={4} wrap="nowrap">
+              {clientsOpen ? (
+                <ChevronDown size={16} />
+              ) : (
+                <ChevronRight size={16} />
+              )}
+              <Text size="sm" fw={500}>
+                {`Clients (${data.length})`}
+              </Text>
+              <Text size="xs" c="dimmed">
+                {`${uniqueUserCount} ${uniqueUserCount === 1 ? 'user' : 'users'}`}
+              </Text>
+            </Group>
+          </UnstyledButton>
+          {clientsOpen && (
+            <Box
+              data-testid="clients-scroll-area"
+              style={{
+                maxHeight: CLIENTS_LIST_MAX_HEIGHT,
+                overflowY: 'auto',
+              }}
+            >
+              <CustomTable table={channelClientsTable} />
+            </Box>
+          )}
+        </Box>
       </Stack>
     </Card>
   );

@@ -7,6 +7,7 @@ See https://github.com/SchedulesDirect/JSON-Service/wiki/API-20141201
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import time
@@ -14,11 +15,12 @@ from dataclasses import dataclass
 from datetime import timedelta, timezone as dt_timezone
 
 import requests
+from django.conf import settings
 from django.core.cache import cache
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from core.utils import dispatcharr_http_headers
+from core.utils import ACCEPT_JSON, dispatcharr_http_headers
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +116,7 @@ def sd_credential_fingerprint(username, password):
     the user changes username or password.
     """
     raw = f'{(username or "").strip()}\0{(password or "").strip()}'
-    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+    return hmac.new(settings.SECRET_KEY.encode('utf-8'), raw.encode('utf-8'), hashlib.sha256).hexdigest()
 
 
 def sd_get_cached_token(source_id, username=None, password=None):
@@ -297,6 +299,16 @@ def sd_auth_lockout_active(source, username=None, password=None):
 
     stored_fp = cp.get('sd_auth_lockout_credential_fp')
     current_fp = sd_credential_fingerprint(username, password)
+    # Existing lockouts used an unkeyed fingerprint. Preserve the cooldown and
+    # upgrade it on first use instead of retrying the same rejected credentials.
+    legacy_raw = f'{(username or "").strip()}\0{(password or "").strip()}'
+    legacy_fp = hashlib.sha256(legacy_raw.encode('utf-8')).hexdigest()
+    if stored_fp and stored_fp == legacy_fp:
+        cp = dict(cp)
+        cp['sd_auth_lockout_credential_fp'] = current_fp
+        source.custom_properties = cp
+        source.save(update_fields=['custom_properties'])
+        stored_fp = current_fp
     if not stored_fp or stored_fp != current_fp:
         sd_clear_auth_lockout(source)
         return False, None, None
@@ -547,6 +559,9 @@ def sd_obtain_token(source, username=None, password=None, *, timeout=30):
     )
 
 
+_CONTENT_TYPE_UNSET = object()
+
+
 def sd_authorized_request(
     method,
     url,
@@ -556,11 +571,15 @@ def sd_authorized_request(
     username=None,
     password=None,
     timeout=30,
-    content_type='application/json',
+    content_type=_CONTENT_TYPE_UNSET,
+    accept=ACCEPT_JSON,
     **kwargs,
 ):
     """
     Perform an authenticated Schedules Direct HTTP request.
+
+    GET/HEAD omit Content-Type by default (bodyless). Other methods default to
+    application/json. Pass content_type=None or a type explicitly to override.
 
     On HTTP 401/403 (SD documents TOKEN_EXPIRED as 403 + code 4006), clears the
     Redis token cache, obtains a fresh token, and retries the request once.
@@ -573,6 +592,10 @@ def sd_authorized_request(
     Returns ``(response, token)`` where ``token`` may have been refreshed.
     """
     method_upper = (method or 'GET').upper()
+    if content_type is _CONTENT_TYPE_UNSET:
+        content_type = (
+            None if method_upper in ('GET', 'HEAD') else 'application/json'
+        )
     http_fn = {
         'GET': requests.get,
         'POST': requests.post,
@@ -587,6 +610,7 @@ def sd_authorized_request(
             source,
             token=current_token,
             content_type=content_type,
+            accept=accept,
         )
         if http_fn is not None:
             return http_fn(url, headers=headers, timeout=timeout, **kwargs)
@@ -640,7 +664,13 @@ def sd_next_midnight_utc():
     )
 
 
-def sd_headers_for_source(source, *, token=None, content_type='application/json'):
+def sd_headers_for_source(
+    source,
+    *,
+    token=None,
+    content_type='application/json',
+    accept=ACCEPT_JSON,
+):
     """
     Build outbound headers for Schedules Direct requests for this source.
 
@@ -652,6 +682,7 @@ def sd_headers_for_source(source, *, token=None, content_type='application/json'
     return dispatcharr_http_headers(
         token=token,
         content_type=content_type,
+        accept=accept,
         route_to=route_to,
     )
 

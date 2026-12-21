@@ -33,7 +33,7 @@ def _stale_entry():
     return {**OLD_RESULT, "verified_at": time.time() - _IP_VERIFY_INTERVAL - 1}
 
 
-def _ok_requests_get(url, timeout=5):
+def _ok_requests_get(url, timeout=5, **_kwargs):
     response = MagicMock(status_code=200)
     if "ipify" in url:
         response.json.return_value = {"ip": "5.6.7.8"}
@@ -109,6 +109,14 @@ class EnvironmentStaleWhileRevalidateTests(SimpleTestCase):
         request = self.factory.get("/api/core/environment/")
         force_authenticate(request, user=SimpleNamespace(is_authenticated=True))
         return environment(request)
+
+    @patch.dict("os.environ", {"DISPATCHARR_SAFE_MODE": "true"})
+    @patch("core.api_views.threading.Thread")
+    def test_environment_reports_safe_mode(self, _thread, *_):
+        data = self._get_environment().data
+        self.assertTrue(data["safe_mode"])
+        self.assertEqual([effect["id"] for effect in data["safe_mode_effects"]],
+                         ["plugins", "automatic_refreshes"])
 
     @patch("core.api_views.threading.Thread")
     def test_stale_cache_serves_cached_and_kicks_background_refresh(self, mock_thread, *_):

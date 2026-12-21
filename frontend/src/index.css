@@ -156,3 +156,15 @@ html.plugin-page-scrollbar-gutter body[data-scroll-locked] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Match Mantine's disabled stepper styling when an empty Auto field cannot step down. */
+.number-input-down-disabled .mantine-NumberInput-control[data-direction='down'],
+.number-input-down-disabled
+  .mantine-NumberInput-control[data-direction='down']:hover,
+.number-input-down-disabled
+  .mantine-NumberInput-control[data-direction='down']:active {
+  background-color: transparent;
+  cursor: not-allowed;
+  opacity: 0.6;
+  color: var(--mantine-color-disabled-color);
+}

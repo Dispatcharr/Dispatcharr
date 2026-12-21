@@ -11,6 +11,7 @@ from apps.vod.image_proxy import (
     vod_image_url_parts,
     format_vod_image_url,
 )
+from core.utils import ACCEPT_IMAGE
 
 
 class VODImageProxyHelpersTestCase(TestCase):
@@ -243,7 +244,10 @@ class VODImageProxyEndpointTestCase(TestCase):
         self.assertEqual(args[0], "https://cdn.example.com/backdrop.jpg")
         self.assertEqual(
             kwargs.get("headers"),
-            {"User-Agent": "Dispatcharr-Test/1.0"},
+            {
+                "User-Agent": "Dispatcharr-Test/1.0",
+                "Accept": ACCEPT_IMAGE,
+            },
         )
 
     @patch("core.image_proxy.get_with_validated_redirects")

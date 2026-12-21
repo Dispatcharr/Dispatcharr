@@ -56,7 +56,12 @@ from apps.proxy.utils import (
     find_ts_sync,
     get_user_active_connections,
 )
-from core.utils import RedisClient, _is_gevent_monkey_patched, dispatcharr_user_agent
+from core.utils import (
+    ACCEPT_MPEGTS,
+    RedisClient,
+    _is_gevent_monkey_patched,
+    dispatcharr_user_agent,
+)
 from dispatcharr.utils import network_access_allowed
 
 from .helpers import (
@@ -328,6 +333,11 @@ def catchup_proxy(request, channel_id):
             JsonResponse({"error": "Authentication required"}, status=401)
         )
 
+    if not network_access_allowed(request, "STREAMS", user):
+        return _finalize_timeshift_response(
+            JsonResponse({"error": "Forbidden"}, status=403)
+        )
+
     if session_channel is not None:
         channel = session_channel
     else:
@@ -527,20 +537,18 @@ def _serve_catchup(request, user, channel, timestamp, client_duration_hint=None)
             media_id=media_id,
         )
     )
-    # Pool may look idle while the replacement upstream is still active.
-    if (
-        scrub_displacement
-        and not pool_busy
-        and _session_has_active_timeshift_stream(user, effective_session_id)
-    ):
-        pool_busy = True
-
     acquired = None
     if pool_exists:
         if not pool_busy:
             acquired = _acquire_idle_pool_session(
                 redis_client, effective_session_id, user_id=user.id,
             )
+            if acquired is None:
+                # The idle entry cannot be reused (its profile is full or gone).
+                # Drop it so a new session can fail over to another profile
+                # instead of colliding with it.
+                _discard_idle_pool_session(redis_client, effective_session_id)
+                pool_exists = False
         elif _should_preempt_for_programme_change(
             redis_client, effective_session_id, pool_media_id, media_id,
             user=user,
@@ -564,53 +572,49 @@ def _serve_catchup(request, user, channel, timestamp, client_duration_hint=None)
             acquired = _try_reacquire_idle_pool(
                 redis_client, effective_session_id,
                 user_id=user.id, user=user,
-                wait_seconds=_POOL_SCRUB_WAIT_SECONDS,
             )
-            if acquired is None:
-                logger.warning(
-                    "Timeshift: session %s still busy after scrub preempt, opening failover",
-                    effective_session_id,
-                )
-                abandoned_profile_id = None
-                abandoned_entry = pool["entry"] if pool and pool.get("entry") else session_entry
-                if abandoned_entry:
-                    abandoned_profile_id = abandoned_entry.get("profile_id")
-                _force_abandon_busy_pool(
-                    redis_client,
-                    effective_session_id,
-                    abandoned_profile_id,
-                )
-                pool_exists = False
-                pool_busy = False
 
     last_response = None
     decisive_accounts = set()
 
     if acquired is not None:
-        descriptor, profile = acquired
-        reuse_response = _stream_reused_session(
-            redis_client,
-            session_id=effective_session_id,
-            descriptor=descriptor,
-            profile=profile,
-            channel=channel,
-            media_id=media_id,
-            safe_ts=safe_ts,
-            timestamp=timestamp,
-            duration_minutes=duration_minutes,
-            client_id=client_id,
-            client_ip=client_ip,
-            client_user_agent=client_user_agent,
-            range_header=range_header,
-            channel_logo_id=channel_logo_id,
-            user=user,
-            debug=debug,
-        )
+        descriptor, profile, hold = acquired
+        reuse_release_cb = _make_release_once(redis_client, effective_session_id, hold)
+        try:
+            reuse_response = _stream_reused_session(
+                redis_client,
+                session_id=effective_session_id,
+                descriptor=descriptor,
+                profile=profile,
+                release_cb=reuse_release_cb,
+                channel=channel,
+                media_id=media_id,
+                safe_ts=safe_ts,
+                timestamp=timestamp,
+                duration_minutes=duration_minutes,
+                client_id=client_id,
+                client_ip=client_ip,
+                client_user_agent=client_user_agent,
+                range_header=range_header,
+                channel_logo_id=channel_logo_id,
+                user=user,
+                debug=debug,
+            )
+        except Exception:
+            reuse_release_cb(discard_if_idle=True)
+            raise
+        if reuse_response is not None and reuse_response.status_code < 400:
+            # Streaming: the generator's close path drops the hold.
+            return _finalize_timeshift_response(reuse_response)
+        if reuse_response is not None and (
+            getattr(reuse_response, "timeshift_passthrough", False) is True
+        ):
+            # 416 etc.: drop the hold, keep the idle entry, no failover.
+            reuse_release_cb()
+            return _finalize_timeshift_response(reuse_response)
+        # No stream opened: drop the hold and the entry (last hold) and fail over.
+        reuse_release_cb(discard_if_idle=True)
         if reuse_response is not None:
-            if reuse_response.status_code < 400:
-                return _finalize_timeshift_response(reuse_response)
-            if getattr(reuse_response, "timeshift_passthrough", False) is True:
-                return _finalize_timeshift_response(reuse_response)
             last_response = reuse_response
             if getattr(reuse_response, "timeshift_decisive", False):
                 try:
@@ -663,7 +667,7 @@ def _serve_catchup(request, user, channel, timestamp, client_duration_hint=None)
         provider_tz_name = target.provider_tz_name
         provider_timestamp = target.provider_timestamp
 
-        if not _create_pool_session(
+        pool_hold = _create_pool_session(
             redis_client,
             session_id=effective_session_id,
             media_id=media_id,
@@ -676,7 +680,8 @@ def _serve_catchup(request, user, channel, timestamp, client_duration_hint=None)
             dispatcharr_stream_id=target.catchup_stream.id,
             provider_timestamp=provider_timestamp,
             provider_tz_name=provider_tz_name,
-        ):
+        )
+        if not pool_hold:
             try:
                 release_profile_slot(reserved_profile.id, redis_client)
             except Exception as exc:
@@ -692,7 +697,7 @@ def _serve_catchup(request, user, channel, timestamp, client_duration_hint=None)
                 HttpResponse("Stream slot busy", status=503)
             )
         release_cb = _make_release_once(
-            redis_client, effective_session_id, reserved_profile.id
+            redis_client, effective_session_id, pool_hold
         )
 
         try:
@@ -720,20 +725,20 @@ def _serve_catchup(request, user, channel, timestamp, client_duration_hint=None)
                 stream_stats=target.catchup_stream.stream_stats,
             )
         except Exception:
-            _discard_pool_session(redis_client, effective_session_id, reserved_profile.id)
+            release_cb(discard_if_idle=True)
             close_old_connections()
             raise
         if response.status_code < 400:
-            # Streaming: the generator's close path frees the slot via release_cb.
+            # Streaming: the generator's close path drops this request's hold via release_cb.
             return _finalize_timeshift_response(response)
 
         if getattr(response, "timeshift_passthrough", False) is True:
-            # 416 etc.: release slot, keep idle pool, no failover.
+            # 416 etc.: drop the hold, keep the idle entry, no failover.
             release_cb()
             return _finalize_timeshift_response(response)
 
-        # Real failure: drop this session entirely and fail over.
-        _discard_pool_session(redis_client, effective_session_id, reserved_profile.id)
+        # Real failure: drop the hold and the entry (last hold) and fail over.
+        release_cb(discard_if_idle=True)
         last_response = response
         if getattr(response, "timeshift_decisive", False):
             decisive_accounts.add(m3u_account.id)
@@ -762,10 +767,16 @@ def _serve_catchup(request, user, channel, timestamp, client_duration_hint=None)
 _POOL_ENTRY_TTL = 10 * 60  # Refreshed on playback GET and active-stream heartbeats.
 _STREAM_READ_INACTIVITY_SECONDS = CLIENT_TTL_SECONDS  # Shorter than pool TTL; data should flow.
 _POOL_IDLE_TTL = CLIENT_TTL_SECONDS  # Must match CLIENT_TTL_SECONDS (stats + fingerprint agree).
-_POOL_WAIT_SECONDS = 1.0
-# Brief wait after scrub preempt before failover.
-_POOL_SCRUB_WAIT_SECONDS = 2.0
-_POOL_POLL_INTERVAL = 0.05
+# Releases wait longer than the pool lock's 10s expiry, so a worker that died
+# inside a critical section cannot make a stream skip giving its slot back.
+_POOL_RELEASE_LOCK_WAIT_SECONDS = 12
+# Attempts to drop a hold when Redis errors out mid-transaction.
+_POOL_RELEASE_ATTEMPTS = 3
+# Each stream holding a pool entry owns one ``hold:<token>`` field on it. The
+# entry holds a profile slot exactly while at least one hold field exists, and
+# a stream can only add or drop its own token, so an entry that was discarded
+# and recreated cannot be touched by a stream from before.
+_HOLD_FIELD_PREFIX = "hold:"
 # Near-EOF duration probes (~10000 MPEG-TS packets / 1.88MB). Shared with stats.
 _EOF_PROBE_TAIL_BYTES = EOF_PROBE_TAIL_BYTES
 _EOF_PROBE_UNKNOWN_LENGTH_MIN = 100_000_000
@@ -773,6 +784,34 @@ _EOF_PROBE_UNKNOWN_LENGTH_MIN = 100_000_000
 
 def _pool_key(session_id):
     return TimeshiftRedisKeys.pool(session_id)
+
+
+def _hold_field(hold):
+    return f"{_HOLD_FIELD_PREFIX}{hold}"
+
+
+def _is_hold_field(field):
+    if isinstance(field, bytes):
+        field = field.decode(errors="replace")
+    return field.startswith(_HOLD_FIELD_PREFIX)
+
+
+def _pool_active_streams(fields):
+    """Number of streams holding an entry, from its field names or the entry dict."""
+    return sum(1 for field in (fields or ()) if _is_hold_field(field))
+
+
+def _pool_entry_active(entry):
+    """True when at least one stream holds the entry (and so its profile slot)."""
+    return _pool_active_streams(entry) > 0
+
+
+def _hold_recorded(redis_client, key, hold):
+    """Whether *hold* is on the entry: True or False, or None if Redis cannot say."""
+    try:
+        return redis_client.hget(key, _hold_field(hold)) is not None
+    except Exception:
+        return None
 
 
 def _stats_disconnect_grace_key(stats_channel_id, client_id):
@@ -812,15 +851,14 @@ def _pool_session_exists(redis_client, session_id):
 
 
 def _pool_session_busy(redis_client, session_id):
+    """True while a stream holds the session's pool entry."""
     if redis_client is None or not session_id:
         return False
     try:
-        busy = redis_client.hget(_pool_key(session_id), "busy")
+        fields = redis_client.hkeys(_pool_key(session_id))
     except Exception:
         return False
-    if isinstance(busy, bytes):
-        busy = busy.decode()
-    return str(busy) == "1"
+    return _pool_active_streams(fields) > 0
 
 
 def _should_schedule_stats_disconnect_grace(
@@ -995,7 +1033,7 @@ def _run_stats_disconnect_grace(
         _cleanup_all_stream_generations(redis_client, client_id)
         api_session_ended = _finalize_playback_session_auth(redis_client, client_id)
         if api_session_ended:
-            _discard_pool_session(redis_client, client_id, None)
+            _discard_idle_pool_session(redis_client, client_id)
         else:
             # Keep idle pool fingerprint for XC players that drop ?session_id=.
             key = _pool_key(client_id)
@@ -1004,10 +1042,6 @@ def _run_stats_disconnect_grace(
                     redis_client.expire(key, _POOL_IDLE_TTL)
             except Exception as exc:
                 logger.debug("Timeshift pool idle TTL refresh failed: %s", exc)
-        try:
-            redis_client.delete(_superseded_pool_key(client_id))
-        except Exception:
-            pass
         _trigger_timeshift_stats_update(redis_client)
     except Exception as exc:
         logger.warning("Timeshift delayed stats unregister failed: %s", exc)
@@ -1304,20 +1338,16 @@ def _should_preempt_for_programme_change(
     return (time.time() - last_activity) >= _STATS_GRACE_MIN_ELAPSED_SECONDS
 
 
-def _try_reacquire_idle_pool(
-    redis_client, session_id, *, user_id, user,
-    wait_seconds=_POOL_WAIT_SECONDS,
-):
-    """Stop the in-flight stream and wait to reuse the same provider slot."""
+def _try_reacquire_idle_pool(redis_client, session_id, *, user_id, user):
+    """Stop the in-flight stream and take over its pooled session.
+
+    The new request joins the pool while the stopped stream winds down, so the
+    provider slot stays reserved across the swap. If that stream already ended,
+    the pool is idle and the acquire reserves a fresh slot.
+    """
     _preempt_playback_streams(redis_client, session_id, user)
-    acquired = _acquire_idle_pool_session(
+    return _acquire_idle_pool_session(
         redis_client, session_id, user_id=user_id, handoff=True,
-    )
-    if acquired is not None:
-        return acquired
-    return _wait_for_idle_pool_session(
-        redis_client, session_id, user_id=user_id, wait_seconds=wait_seconds,
-        handoff=True,
     )
 
 
@@ -1757,7 +1787,7 @@ def _find_matching_pool_session(
                     data = redis_client.hgetall(key)
                     if not data:
                         continue
-                    if not include_busy and data.get("busy") == "1":
+                    if not include_busy and _pool_entry_active(data):
                         continue
                     if str(data.get("user_id") or "") != str(user_id):
                         continue
@@ -1771,7 +1801,7 @@ def _find_matching_pool_session(
                     if (
                         fresh_session
                         and exact_match
-                        and data.get("busy") != "1"
+                        and not _pool_entry_active(data)
                     ):
                         continue
                     session_id = key.rsplit(":", 1)[-1]
@@ -1815,7 +1845,7 @@ def _get_pool_entry(redis_client, session_id):
 def _snapshot_from_entry(entry):
     if not entry:
         return None
-    busy = entry.get("busy") == "1"
+    busy = _pool_entry_active(entry)
     return {
         "entry": entry,
         "busy": busy,
@@ -1974,72 +2004,135 @@ def _archive_anchor_differs(descriptor, requested_timestamp):
     return abs((requested_dt - anchor_dt).total_seconds()) >= 1.0
 
 
-def _pool_lock(redis_client, session_id):
+def _pool_lock(redis_client, session_id, *, blocking_timeout=5):
     return redis_client.lock(
         TimeshiftRedisKeys.pool_lock(session_id),
         timeout=10,
-        blocking_timeout=5,
+        blocking_timeout=blocking_timeout,
     )
+
+
+def _lock_still_held(lock):
+    """False only when *lock* reports that its lease has run out."""
+    owned = getattr(lock, "owned", None)
+    if owned is None:
+        return True
+    try:
+        return bool(owned())
+    except Exception:
+        return False
+
+
+def _load_pool_profile(profile_id):
+    """Profile row with the relations a slot reservation reads, or None if gone.
+
+    Loaded before the pool lock is taken: reserving a slot reads the account and
+    its server group, and a database lookup must not run while the lock is held.
+    """
+    try:
+        return M3UAccountProfile.objects.select_related(
+            "m3u_account__server_group",
+        ).get(id=int(profile_id))
+    except (M3UAccountProfile.DoesNotExist, TypeError, ValueError):
+        return None
 
 
 def _acquire_idle_pool_session(
     redis_client, session_id, *, user_id=None, handoff=False,
 ):
-    """Re-reserve an idle session's profile slot and mark it busy.
+    """Take a hold on a pooled session; return ``(descriptor, profile, hold)``.
 
-    When *handoff* is True the displaced stream kept its profile reservation;
-    only flip the pool entry back to busy.
+    Every stream holding an entry owns one ``hold:<token>`` field on it, and the
+    entry owns a profile slot exactly while it has a hold. The stream that adds
+    the first hold reserves the slot; later holders share it. So an idle entry
+    always reserves a new slot, whether this is a plain reuse or a handoff after
+    the previous stream already ended.
+
+    When *handoff* is True this request may join an entry whose stream is still
+    running (it is being displaced). Otherwise a running entry is refused.
+    The caller passes the returned *hold* token back when it drops its hold.
     """
     if redis_client is None or not session_id:
         return None
     key = _pool_key(session_id)
     try:
-        with _pool_lock(redis_client, session_id):
+        peek = redis_client.hgetall(key)
+        if not peek or not peek.get("profile_id"):
+            return None
+        if user_id is not None and not _pool_entry_owned_by_user(peek, user_id):
+            return None
+        if _pool_entry_active(peek) and not handoff:
+            return None
+        profile = _load_pool_profile(peek["profile_id"])
+    except Exception as exc:
+        logger.warning("Timeshift pool acquire failed for %s: %s", session_id, exc)
+        return None
+    if profile is None:
+        # The entry's profile row is gone. Drop the entry once nothing holds it.
+        _discard_idle_pool_session(redis_client, session_id)
+        return None
+
+    hold = secrets.token_hex(8)
+    result = None
+    try:
+        with _pool_lock(redis_client, session_id) as lock:
             data = redis_client.hgetall(key)
-            if not data or not data.get("profile_id"):
+            if str(data.get("profile_id") or "") != str(profile.id):
                 return None
             if user_id is not None and not _pool_entry_owned_by_user(data, user_id):
                 return None
-            if data.get("busy") == "1" and not handoff:
+            active = _pool_entry_active(data)
+            if active and not handoff:
                 return None
-            try:
-                profile = M3UAccountProfile.objects.get(id=int(data["profile_id"]))
-            except M3UAccountProfile.DoesNotExist:
-                redis_client.delete(key)
-                return None
-            if not handoff:
+            reserved_here = False
+            if not active:
                 reserved, _count, _reason = reserve_profile_slot(profile, redis_client)
                 if not reserved:
                     return None
-            redis_client.hset(key, mapping={
-                "busy": "1",
-                "last_activity": str(time.time()),
-            })
-            redis_client.expire(key, _POOL_ENTRY_TTL)
-            return dict(data), profile
+                reserved_here = True
+            if not _lock_still_held(lock):
+                # The lease ran out while this ran, so the state read above may
+                # be stale: the stream it showed running can have ended and
+                # freed the slot. Recording a hold on it would leave the hold
+                # without a slot, so back out instead.
+                logger.warning(
+                    "Timeshift pool lock for %s expired before the hold was "
+                    "recorded", session_id,
+                )
+                if reserved_here:
+                    _release_pool_profile_slot(redis_client, profile.id)
+                return None
+            try:
+                pipe = redis_client.pipeline(transaction=True)
+                pipe.hset(key, mapping={
+                    _hold_field(hold): "1",
+                    "last_activity": str(time.time()),
+                })
+                pipe.expire(key, _POOL_ENTRY_TTL)
+                pipe.execute()
+            except Exception:
+                # The reply can be lost after Redis committed, so look before
+                # deciding. A slot freed under a hold that did land would be
+                # taken from another stream, so when unsure keep it reserved.
+                recorded = _hold_recorded(redis_client, key, hold)
+                if recorded is False:
+                    if reserved_here:
+                        _release_pool_profile_slot(redis_client, profile.id)
+                    raise
+                if recorded is None:
+                    logger.error(
+                        "Timeshift hold on %s could not be confirmed, so its "
+                        "profile slot is left reserved", session_id,
+                    )
+                    raise
+                logger.warning(
+                    "Timeshift hold on %s was recorded although Redis reported "
+                    "an error, keeping it", session_id,
+                )
+            result = (dict(data), profile, hold)
     except Exception as exc:
         logger.warning("Timeshift pool acquire failed for %s: %s", session_id, exc)
-    return None
-
-
-def _wait_for_idle_pool_session(
-    redis_client, session_id, *, user_id=None, wait_seconds=_POOL_WAIT_SECONDS,
-    handoff=False,
-):
-    if redis_client is None or not session_id:
-        return None
-    deadline = time.time() + wait_seconds
-    while True:
-        acquired = _acquire_idle_pool_session(
-            redis_client, session_id, user_id=user_id, handoff=handoff,
-        )
-        if acquired is not None:
-            return acquired
-        if not _get_pool_entry(redis_client, session_id):
-            return None
-        if time.time() >= deadline:
-            return None
-        time.sleep(_POOL_POLL_INTERVAL)
+    return result
 
 
 def _create_pool_session(
@@ -2057,16 +2150,29 @@ def _create_pool_session(
     provider_timestamp,
     provider_tz_name=None,
 ):
-    """Register an already-reserved slot for this client session."""
+    """Register an already-reserved slot for this client session.
+
+    The new entry starts with one hold, the creating stream's. Returns that
+    hold's token, or ``None`` when the entry could not be created, in which case
+    the caller still owns the reserved slot and must release it. If Redis
+    errors out and the write cannot be confirmed either way, the entry is
+    treated as created: freeing the slot under an entry that exists would take
+    it from another stream, while keeping it reserved only leaks it.
+    """
     if redis_client is None or not session_id:
-        return False
+        return None
     key = _pool_key(session_id)
     now = str(time.time())
+    hold = secrets.token_hex(8)
+    created = False
     try:
-        with _pool_lock(redis_client, session_id):
+        with _pool_lock(redis_client, session_id) as lock:
             if redis_client.exists(key):
-                return False
-            redis_client.hset(key, mapping={
+                return None
+            if not _lock_still_held(lock):
+                return None
+            pipe = redis_client.pipeline(transaction=True)
+            pipe.hset(key, mapping={
                 "media_id": str(media_id),
                 "user_id": str(user_id),
                 "client_ip": str(client_ip or ""),
@@ -2077,22 +2183,17 @@ def _create_pool_session(
                 "dispatcharr_stream_id": str(dispatcharr_stream_id),
                 "provider_timestamp": str(provider_timestamp),
                 "provider_tz_name": str(provider_tz_name or ""),
-                "busy": "1",
+                _hold_field(hold): "1",
                 "last_activity": now,
             })
-            redis_client.expire(key, _POOL_ENTRY_TTL)
-        try:
-            redis_client.delete(_superseded_pool_key(session_id))
-        except Exception:
-            pass
-        return True
+            pipe.expire(key, _POOL_ENTRY_TTL)
+            pipe.execute()
+            created = True
     except Exception as exc:
         logger.warning("Timeshift pool create failed for %s: %s", session_id, exc)
-        return False
-
-
-def _superseded_pool_key(session_id):
-    return TimeshiftRedisKeys.pool_superseded(session_id)
+        if not created and _hold_recorded(redis_client, key, hold) is not False:
+            created = True
+    return hold if created else None
 
 
 _active_upstream_lock = threading.Lock()
@@ -2132,21 +2233,6 @@ def _close_active_upstream(virtual_channel_id, client_id):
         upstream.close()
     except Exception:
         pass
-
-
-def _force_abandon_busy_pool(redis_client, session_id, profile_id):
-    """Drop a busy pool after a scrub preempt times out.
-
-    The superseded marker prevents the displaced stream's ``release_cb`` from
-    double-releasing the provider profile slot.
-    """
-    if redis_client is None or not session_id:
-        return
-    try:
-        redis_client.setex(_superseded_pool_key(session_id), 120, "1")
-    except Exception as exc:
-        logger.warning("Timeshift supersede mark failed for %s: %s", session_id, exc)
-    _discard_pool_session(redis_client, session_id, profile_id)
 
 
 def _iter_upstream_with_stop(
@@ -2210,46 +2296,127 @@ def _iter_upstream_with_stop(
         yield chunk
 
 
-def _release_pool_session(
-    redis_client, session_id, profile_id, *,
-    mark_pool_idle=True, release_profile=True,
-):
-    if redis_client is None:
-        return
-    superseded = False
+def _release_pool_profile_slot(redis_client, profile_id):
+    """Give one profile slot back.
+
+    Returns whether the counter update landed. A failure is logged and
+    swallowed: callers record the pool change first, so a failure leaks the
+    slot instead of freeing one that another stream still holds.
+    """
+    if profile_id in (None, ""):
+        return False
     try:
-        superseded = bool(redis_client.exists(_superseded_pool_key(session_id)))
-    except Exception:
-        pass
-    if superseded and not release_profile:
-        # Displaced stream after a scrub failover: abandon already released.
-        return
-    if superseded and release_profile:
-        # Replacement stream is ending; stale marker must not block release.
+        released = release_profile_slot(int(profile_id), redis_client)
+    except Exception as exc:
+        logger.warning(
+            "Timeshift slot release failed for profile %s: %s", profile_id, exc
+        )
+        return False
+    if not released:
+        logger.error(
+            "Timeshift slot release for profile %s did not land; the slot may "
+            "stay reserved until restart",
+            profile_id,
+        )
+    return bool(released)
+
+
+def _drop_hold(redis_client, key, field, *, last, discard, lock=None):
+    """Remove one hold field, and on the last hold idle or delete the entry.
+
+    One transaction, so the entry never shows a hold without its idle state.
+    Redis can error out after committing, so a failure is resolved by reading
+    the field back, and the write is retried only while the hold is still
+    there. Returns True once the hold is gone.
+
+    A retry stops if *lock* is no longer owned: another request may already
+    be changing the entry, and a late drop must not rewrite that state.
+    """
+    for _attempt in range(_POOL_RELEASE_ATTEMPTS):
+        if lock is not None and not _lock_still_held(lock):
+            try:
+                if redis_client.hget(key, field) is None:
+                    return True
+            except Exception:
+                pass
+            return False
         try:
-            redis_client.delete(_superseded_pool_key(session_id))
-        except Exception:
-            pass
-    if release_profile and profile_id is not None:
-        try:
-            release_profile_slot(int(profile_id), redis_client)
+            pipe = redis_client.pipeline(transaction=True)
+            if last and discard:
+                pipe.delete(key)
+            else:
+                pipe.hdel(key, field)
+                pipe.hset(key, "last_activity", str(time.time()))
+                if last:
+                    pipe.expire(key, _POOL_IDLE_TTL)
+            pipe.execute()
+            return True
         except Exception as exc:
-            logger.warning(
-                "Timeshift slot release failed for profile %s: %s", profile_id, exc
-            )
-    if not mark_pool_idle or not session_id:
+            try:
+                if redis_client.hget(key, field) is None:
+                    return True
+            except Exception:
+                pass
+            logger.warning("Timeshift hold release attempt failed for %s: %s", key, exc)
+    return False
+
+
+def _release_pool_session(redis_client, session_id, hold, *, discard_if_idle=False):
+    """Drop one stream's hold on a pooled session; the last hold frees the slot.
+
+    Only *hold*, the token this stream was given, is touched. A hold that is
+    already gone (released before, or the entry was discarded and recreated)
+    is ignored, so a repeated or late release can never free a slot that
+    another stream is using. The slot is freed after the hold is recorded as
+    dropped, and under the pool lock so a request that finds the entry idle can
+    reserve it again without waiting on this release.
+
+    With *discard_if_idle* the entry is deleted instead of left idle when this
+    was the last hold, for an attempt that failed and should not be reused.
+    """
+    if redis_client is None or not session_id or not hold:
         return
     key = _pool_key(session_id)
+    field = _hold_field(hold)
     try:
-        with _pool_lock(redis_client, session_id):
-            if redis_client.exists(key):
-                redis_client.hset(key, mapping={
-                    "busy": "0",
-                    "last_activity": str(time.time()),
-                })
-                redis_client.expire(key, _POOL_IDLE_TTL)
+        with _pool_lock(
+            redis_client, session_id,
+            blocking_timeout=_POOL_RELEASE_LOCK_WAIT_SECONDS,
+        ) as lock:
+            data = redis_client.hgetall(key)
+            if field not in data:
+                return
+            if not _lock_still_held(lock):
+                logger.error(
+                    "Timeshift hold on %s was not released because the pool "
+                    "lock expired, so its profile slot stays reserved",
+                    session_id,
+                )
+                return
+            last = _pool_active_streams(data) == 1
+            if not _drop_hold(
+                redis_client, key, field, last=last, discard=discard_if_idle,
+                lock=lock,
+            ):
+                logger.error(
+                    "Timeshift hold on %s could not be released, so its profile "
+                    "slot stays reserved", session_id,
+                )
+                return
+            if last:
+                if not _lock_still_held(lock):
+                    logger.error(
+                        "Timeshift hold on %s was dropped after the pool lock "
+                        "expired, so its profile slot stays reserved",
+                        session_id,
+                    )
+                    return
+                _release_pool_profile_slot(redis_client, data.get("profile_id"))
     except Exception as exc:
-        logger.warning("Timeshift pool release failed for %s: %s", session_id, exc)
+        logger.error(
+            "Timeshift pool release failed for %s, its profile slot may stay "
+            "reserved: %s", session_id, exc,
+        )
 
 
 def _refresh_pool_session_ttl(redis_client, session_id):
@@ -2258,12 +2425,10 @@ def _refresh_pool_session_ttl(redis_client, session_id):
         return
     key = _pool_key(session_id)
     try:
-        if not redis_client.exists(key):
+        fields = redis_client.hkeys(key)
+        if not fields:
             return
-        busy = redis_client.hget(key, "busy")
-        if isinstance(busy, bytes):
-            busy = busy.decode()
-        ttl = _POOL_ENTRY_TTL if str(busy) == "1" else _POOL_IDLE_TTL
+        ttl = _POOL_ENTRY_TTL if _pool_active_streams(fields) else _POOL_IDLE_TTL
         pipe = redis_client.pipeline(transaction=False)
         pipe.hset(key, "last_activity", str(time.time()))
         pipe.expire(key, ttl)
@@ -2291,36 +2456,43 @@ def _refresh_active_session_redis_ttl(
         touch_catchup_session(session_id, redis_client=redis_client)
 
 
-def _discard_pool_session(redis_client, session_id, profile_id):
-    if redis_client is None:
+def _discard_idle_pool_session(redis_client, session_id):
+    """Delete a pool entry only while no stream holds it.
+
+    An idle entry owns no profile slot, so nothing is released. An entry some
+    stream still holds is left alone: its holders release it themselves.
+    """
+    if redis_client is None or not session_id:
         return
-    if profile_id is not None:
-        try:
-            release_profile_slot(int(profile_id), redis_client)
-        except Exception as exc:
-            logger.warning(
-                "Timeshift slot release failed for profile %s: %s", profile_id, exc
-            )
-    if not session_id:
-        return
+    key = _pool_key(session_id)
     try:
-        with _pool_lock(redis_client, session_id):
-            redis_client.delete(_pool_key(session_id))
+        with _pool_lock(redis_client, session_id) as lock:
+            if not _lock_still_held(lock):
+                return
+            if not _pool_entry_active(redis_client.hkeys(key)):
+                redis_client.delete(key)
     except Exception as exc:
-        logger.warning("Timeshift pool discard failed for %s: %s", session_id, exc)
+        logger.warning("Timeshift idle pool discard failed for %s: %s", session_id, exc)
 
 
-def _make_release_once(redis_client, session_id, profile_id):
+def _make_release_once(redis_client, session_id, hold):
+    """Return a callback that drops this stream's hold on the pool exactly once.
+
+    The hold is dropped at most once however many paths reach the callback (a
+    failed attempt, the stream generator, the response-close backup). The guard
+    is locked because those paths can run on different threads. The callback
+    takes ``discard_if_idle`` for a failed attempt, see ``_release_pool_session``.
+    """
     state = {"done": False}
+    state_lock = threading.Lock()
 
-    def _release(*, mark_pool_idle=True, release_profile=True):
-        if state["done"]:
-            return
-        state["done"] = True
+    def _release(*, discard_if_idle=False):
+        with state_lock:
+            if state["done"]:
+                return
+            state["done"] = True
         _release_pool_session(
-            redis_client, session_id, profile_id,
-            mark_pool_idle=mark_pool_idle,
-            release_profile=release_profile,
+            redis_client, session_id, hold, discard_if_idle=discard_if_idle,
         )
 
     return _release
@@ -2351,7 +2523,6 @@ def _allocate_stream_generation(redis_client, virtual_channel_id, client_id):
             redis_client.delete(
                 TimeshiftRedisKeys.client_stop(virtual_channel_id, client_id),
             )
-            redis_client.delete(_superseded_pool_key(client_id))
         except Exception:
             pass
         return generation
@@ -2604,6 +2775,7 @@ def _stream_reused_session(
     session_id,
     descriptor,
     profile,
+    release_cb,
     channel,
     media_id,
     safe_ts,
@@ -2617,13 +2789,17 @@ def _stream_reused_session(
     user,
     debug,
 ):
-    """Stream an idle pooled session that was just re-reserved for this request."""
+    """Stream a pooled session this request just took a hold on.
+
+    *release_cb* drops that hold. A streaming response drops it when the stream
+    ends; for any other outcome, including ``None`` when the pooled account no
+    longer exists, and for an exception, the caller drops it.
+    """
     try:
         m3u_account = M3UAccount.objects.select_related("user_agent").get(
             id=int(descriptor["account_id"])
         )
     except (M3UAccount.DoesNotExist, ValueError, TypeError):
-        _discard_pool_session(redis_client, session_id, profile.id)
         return None
 
     # Serve the requested position, not the pool entry's original anchor.
@@ -2667,7 +2843,6 @@ def _stream_reused_session(
         keep_archive=keep_archive,
     )
 
-    release_cb = _make_release_once(redis_client, session_id, profile.id)
     raw_stream_id = descriptor.get("dispatcharr_stream_id")
     if isinstance(raw_stream_id, bytes):
         raw_stream_id = raw_stream_id.decode()
@@ -2678,43 +2853,29 @@ def _stream_reused_session(
         except (TypeError, ValueError):
             stats_stream_id = None
 
-    try:
-        response = _attempt_timeshift_stream(
-            m3u_account=m3u_account,
-            profile=profile,
-            stream_id_value=descriptor["stream_id"],
-            provider_timestamp=provider_timestamp,
-            provider_tz_name=provider_tz_name,
-            duration_minutes=duration_minutes,
-            channel=channel,
-            safe_ts=safe_ts,
-            timestamp=timestamp,
-            client_id=client_id,
-            client_ip=client_ip,
-            client_user_agent=client_user_agent,
-            range_header=range_header,
-            channel_logo_id=channel_logo_id,
-            user=user,
-            redis_client=redis_client,
-            debug=debug,
-            release_cb=release_cb,
-            pool_session_id=session_id,
-            stats_stream_id=stats_stream_id,
-            final_url=final_url,
-        )
-    except Exception:
-        _discard_pool_session(redis_client, session_id, profile.id)
-        raise
-
-    if response.status_code < 400:
-        return response
-
-    if getattr(response, "timeshift_passthrough", False) is True:
-        release_cb()
-        return response
-
-    _discard_pool_session(redis_client, session_id, profile.id)
-    return response
+    return _attempt_timeshift_stream(
+        m3u_account=m3u_account,
+        profile=profile,
+        stream_id_value=descriptor["stream_id"],
+        provider_timestamp=provider_timestamp,
+        provider_tz_name=provider_tz_name,
+        duration_minutes=duration_minutes,
+        channel=channel,
+        safe_ts=safe_ts,
+        timestamp=timestamp,
+        client_id=client_id,
+        client_ip=client_ip,
+        client_user_agent=client_user_agent,
+        range_header=range_header,
+        channel_logo_id=channel_logo_id,
+        user=user,
+        redis_client=redis_client,
+        debug=debug,
+        release_cb=release_cb,
+        pool_session_id=session_id,
+        stats_stream_id=stats_stream_id,
+        final_url=final_url,
+    )
 
 
 class _SlotReleasingStream:
@@ -2915,7 +3076,10 @@ def _open_upstream(url, user_agent, range_header, *, allow_redirects=True):
     mint a new provider timeshift lock/token.
     """
     # identity: raw peek bytes are not gzip-transparent.
-    headers = {"Accept-Encoding": "identity"}
+    headers = {
+        "Accept": ACCEPT_MPEGTS,
+        "Accept-Encoding": "identity",
+    }
     if user_agent:
         headers["User-Agent"] = user_agent
     if range_header:
@@ -2996,8 +3160,9 @@ def _stream_from_provider(
     pattern as VOD) so Range reconnects do not mint a new portal token.
 
     Sets ``timeshift_decisive`` on auth/ban-class failures (401/403/406) so the
-    failover loop skips the rest of that account's streams. ``release_cb`` frees
-    the provider slot when the streaming response is closed.
+    failover loop skips the rest of that account's streams. ``release_cb`` drops
+    this request's hold when the streaming response is closed; the provider slot
+    is freed only when the last hold on the pool ends.
     """
     chunk_size = max(ConfigHelper.chunk_size(), 262144)
     if release_cb is None:
@@ -3205,10 +3370,7 @@ def _stream_from_provider(
 
     session_closed = {"done": False}
 
-    def _finish_session(
-        *, close_upstream=False, release_slot=True,
-        mark_pool_idle=True, release_profile=True,
-    ):
+    def _finish_session(*, close_upstream=False):
         if session_closed["done"]:
             return
         session_closed["done"] = True
@@ -3218,11 +3380,10 @@ def _stream_from_provider(
                 upstream.close()
             except Exception:
                 pass
-        if release_slot:
-            release_cb(
-                mark_pool_idle=mark_pool_idle,
-                release_profile=release_profile,
-            )
+        # Drops only this stream's hold on the pool. Whether the profile slot
+        # is freed is decided by the pool's hold count, not by whether a
+        # replacement stream took over.
+        release_cb()
 
     def stream_generator():
         last_heartbeat = time.time()
@@ -3335,14 +3496,9 @@ def _stream_from_provider(
                     _schedule_stats_disconnect_grace(
                         redis_client, stats_channel_id, client_id,
                     )
-                _finish_session(close_upstream=True, mark_pool_idle=True)
-            else:
-                # Seek handoff: replacement stream keeps pool busy and profile slot.
-                _finish_session(
-                    close_upstream=True,
-                    mark_pool_idle=False,
-                    release_profile=False,
-                )
+            # A replacement stream (seek handoff) holds the pool too, so this
+            # release leaves the profile slot with it.
+            _finish_session(close_upstream=True)
 
     def _finish_session_backup():
         _finish_session(close_upstream=True)

@@ -79,8 +79,12 @@ vi.mock('../../../utils/tables/ChannelsTableUtils.js', () => ({
 // ── Child component mocks ──────────────────────────────────────────────────────
 vi.mock('../CustomTable', () => ({
   CustomTable: () => <div data-testid="custom-table" />,
+}));
+
+vi.mock('../CustomTable/useTable', () => ({
   useTable: vi.fn(),
 }));
+
 vi.mock('../ChannelsTable/ChannelsTableOnboarding', () => ({
   default: ({ editChannel }) => (
     <div data-testid="onboarding">
@@ -433,7 +437,7 @@ import useVideoStore from '../../../store/useVideoStore';
 import useOutputProfilesStore from '../../../store/outputProfiles';
 import useWarningsStore from '../../../store/warnings';
 import useBrowserStorage from '../../../hooks/useBrowserStorage';
-import { useTable } from '../CustomTable';
+import { useTable } from '../CustomTable/useTable';
 import {
   deleteChannel,
   deleteChannels,
@@ -490,7 +494,11 @@ const setupMocks = ({
   epgs = {},
   hasUnassignedEPGChannels = false,
   tableOverrides = {},
+  sorting = [],
+  pagination = { pageIndex: 0, pageSize: 25 },
+  setPagination = vi.fn(),
   setSorting = vi.fn(),
+  setAllQueryIds = vi.fn(),
 } = {}) => {
   vi.mocked(useChannelsTableStore).mockImplementation((sel) =>
     sel({
@@ -498,14 +506,14 @@ const setupMocks = ({
       pageCount,
       totalCount,
       allQueryIds,
-      pagination: { pageIndex: 0, pageSize: 25 },
-      sorting: [],
+      pagination,
+      sorting,
       hasUnassignedEPGChannels,
       setSelectedChannelIds: vi.fn(),
       setExpandedChannelId: vi.fn(),
-      setPagination: vi.fn(),
-       setSorting,
-      setAllQueryIds: vi.fn(),
+      setPagination,
+      setSorting,
+      setAllQueryIds,
     })
   );
   vi.mocked(useChannelsTableStore).getState.mockReturnValue({
@@ -1354,6 +1362,103 @@ describe('ChannelsTable', () => {
         expandedRowRenderer({ row: { id: '1', original: channel } })
       );
       expect(getByTestId('channel-table-streams')).toBeInTheDocument();
+    });
+  });
+
+  // ── group_order rank refresh ───────────────────────────────────────────────
+
+  describe('group_order rank refresh', () => {
+    it('forces a fresh fetch even when an identical group_order fetch is in flight', async () => {
+      let resolveFirstQuery;
+      let resolveFirstIds;
+      const firstQuery = new Promise((r) => {
+        resolveFirstQuery = r;
+      });
+      const firstIds = new Promise((r) => {
+        resolveFirstIds = r;
+      });
+
+      vi.mocked(queryChannels)
+        .mockReturnValueOnce(firstQuery)
+        .mockResolvedValue(undefined);
+      vi.mocked(getAllChannelIds)
+        .mockReturnValueOnce(firstIds)
+        .mockResolvedValue([2, 1]);
+
+      const setAllQueryIds = vi.fn();
+      const sorting = [{ id: 'channel_group', desc: false }];
+      const pagination = { pageIndex: 0, pageSize: 25 };
+
+      setupMocks({
+        sorting,
+        pagination,
+        setAllQueryIds,
+        channelGroups: {
+          1: { id: 1, name: 'A', sort_order: 0, hasChannels: true },
+          2: { id: 2, name: 'B', sort_order: 1, hasChannels: true },
+        },
+      });
+      const view = render(<ChannelsTable />);
+      expect(capturedTableOptions.enableDragDrop).toBe(false);
+      await waitFor(() => expect(queryChannels).toHaveBeenCalledTimes(1));
+
+      // While the first fetch is still pending, group ranks change.
+      setupMocks({
+        sorting,
+        pagination,
+        setAllQueryIds,
+        channelGroups: {
+          1: { id: 1, name: 'A', sort_order: 1, hasChannels: true },
+          2: { id: 2, name: 'B', sort_order: 0, hasChannels: true },
+        },
+      });
+      view.rerender(<ChannelsTable />);
+
+      await waitFor(() => expect(queryChannels).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(setAllQueryIds).toHaveBeenCalledWith([2, 1]));
+
+      // Resolving the superseded first request must not overwrite allRowIds.
+      resolveFirstQuery(undefined);
+      resolveFirstIds([1, 2]);
+      await Promise.resolve();
+      expect(setAllQueryIds).not.toHaveBeenCalledWith([1, 2]);
+      expect(setAllQueryIds).toHaveBeenLastCalledWith([2, 1]);
+    });
+
+    it('resets pagination to page 1 when group ranks change on a later page', async () => {
+      const setPagination = vi.fn();
+      const sorting = [{ id: 'channel_group', desc: false }];
+      const pagination = { pageIndex: 2, pageSize: 25 };
+
+      setupMocks({
+        sorting,
+        pagination,
+        setPagination,
+        channelGroups: {
+          1: { id: 1, name: 'A', sort_order: 0, hasChannels: true },
+          2: { id: 2, name: 'B', sort_order: 1, hasChannels: true },
+        },
+      });
+      const view = render(<ChannelsTable />);
+      await waitFor(() => expect(queryChannels).toHaveBeenCalledTimes(1));
+
+      setupMocks({
+        sorting,
+        pagination,
+        setPagination,
+        channelGroups: {
+          1: { id: 1, name: 'A', sort_order: 1, hasChannels: true },
+          2: { id: 2, name: 'B', sort_order: 0, hasChannels: true },
+        },
+      });
+      view.rerender(<ChannelsTable />);
+
+      await waitFor(() =>
+        expect(setPagination).toHaveBeenCalledWith({
+          pageIndex: 0,
+          pageSize: 25,
+        })
+      );
     });
   });
 });

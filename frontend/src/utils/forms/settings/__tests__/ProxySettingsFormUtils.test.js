@@ -58,11 +58,14 @@ describe('ProxySettingsFormUtils', () => {
       expect(result).toEqual({
         buffering_timeout: 15,
         buffering_speed: 1.0,
+        advanced_stream_analysis: true,
         redis_chunk_ttl: 60,
         channel_shutdown_delay: 0,
         channel_init_grace_period: 60,
         channel_client_wait_period: 5,
-        new_client_behind_seconds: 5,
+        new_client_behind_seconds: 6,
+        init_min_buffer_seconds: 2,
+        init_buffer_max_wait_seconds: 3,
         stream_startup_timeout: 8,
         connection_timeout: 10,
         validate_redirect_urls: true,
@@ -83,12 +86,13 @@ describe('ProxySettingsFormUtils', () => {
       const result = ProxySettingsFormUtils.getProxySettingDefaults();
 
       expect(typeof result.buffering_timeout).toBe('number');
-      expect(typeof result.buffering_speed).toBe('number');
       expect(typeof result.redis_chunk_ttl).toBe('number');
       expect(typeof result.channel_shutdown_delay).toBe('number');
       expect(typeof result.channel_init_grace_period).toBe('number');
       expect(typeof result.channel_client_wait_period).toBe('number');
       expect(typeof result.new_client_behind_seconds).toBe('number');
+      expect(typeof result.init_min_buffer_seconds).toBe('number');
+      expect(typeof result.init_buffer_max_wait_seconds).toBe('number');
       expect(typeof result.stream_startup_timeout).toBe('number');
       expect(typeof result.connection_timeout).toBe('number');
       expect(typeof result.validate_redirect_urls).toBe('boolean');

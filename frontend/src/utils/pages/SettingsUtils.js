@@ -16,6 +16,8 @@ export const rehashStreams = async () => {
   return await API.rehashStreams();
 };
 
+export const HDHR_TUNER_COUNT_MAX = 99;
+
 /**
  * Per-group field definitions. One source of truth for parse, diff, and save.
  *
@@ -33,6 +35,16 @@ const GROUP_CONFIG = {
       hdhr_output_profile_id: { type: 'id' },
       // mpegts/fmp4/hls pin a format; "system" inherits Default Output Format.
       hdhr_output_format: { type: 'string', default: 'mpegts' },
+      // 0 and other non-positive values mean Auto: the count is calculated
+      // from the M3U profiles and custom streams.
+      hdhr_tuner_count: {
+        type: 'int',
+        default: 0,
+        parse: (value) => {
+          const parsed = toIntOr(value, 0);
+          return parsed > 0 ? Math.min(parsed, HDHR_TUNER_COUNT_MAX) : 0;
+        },
+      },
     },
   },
   epg_settings: {

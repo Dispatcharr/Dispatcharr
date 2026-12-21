@@ -13,6 +13,7 @@ from apps.proxy.live_proxy.services.channel_service import ChannelService
 
 
 CHANNEL_ID = "00000000-0000-0000-0000-000000000099"
+PREVIEW_WORKER_ID = "a" * 64 + ".p74"
 
 
 def _configure_ownership_pipeline(
@@ -88,6 +89,50 @@ class ChannelTeardownAvailabilityTests(TestCase):
         self.assertTrue(ChannelService.cancel_pending_shutdown(CHANNEL_ID))
         redis.delete.assert_any_call(RedisKeys.last_client_disconnect(CHANNEL_ID))
 
+    def _active_channel_in_grace(self, mock_get_instance):
+        redis = MagicMock()
+        redis.exists.return_value = True
+        redis.get.return_value = None
+        redis.hget.return_value = ChannelState.ACTIVE.encode()
+        mock_get_instance.return_value = _mock_proxy_server(redis)
+        return redis
+
+    @patch("apps.channels.models.Channel.objects")
+    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
+    def test_cancel_pending_shutdown_recovers_slot_for_a_channel(
+        self, mock_get_instance, mock_channel_objects
+    ):
+        redis = self._active_channel_in_grace(mock_get_instance)
+        channel = MagicMock()
+        channel.id = 7
+        channel.get_stream.return_value = (11, 3, None, True)
+        mock_channel_objects.filter.return_value.first.return_value = channel
+
+        self.assertTrue(ChannelService.cancel_pending_shutdown(CHANNEL_ID))
+
+        mock_channel_objects.filter.assert_called_once_with(uuid=CHANNEL_ID)
+        channel.get_stream.assert_called_once_with()
+        redis.hset.assert_any_call(
+            RedisKeys.channel_metadata(CHANNEL_ID),
+            mapping={
+                ChannelMetadataField.STREAM_ID: "11",
+                ChannelMetadataField.M3U_PROFILE: "3",
+            },
+        )
+
+    @patch("apps.channels.models.Channel.objects")
+    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
+    def test_cancel_pending_shutdown_for_stream_preview_skips_channel_lookup(
+        self, mock_get_instance, mock_channel_objects
+    ):
+        redis = self._active_channel_in_grace(mock_get_instance)
+
+        self.assertTrue(ChannelService.cancel_pending_shutdown(PREVIEW_WORKER_ID))
+
+        redis.delete.assert_any_call(RedisKeys.last_client_disconnect(PREVIEW_WORKER_ID))
+        mock_channel_objects.filter.assert_not_called()
+        redis.hset.assert_not_called()
+
     @patch("apps.proxy.live_proxy.services.channel_service.ConfigHelper.channel_shutdown_delay")
     @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
     def test_cancel_pending_shutdown_skips_during_active_stop(self, mock_get_instance, mock_delay):
@@ -147,6 +192,27 @@ class ClientManagerAddClientTests(TestCase):
         mapping = redis.hset.call_args[1]["mapping"]
         self.assertEqual(mapping["ip_address"], "10.0.2.163")
         self.assertEqual(mapping["user_agent"], "VLC/3.0.21")
+
+    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
+    @patch("apps.proxy.live_proxy.client_manager.send_websocket_update")
+    def test_add_client_rejoins_stream_preview_during_shutdown_delay(
+        self, _mock_ws, mock_get_instance
+    ):
+        from apps.proxy.live_proxy.client_manager import ClientManager
+
+        redis = MagicMock()
+        redis.exists.return_value = True
+        redis.get.return_value = None
+        redis.hget.return_value = ChannelState.ACTIVE.encode()
+        mock_get_instance.return_value = _mock_proxy_server(redis)
+        cm = ClientManager(PREVIEW_WORKER_ID, redis_client=redis, worker_id="worker-1")
+        self.addCleanup(cm.stop)
+        cm.proxy_server = MagicMock()
+
+        result = cm.add_client("client-1", "10.0.2.163")
+
+        self.assertEqual(result, 1)
+        redis.delete.assert_any_call(RedisKeys.last_client_disconnect(PREVIEW_WORKER_ID))
 
 
 class LocalStreamActivityTests(TestCase):
@@ -378,11 +444,11 @@ class StopChannelTeardownTests(TestCase):
         server.release_ownership = MagicMock()
         return server
 
-    @patch.object(ProxyServer, "_spawn_channel_stop_event")
+    @patch.object(ProxyServer, "_log_channel_stop_event")
     @patch.object(ProxyServer, "_clean_redis_keys")
     @patch.object(ProxyServer, "_stop_local_stream_activity")
     def test_stop_channel_cleans_redis_before_blocking_local_stop(
-        self, mock_stop_local, mock_clean_redis, mock_spawn_event
+        self, mock_stop_local, mock_clean_redis, mock_stop_event
     ):
         server = self._make_server()
         call_order = []
@@ -399,13 +465,13 @@ class StopChannelTeardownTests(TestCase):
         server.stop_channel(CHANNEL_ID)
 
         self.assertEqual(call_order, ["redis", "local"])
-        mock_spawn_event.assert_called_once_with(None)
+        mock_stop_event.assert_called_once_with(None)
 
-    @patch.object(ProxyServer, "_spawn_channel_stop_event")
+    @patch.object(ProxyServer, "_log_channel_stop_event")
     @patch.object(ProxyServer, "_clean_redis_keys")
     @patch.object(ProxyServer, "_stop_local_stream_activity", side_effect=RuntimeError("boom"))
     def test_stop_channel_cleans_redis_in_finally_when_local_stop_fails(
-        self, mock_stop_local, mock_clean_redis, mock_spawn_event
+        self, mock_stop_local, mock_clean_redis, mock_stop_event
     ):
         server = self._make_server()
 
@@ -413,14 +479,14 @@ class StopChannelTeardownTests(TestCase):
 
         self.assertFalse(result)
         mock_clean_redis.assert_called_once_with(CHANNEL_ID)
-        mock_spawn_event.assert_not_called()
+        mock_stop_event.assert_not_called()
         self.assertNotIn(CHANNEL_ID, server._stopping_channels)
 
-    @patch.object(ProxyServer, "_spawn_channel_stop_event")
+    @patch.object(ProxyServer, "_log_channel_stop_event")
     @patch.object(ProxyServer, "_clean_redis_keys")
     @patch.object(ProxyServer, "_stop_local_stream_activity")
     def test_stop_channel_owner_releases_after_redis_cleanup(
-        self, mock_stop_local, mock_clean_redis, mock_spawn_event
+        self, mock_stop_local, mock_clean_redis, mock_stop_event
     ):
         server = self._make_server()
         server.am_i_owner.return_value = True
@@ -445,7 +511,7 @@ class StopChannelTeardownTests(TestCase):
 
         self.assertEqual(call_order, ["redis", "release", "local"])
         server._collect_channel_stop_event_data.assert_called_once_with(CHANNEL_ID)
-        mock_spawn_event.assert_called_once_with(stop_data)
+        mock_stop_event.assert_called_once_with(stop_data)
 
 
 class CleanRedisKeysOrderTests(TestCase):
@@ -819,8 +885,13 @@ class PromoteChannelWhenBufferReadyTests(TestCase):
             return_value=proxy_server,
         ), proxy_server
 
-    @patch("apps.proxy.live_proxy.services.channel_service.ConfigHelper.initial_behind_chunks", return_value=4)
-    def test_buffer_ready_with_clients_becomes_active(self, _mock_chunks):
+    @patch(
+        "apps.proxy.live_proxy.init_buffer.ConfigHelper.advanced_stream_analysis",
+        return_value=False,
+    )
+    @patch("apps.proxy.live_proxy.init_buffer.ConfigHelper.initial_behind_chunks", return_value=4)
+    def test_buffer_ready_with_clients_becomes_active(self, _mock_chunks, _mock_advanced_stream_analysis):
+        # Chunk-count gate path (Advanced stream analysis off).
         redis = MagicMock()
         redis.hget.return_value = ChannelState.CONNECTING.encode()
         redis.get.return_value = b"4"
@@ -836,8 +907,13 @@ class PromoteChannelWhenBufferReadyTests(TestCase):
         self.assertEqual(args[1], ChannelState.ACTIVE)
         self.assertEqual(args[2]["clients_at_activation"], "2")
 
-    @patch("apps.proxy.live_proxy.services.channel_service.ConfigHelper.initial_behind_chunks", return_value=4)
-    def test_buffer_ready_without_clients_becomes_waiting(self, _mock_chunks):
+    @patch(
+        "apps.proxy.live_proxy.init_buffer.ConfigHelper.advanced_stream_analysis",
+        return_value=False,
+    )
+    @patch("apps.proxy.live_proxy.init_buffer.ConfigHelper.initial_behind_chunks", return_value=4)
+    def test_buffer_ready_without_clients_becomes_waiting(self, _mock_chunks, _mock_advanced_stream_analysis):
+        # Chunk-count gate path (Advanced stream analysis off).
         redis = MagicMock()
         redis.hget.return_value = ChannelState.CONNECTING.encode()
         redis.get.return_value = b"5"
@@ -857,8 +933,13 @@ class PromoteChannelWhenBufferReadyTests(TestCase):
             },
         )
 
-    @patch("apps.proxy.live_proxy.services.channel_service.ConfigHelper.initial_behind_chunks", return_value=4)
-    def test_buffer_not_ready_does_not_promote(self, _mock_chunks):
+    @patch(
+        "apps.proxy.live_proxy.init_buffer.ConfigHelper.advanced_stream_analysis",
+        return_value=False,
+    )
+    @patch("apps.proxy.live_proxy.init_buffer.ConfigHelper.initial_behind_chunks", return_value=4)
+    def test_buffer_not_ready_does_not_promote(self, _mock_chunks, _mock_advanced_stream_analysis):
+        # Chunk-count gate path (Advanced stream analysis off).
         redis = MagicMock()
         redis.hget.return_value = ChannelState.CONNECTING.encode()
         redis.get.return_value = b"2"
@@ -869,6 +950,92 @@ class PromoteChannelWhenBufferReadyTests(TestCase):
 
         self.assertIsNone(result)
         proxy_server.update_channel_state.assert_not_called()
+
+    @staticmethod
+    def _init_status(ready, buffer_index=7):
+        from apps.proxy.live_proxy.init_buffer import InitBufferStatus
+
+        return InitBufferStatus(
+            ready=ready,
+            advanced_stream_analysis=True,
+            buffer_index=buffer_index,
+            media_depth=6.0 if ready else 1.0,
+            behind_seconds=6.0,
+            min_seconds=2.0,
+            max_wait_seconds=3.0,
+        )
+
+    def test_ready_init_status_skips_a_second_readiness_pass(self):
+        redis = MagicMock()
+        redis.hget.return_value = ChannelState.CONNECTING.encode()
+        redis.scard.return_value = 1
+
+        ctx, proxy_server = self._mock_proxy(redis)
+        with ctx, patch(
+            "apps.proxy.live_proxy.init_buffer.channel_init_buffer_ready"
+        ) as readiness:
+            result = ChannelService.promote_channel_when_buffer_ready(
+                CHANNEL_ID, init_status=self._init_status(True)
+            )
+
+        self.assertEqual(result, ChannelState.ACTIVE)
+        readiness.assert_not_called()
+        extra = proxy_server.update_channel_state.call_args[0][2]
+        # The chunk count recorded comes from the caller's status.
+        self.assertEqual(extra[ChannelMetadataField.BUFFER_CHUNKS], "7")
+        self.assertEqual(extra["clients_at_activation"], "1")
+
+    def test_not_ready_init_status_is_checked_again(self):
+        redis = MagicMock()
+        redis.hget.return_value = ChannelState.CONNECTING.encode()
+        redis.scard.return_value = 0
+
+        ctx, proxy_server = self._mock_proxy(redis)
+        with ctx, patch(
+            "apps.proxy.live_proxy.init_buffer.channel_init_buffer_ready",
+            return_value=(True, self._init_status(True, buffer_index=9)),
+        ) as readiness:
+            result = ChannelService.promote_channel_when_buffer_ready(
+                CHANNEL_ID, init_status=self._init_status(False)
+            )
+
+        self.assertEqual(result, ChannelState.WAITING_FOR_CLIENTS)
+        readiness.assert_called_once()
+        extra = proxy_server.update_channel_state.call_args[0][2]
+        self.assertEqual(extra[ChannelMetadataField.BUFFER_CHUNKS], "9")
+
+    def test_not_ready_init_status_stays_unpromoted_when_still_not_ready(self):
+        redis = MagicMock()
+        redis.hget.return_value = ChannelState.CONNECTING.encode()
+
+        ctx, proxy_server = self._mock_proxy(redis)
+        with ctx, patch(
+            "apps.proxy.live_proxy.init_buffer.channel_init_buffer_ready",
+            return_value=(False, self._init_status(False)),
+        ):
+            result = ChannelService.promote_channel_when_buffer_ready(
+                CHANNEL_ID, init_status=self._init_status(False)
+            )
+
+        self.assertIsNone(result)
+        proxy_server.update_channel_state.assert_not_called()
+
+    def test_owner_stream_manager_supplies_the_frozen_advanced_stream_analysis_flag(self):
+        """Without a status, the local manager's frozen flag drives the readiness check."""
+        redis = MagicMock()
+        redis.hget.return_value = ChannelState.CONNECTING.encode()
+        manager = MagicMock()
+        manager.advanced_stream_analysis = True
+
+        ctx, proxy_server = self._mock_proxy(redis)
+        proxy_server.stream_managers = {CHANNEL_ID: manager}
+        with ctx, patch(
+            "apps.proxy.live_proxy.init_buffer.channel_init_buffer_ready",
+            return_value=(False, self._init_status(False)),
+        ) as readiness:
+            ChannelService.promote_channel_when_buffer_ready(CHANNEL_ID)
+
+        self.assertIs(readiness.call_args.kwargs["stream_manager"], manager)
 
     def test_waiting_for_clients_with_clients_becomes_active(self):
         redis = MagicMock()

@@ -51,7 +51,12 @@ def _seed_pool_session(
     client_user_agent="test-agent",
     provider_tz_name="Europe/Brussels",
 ):
-    views._create_pool_session(
+    """Create a pool entry and return the hold token of its creating stream.
+
+    *busy* says whether a stream holds the entry: ``"1"`` keeps the creating
+    stream's hold, ``"0"`` drops it so the entry is idle with no hold.
+    """
+    hold = views._create_pool_session(
         redis,
         session_id=session_id,
         media_id=media_id,
@@ -67,8 +72,42 @@ def _seed_pool_session(
     )
     if serving_range is not None:
         redis.hset(TimeshiftRedisKeys.pool(session_id), "serving_range", serving_range)
-    if busy is not None:
-        redis.hset(TimeshiftRedisKeys.pool(session_id), "busy", busy)
+    if busy is not None and str(busy) != "1":
+        redis.hdel(TimeshiftRedisKeys.pool(session_id), views._hold_field(hold))
+    return hold
+
+
+def _pool_holds(redis, session_id=TEST_SESSION_ID):
+    """Number of streams holding the pool entry."""
+    return views._pool_active_streams(
+        redis.hgetall(TimeshiftRedisKeys.pool(session_id)),
+    )
+
+
+def _add_hold(redis, session_id=TEST_SESSION_ID, hold="joiner"):
+    """Add another stream's hold to an entry, as a handoff request joining it."""
+    redis.hset(TimeshiftRedisKeys.pool(session_id), views._hold_field(hold), "1")
+    return hold
+
+
+def _release_all_holds(redis, session_id=TEST_SESSION_ID):
+    """Release every hold on an entry through the real release path."""
+    for field in redis.hkeys(TimeshiftRedisKeys.pool(session_id)):
+        if views._is_hold_field(field):
+            views._release_pool_session(
+                redis, session_id, field[len(views._HOLD_FIELD_PREFIX):],
+            )
+
+
+def _set_pool_idle(redis, pool_key, **fields):
+    """Make the entry at *pool_key* an idle one, creating it if needed.
+
+    Drops every hold, then sets *fields* (``last_activity`` defaults to a fixed
+    value so the entry always exists).
+    """
+    for field in [f for f in redis.hkeys(pool_key) if views._is_hold_field(f)]:
+        redis.hdel(pool_key, field)
+    redis.hset(pool_key, mapping={"last_activity": "1.0", **fields})
 
 
 class FindTsSyncTests(TestCase):
@@ -709,6 +748,10 @@ class _FakeRedis:
         hash_value = self.store.get(key)
         return hash_value.get(field) if isinstance(hash_value, dict) else None
 
+    def hkeys(self, key):
+        hash_value = self.store.get(key)
+        return list(hash_value) if isinstance(hash_value, dict) else []
+
     def hdel(self, key, *fields):
         hash_value = self.store.get(key)
         if not isinstance(hash_value, dict):
@@ -773,6 +816,9 @@ class _FakeRedisLock:
 
     def __exit__(self, *exc):
         return False
+
+    def owned(self):
+        return True
 
 
 class _FakeRedisPipeline:
@@ -1629,22 +1675,196 @@ class TimeshiftPoolReleaseTests(TestCase):
     def _pool_key(self):
         return f"timeshift:pool:{self.session_id}"
 
+    def _seed(self, **kwargs):
+        return _seed_pool_session(self.redis, session_id=self.session_id, **kwargs)
+
     def test_release_callback_frees_slot_exactly_once(self):
-        _seed_pool_session(self.redis, session_id=self.session_id)
-        release = views._make_release_once(self.redis, self.session_id, 31)
+        hold = self._seed()
+        release = views._make_release_once(self.redis, self.session_id, hold)
         with patch.object(views, "release_profile_slot") as release_mock:
             release()
             release()
         release_mock.assert_called_once_with(31, self.redis)
-        self.assertEqual(self.redis.hget(self._pool_key(), "busy"), "0")
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 0)
         self.assertTrue(self.redis.exists(self._pool_key()))
 
-    def test_discard_frees_slot_and_removes_entry(self):
-        _seed_pool_session(self.redis, session_id=self.session_id)
+    def test_release_keeps_slot_while_another_stream_holds_the_pool(self):
+        hold = self._seed()
+        _add_hold(self.redis, self.session_id)
+        release = views._make_release_once(self.redis, self.session_id, hold)
         with patch.object(views, "release_profile_slot") as release_mock:
-            views._discard_pool_session(self.redis, self.session_id, 31)
+            release()
+        release_mock.assert_not_called()
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 1)
+
+    def test_last_release_frees_slot_and_marks_pool_idle(self):
+        hold = self._seed()
+        other = _add_hold(self.redis, self.session_id)
+        first = views._make_release_once(self.redis, self.session_id, hold)
+        second = views._make_release_once(self.redis, self.session_id, other)
+        with patch.object(views, "release_profile_slot") as release_mock:
+            first()
+            second()
+        release_mock.assert_called_once_with(31, self.redis)
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 0)
+        self.assertEqual(self.redis.ttl[self._pool_key()], views._POOL_IDLE_TTL)
+
+    def test_release_with_a_token_from_a_previous_entry_does_nothing(self):
+        """A stream that outlived its entry must not drop another stream's hold
+        on the entry that replaced it."""
+        old_hold = self._seed()
+        with patch.object(views, "release_profile_slot"):
+            views._make_release_once(self.redis, self.session_id, old_hold)(
+                discard_if_idle=True,
+            )
+        self.assertFalse(self.redis.exists(self._pool_key()))
+        new_hold = self._seed()
+        self.assertNotEqual(old_hold, new_hold)
+        late_release = views._make_release_once(self.redis, self.session_id, old_hold)
+        with patch.object(views, "release_profile_slot") as release_mock:
+            late_release()
+        release_mock.assert_not_called()
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 1)
+
+    def test_release_of_missing_entry_is_noop(self):
+        release = views._make_release_once(self.redis, self.session_id, "gone")
+        with patch.object(views, "release_profile_slot") as release_mock:
+            release()
+        release_mock.assert_not_called()
+
+    def test_release_of_idle_entry_does_not_free_a_slot(self):
+        """A second drop after the pool is idle must not take another slot."""
+        hold = self._seed(busy="0")
+        release = views._make_release_once(self.redis, self.session_id, hold)
+        with patch.object(views, "release_profile_slot") as release_mock:
+            release()
+        release_mock.assert_not_called()
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 0)
+
+    def test_failed_slot_release_leaves_the_pool_idle(self):
+        """The hold is dropped before the slot is freed, so a release that does
+        not land leaks that slot rather than freeing a second one later."""
+        hold = self._seed()
+        release = views._make_release_once(self.redis, self.session_id, hold)
+        with patch.object(views, "release_profile_slot", return_value=False):
+            release()
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 0)
+        again = views._make_release_once(self.redis, self.session_id, hold)
+        with patch.object(views, "release_profile_slot") as release_mock:
+            again()
+        release_mock.assert_not_called()
+
+    def test_discard_if_idle_deletes_the_entry_on_the_last_hold(self):
+        hold = self._seed()
+        release = views._make_release_once(self.redis, self.session_id, hold)
+        with patch.object(views, "release_profile_slot") as release_mock:
+            release(discard_if_idle=True)
         release_mock.assert_called_once_with(31, self.redis)
         self.assertFalse(self.redis.exists(self._pool_key()))
+
+    def test_discard_if_idle_keeps_the_entry_while_another_stream_holds_it(self):
+        """A failed attempt must not free a slot, or delete an entry, that a
+        sibling stream on the same session still uses."""
+        hold = self._seed()
+        _add_hold(self.redis, self.session_id)
+        release = views._make_release_once(self.redis, self.session_id, hold)
+        with patch.object(views, "release_profile_slot") as release_mock:
+            release(discard_if_idle=True)
+        release_mock.assert_not_called()
+        self.assertTrue(self.redis.exists(self._pool_key()))
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 1)
+
+    def test_lost_transaction_reply_does_not_release_twice(self):
+        """Redis commits the hold removal but the reply is lost: the release is
+        recognised as done and neither retried nor skipped."""
+        hold = self._seed()
+        committed = _FakeRedisPipeline.execute
+
+        def commit_then_lose_reply(pipe):
+            committed(pipe)
+            raise ConnectionError("reply lost")
+
+        release = views._make_release_once(self.redis, self.session_id, hold)
+        with patch.object(_FakeRedisPipeline, "execute", commit_then_lose_reply), \
+             patch.object(views, "release_profile_slot") as release_mock:
+            release()
+        release_mock.assert_called_once_with(31, self.redis)
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 0)
+
+    def test_release_retries_a_transaction_that_never_committed(self):
+        hold = self._seed()
+        committed = _FakeRedisPipeline.execute
+        attempts = []
+
+        def fail_first(pipe):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise ConnectionError("down")
+            return committed(pipe)
+
+        release = views._make_release_once(self.redis, self.session_id, hold)
+        with patch.object(_FakeRedisPipeline, "execute", fail_first), \
+             patch.object(views, "release_profile_slot") as release_mock:
+            release()
+        self.assertEqual(len(attempts), 2)
+        release_mock.assert_called_once_with(31, self.redis)
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 0)
+
+    def test_release_that_cannot_record_the_drop_keeps_the_slot_reserved(self):
+        """When Redis never accepts the hold removal the slot is not freed:
+        freeing it under a hold that is still recorded would take it from
+        another stream."""
+        hold = self._seed()
+        release = views._make_release_once(self.redis, self.session_id, hold)
+        with patch.object(
+            _FakeRedisPipeline, "execute", side_effect=ConnectionError("down"),
+        ), patch.object(views, "release_profile_slot") as release_mock:
+            release()
+        release_mock.assert_not_called()
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 1)
+
+    def test_failed_idle_ttl_write_does_not_skip_the_slot_release(self):
+        """The TTL write rides in the same transaction as the hold removal. If
+        it errors after the hold is gone, the read-back still sees the hold
+        dropped and the slot is freed rather than leaked."""
+        hold = self._seed()
+        release = views._make_release_once(self.redis, self.session_id, hold)
+        with patch.object(self.redis, "expire", side_effect=ConnectionError("down")), \
+             patch.object(views, "release_profile_slot") as release_mock:
+            release()
+        release_mock.assert_called_once_with(31, self.redis)
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 0)
+
+    def test_release_after_lock_lease_expires_does_not_free_the_slot(self):
+        """A release that no longer owns the lock must not drop its hold or
+        free the slot: another request may already have reserved again."""
+        hold = self._seed()
+        release = views._make_release_once(self.redis, self.session_id, hold)
+        with patch.object(_FakeRedisLock, "owned", return_value=False), \
+             patch.object(views, "release_profile_slot") as release_mock:
+            release()
+        release_mock.assert_not_called()
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 1)
+
+    def test_release_that_loses_the_lock_after_the_last_drop_keeps_the_slot(self):
+        """If the lease ends after the last hold is dropped, freeing the slot
+        could take it from a request that reserved it in the meantime."""
+        hold = self._seed()
+        release = views._make_release_once(self.redis, self.session_id, hold)
+        with patch.object(_FakeRedisLock, "owned", side_effect=[True, True, False]), \
+             patch.object(views, "release_profile_slot") as release_mock:
+            release()
+        release_mock.assert_not_called()
+        self.assertEqual(_pool_holds(self.redis, self.session_id), 0)
+
+    def test_discard_idle_pool_session_removes_only_idle_entries(self):
+        self._seed(busy="0")
+        views._discard_idle_pool_session(self.redis, self.session_id)
+        self.assertFalse(self.redis.exists(self._pool_key()))
+
+        self._seed(busy="1")
+        views._discard_idle_pool_session(self.redis, self.session_id)
+        self.assertTrue(self.redis.exists(self._pool_key()))
 
     def test_refresh_pool_ttl_extends_busy_session(self):
         _seed_pool_session(self.redis, session_id=self.session_id, busy="1")
@@ -1667,7 +1887,7 @@ class TimeshiftPoolReleaseTests(TestCase):
         self.assertNotIn(self._pool_key(), self.redis.store)
 
     def test_release_without_redis_is_noop(self):
-        release = views._make_release_once(None, self.session_id, 31)
+        release = views._make_release_once(None, self.session_id, "hold")
         with patch.object(views, "release_profile_slot") as release_mock:
             release()
         release_mock.assert_not_called()
@@ -1700,6 +1920,366 @@ class TimeshiftPoolReleaseTests(TestCase):
         response = StreamingHttpResponse(wrapper, content_type="video/mp2t")
         response.close()
         on_close.assert_called_once()
+
+
+class TimeshiftPoolLockQueryTests(TestCase):
+    """The pool lock expires after 10 seconds, so nothing in the critical
+    section may wait on the database."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from apps.m3u.models import M3UAccount
+
+        cls.account = M3UAccount.objects.create(
+            name="ts-lock-test", server_url="http://example.test",
+            account_type="XC", is_active=True,
+        )
+        cls.profile = cls.account.profiles.get(is_default=True)
+
+    def _idle_entry(self, redis):
+        _seed_pool_session(redis, busy="0")
+        redis.hset(
+            TimeshiftRedisKeys.pool(TEST_SESSION_ID),
+            "profile_id", str(self.profile.id),
+        )
+
+    def _queries_inside_lock(self, redis, **acquire_kwargs):
+        from contextlib import contextmanager
+
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        inside = []
+
+        @contextmanager
+        def recording_lock(*args, **kwargs):
+            with CaptureQueriesContext(connection) as captured:
+                yield
+            inside.extend(q["sql"] for q in captured.captured_queries)
+
+        with patch.object(views, "_pool_lock", recording_lock):
+            acquired = views._acquire_idle_pool_session(
+                redis, TEST_SESSION_ID, user_id=5, **acquire_kwargs,
+            )
+        return acquired, inside
+
+    def test_acquire_runs_no_queries_while_holding_the_pool_lock(self):
+        redis = _FakeRedis()
+        self._idle_entry(redis)
+        acquired, inside = self._queries_inside_lock(redis, handoff=True)
+        self.assertIsNotNone(acquired)
+        self.assertEqual(inside, [])
+
+    def test_acquire_loads_the_profile_and_its_account_in_one_query(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        redis = _FakeRedis()
+        self._idle_entry(redis)
+        with CaptureQueriesContext(connection) as captured:
+            acquired = views._acquire_idle_pool_session(
+                redis, TEST_SESSION_ID, user_id=5, handoff=True,
+            )
+        self.assertIsNotNone(acquired)
+        self.assertEqual(len(captured.captured_queries), 1)
+
+    def test_a_profile_loaded_without_its_relations_would_query_inside_the_lock(self):
+        """Sensitivity check for the guard above: reserving a slot reads the
+        account and server group, so an un-prefetched profile does hit the
+        database while the lock is held."""
+        from apps.m3u.models import M3UAccountProfile
+
+        redis = _FakeRedis()
+        self._idle_entry(redis)
+        bare = M3UAccountProfile.objects.get(id=self.profile.id)
+        with patch.object(views, "_load_pool_profile", return_value=bare):
+            acquired, inside = self._queries_inside_lock(redis, handoff=True)
+        self.assertIsNotNone(acquired)
+        self.assertGreater(len(inside), 0)
+
+
+class TimeshiftHandoffSlotAccountingTests(TestCase):
+    """profile_connections stays accurate across catch-up reconnects.
+
+    A counter stands in for the profile slot accounting: one live stream
+    already holds a slot, and the catch-up session reserves a second one.
+    """
+
+    def setUp(self):
+        self.redis = _FakeRedis()
+        self.counter = 1
+        self.user = MagicMock(id=5)
+
+        def fake_reserve(profile, redis_client):
+            self.counter += 1
+            return True, self.counter, None
+
+        def fake_release(profile_id, redis_client):
+            # Mirrors release_profile_slot, which never goes below zero.
+            self.counter = max(0, self.counter - 1)
+            return True
+
+        for name, side_effect in (
+            ("reserve_profile_slot", fake_reserve),
+            ("release_profile_slot", fake_release),
+        ):
+            patcher = patch.object(views, name, side_effect=side_effect)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        profile_patcher = patch.object(
+            views, "_load_pool_profile", return_value=MagicMock(id=31),
+        )
+        self.load_profile = profile_patcher.start()
+        self.addCleanup(profile_patcher.stop)
+
+        preempt_patcher = patch.object(views, "_preempt_playback_streams")
+        preempt_patcher.start()
+        self.addCleanup(preempt_patcher.stop)
+
+    def _start_first_request(self):
+        """The creating request: reserves a slot, then registers the pool."""
+        views.reserve_profile_slot(MagicMock(id=31), self.redis)
+        hold = _seed_pool_session(self.redis)
+        self.assertEqual(self.counter, 2)
+        return views._make_release_once(self.redis, TEST_SESSION_ID, hold)
+
+    def _handoff_request(self):
+        """A request that preempts the running stream and joins its pool."""
+        acquired = views._try_reacquire_idle_pool(
+            self.redis, TEST_SESSION_ID, user_id=5, user=self.user,
+        )
+        self.assertIsNotNone(acquired)
+        _descriptor, _profile, hold = acquired
+        return views._make_release_once(self.redis, TEST_SESSION_ID, hold)
+
+    def test_reconnect_after_disconnect_does_not_steal_live_slot(self):
+        """The first request disconnects and releases its slot; a follow-up
+        request routed through the handoff path must reserve its own. This is
+        also the case where the displaced stream finishes between the request
+        choosing a handoff and the acquire: the pool is then idle."""
+        release_first = self._start_first_request()
+        release_first()
+        self.assertEqual(self.counter, 1)
+
+        release_second = self._handoff_request()
+        self.assertEqual(self.counter, 2)
+
+        release_second()
+        self.assertEqual(self.counter, 1)
+
+    def test_repeated_reconnects_do_not_drain_counter(self):
+        release = self._start_first_request()
+        for _ in range(6):
+            release()
+            release = self._handoff_request()
+            self.assertEqual(self.counter, 2)
+        release()
+        self.assertEqual(self.counter, 1)
+
+    def test_handoff_over_running_stream_keeps_single_slot(self):
+        """Replacing a stream that is still running keeps one slot throughout."""
+        release_first = self._start_first_request()
+        release_second = self._handoff_request()
+        self.assertEqual(self.counter, 2)
+
+        # The displaced stream winds down; the replacement still holds the slot.
+        release_first()
+        self.assertEqual(self.counter, 2)
+
+        release_second()
+        self.assertEqual(self.counter, 1)
+
+    def test_replacement_can_end_before_the_displaced_stream(self):
+        release_first = self._start_first_request()
+        release_second = self._handoff_request()
+
+        release_second()
+        self.assertEqual(self.counter, 2)
+        release_first()
+        self.assertEqual(self.counter, 1)
+
+    def test_failed_reserve_on_idle_pool_does_not_drain_counter(self):
+        """When the freed slot is gone and the profile is full, discarding the
+        unusable idle entry must not release a slot the pool does not hold."""
+        release_first = self._start_first_request()
+        release_first()
+        self.assertEqual(self.counter, 1)
+
+        with patch.object(
+            views, "reserve_profile_slot",
+            return_value=(False, 1, "profile_full"),
+        ):
+            acquired = views._try_reacquire_idle_pool(
+                self.redis, TEST_SESSION_ID, user_id=5, user=self.user,
+            )
+        self.assertIsNone(acquired)
+
+        views._discard_idle_pool_session(self.redis, TEST_SESSION_ID)
+        self.assertFalse(self.redis.exists(f"timeshift:pool:{TEST_SESSION_ID}"))
+        self.assertEqual(self.counter, 1)
+
+    def test_stream_that_outlives_its_entry_cannot_drain_a_recreated_pool(self):
+        """A stream's hold token belongs to one entry. When the entry is gone
+        and a new session reuses the key, the old stream ending must not take
+        the new session's slot."""
+        views.reserve_profile_slot(MagicMock(id=31), self.redis)
+        old_hold = _seed_pool_session(self.redis)
+        stale_release = views._make_release_once(self.redis, TEST_SESSION_ID, old_hold)
+        # The entry is settled through another path: its only hold is dropped
+        # and, being the last, the entry is deleted.
+        views._release_pool_session(
+            self.redis, TEST_SESSION_ID, old_hold, discard_if_idle=True,
+        )
+        self.assertEqual(self.counter, 1)
+
+        views.reserve_profile_slot(MagicMock(id=31), self.redis)
+        new_hold = _seed_pool_session(self.redis)
+        new_release = views._make_release_once(self.redis, TEST_SESSION_ID, new_hold)
+        self.assertEqual(self.counter, 2)
+
+        stale_release()
+        self.assertEqual(self.counter, 2)
+        self.assertEqual(_pool_holds(self.redis), 1)
+
+        new_release()
+        self.assertEqual(self.counter, 1)
+
+    def test_failed_setup_of_one_stream_keeps_a_sibling_streams_slot(self):
+        """Two requests can displace the same stream. One failing to open its
+        provider connection must not free the slot the other is streaming on."""
+        release_first = self._start_first_request()
+        failing = self._handoff_request()
+        release_sibling = self._handoff_request()
+        self.assertEqual(self.counter, 2)
+
+        failing(discard_if_idle=True)
+        self.assertEqual(self.counter, 2)
+        self.assertTrue(self.redis.exists(f"timeshift:pool:{TEST_SESSION_ID}"))
+
+        release_first()
+        self.assertEqual(self.counter, 2)
+        release_sibling()
+        self.assertEqual(self.counter, 1)
+
+    def test_lost_reply_on_acquire_keeps_the_slot_the_hold_uses(self):
+        """Redis commits the hold but the reply is lost. The hold is read back
+        as recorded, so the acquire succeeds and its slot stays reserved."""
+        release_first = self._start_first_request()
+        release_first()
+        committed = _FakeRedisPipeline.execute
+
+        def commit_then_lose_reply(pipe):
+            committed(pipe)
+            raise ConnectionError("reply lost")
+
+        with patch.object(_FakeRedisPipeline, "execute", commit_then_lose_reply):
+            acquired = views._acquire_idle_pool_session(
+                self.redis, TEST_SESSION_ID, user_id=5,
+            )
+        self.assertIsNotNone(acquired)
+        self.assertEqual(self.counter, 2)
+        self.assertEqual(_pool_holds(self.redis), 1)
+
+        _descriptor, _profile, hold = acquired
+        views._make_release_once(self.redis, TEST_SESSION_ID, hold)()
+        self.assertEqual(self.counter, 1)
+
+    def test_acquire_that_cannot_be_confirmed_leaves_the_slot_reserved(self):
+        """If Redis errors and the read-back fails too, the slot stays reserved:
+        freeing it under a hold that may have landed would take it from another
+        stream, while keeping it only leaks it."""
+        release_first = self._start_first_request()
+        release_first()
+        self.assertEqual(self.counter, 1)
+
+        with patch.object(
+            _FakeRedisPipeline, "execute", side_effect=ConnectionError("down"),
+        ), patch.object(self.redis, "hget", side_effect=ConnectionError("down")):
+            acquired = views._acquire_idle_pool_session(
+                self.redis, TEST_SESSION_ID, user_id=5,
+            )
+        self.assertIsNone(acquired)
+        self.assertEqual(self.counter, 2)
+
+    def test_lock_lease_expiring_mid_acquire_gives_back_the_reserved_slot(self):
+        """If the lease runs out between reading the entry and recording the
+        hold, the read may be stale, so the acquire backs out."""
+        release_first = self._start_first_request()
+        release_first()
+        self.assertEqual(self.counter, 1)
+
+        with patch.object(_FakeRedisLock, "owned", return_value=False):
+            acquired = views._acquire_idle_pool_session(
+                self.redis, TEST_SESSION_ID, user_id=5,
+            )
+        self.assertIsNone(acquired)
+        self.assertEqual(self.counter, 1)
+        self.assertEqual(_pool_holds(self.redis), 0)
+
+    def test_lock_lease_expiring_before_a_join_records_no_hold(self):
+        """The stream a joiner saw running may already have ended and freed the
+        slot. A hold recorded then would have no slot behind it."""
+        self._start_first_request()
+        with patch.object(_FakeRedisLock, "owned", return_value=False):
+            acquired = views._acquire_idle_pool_session(
+                self.redis, TEST_SESSION_ID, user_id=5, handoff=True,
+            )
+        self.assertIsNone(acquired)
+        self.assertEqual(self.counter, 2)
+        self.assertEqual(_pool_holds(self.redis), 1)
+
+    def test_deleted_profile_drops_an_idle_entry_without_releasing(self):
+        release_first = self._start_first_request()
+        release_first()
+        self.load_profile.return_value = None
+
+        acquired = views._acquire_idle_pool_session(
+            self.redis, TEST_SESSION_ID, user_id=5, handoff=True,
+        )
+        self.assertIsNone(acquired)
+        self.assertFalse(self.redis.exists(f"timeshift:pool:{TEST_SESSION_ID}"))
+        self.assertEqual(self.counter, 1)
+
+    def test_deleted_profile_leaves_a_running_entry_to_its_streams(self):
+        """The running stream still owns the slot and frees it when it ends."""
+        release_first = self._start_first_request()
+        self.load_profile.return_value = None
+
+        acquired = views._acquire_idle_pool_session(
+            self.redis, TEST_SESSION_ID, user_id=5, handoff=True,
+        )
+        self.assertIsNone(acquired)
+        self.assertEqual(self.counter, 2)
+        self.assertEqual(_pool_holds(self.redis), 1)
+
+        release_first()
+        self.assertEqual(self.counter, 1)
+
+    def test_active_pool_refuses_a_plain_acquire(self):
+        """Only a displacing request may join a running stream."""
+        self._start_first_request()
+        acquired = views._acquire_idle_pool_session(
+            self.redis, TEST_SESSION_ID, user_id=5,
+        )
+        self.assertIsNone(acquired)
+        self.assertEqual(self.counter, 2)
+        self.assertEqual(_pool_holds(self.redis), 1)
+
+    def test_acquire_that_cannot_record_its_hold_gives_the_slot_back(self):
+        release_first = self._start_first_request()
+        release_first()
+        self.assertEqual(self.counter, 1)
+
+        with patch.object(
+            _FakeRedisPipeline, "execute", side_effect=ConnectionError("down"),
+        ):
+            acquired = views._acquire_idle_pool_session(
+                self.redis, TEST_SESSION_ID, user_id=5,
+            )
+        self.assertIsNone(acquired)
+        self.assertEqual(self.counter, 1)
+        self.assertEqual(_pool_holds(self.redis), 0)
 
 
 class TimeshiftTakeoverTests(TestCase):
@@ -1862,7 +2442,7 @@ class TimeshiftSessionReuseTests(TestCase):
     def _make_idle_entry(self):
         _seed_pool_session(self.redis, session_id=self.SESSION)
         with patch.object(views, "release_profile_slot"):
-            views._release_pool_session(self.redis, self.SESSION, 31)
+            _release_all_holds(self.redis, self.SESSION)
 
     def test_store_pool_provider_user_agent_snapshots_resolved_value(self):
         _seed_pool_session(self.redis, session_id=self.SESSION)
@@ -1874,16 +2454,18 @@ class TimeshiftSessionReuseTests(TestCase):
             "provider-agent",
         )
 
-    def test_wait_returns_none_without_blocking_when_pool_empty(self):
-        start = time.monotonic()
-        acquired = views._wait_for_idle_pool_session(self.redis, self.SESSION)
+    def test_acquire_returns_none_without_a_pool_entry(self):
+        with patch.object(views, "reserve_profile_slot") as reserve_mock:
+            acquired = views._acquire_idle_pool_session(
+                self.redis, self.SESSION, user_id=5, handoff=True,
+            )
         self.assertIsNone(acquired)
-        self.assertLess(time.monotonic() - start, 0.5)
+        reserve_mock.assert_not_called()
 
     def test_acquire_reuses_idle_entry_and_reserves_slot(self):
         self._make_idle_entry()
         profile = MagicMock(id=31)
-        with patch.object(views.M3UAccountProfile.objects, "get",
+        with patch.object(views, "_load_pool_profile",
                           return_value=profile), \
              patch.object(views, "reserve_profile_slot",
                           return_value=(True, 1, None)) as reserve_mock:
@@ -1891,15 +2473,18 @@ class TimeshiftSessionReuseTests(TestCase):
                 self.redis, self.SESSION, user_id=5,
             )
         self.assertIsNotNone(acquired)
-        descriptor, got_profile = acquired
+        descriptor, got_profile, hold = acquired
         self.assertEqual(descriptor["stream_id"], "111")
         self.assertIs(got_profile, profile)
         reserve_mock.assert_called_once_with(profile, self.redis)
-        self.assertEqual(self.redis.hget(self._pool_key(), "busy"), "1")
+        self.assertEqual(_pool_holds(self.redis, self.SESSION), 1)
+        self.assertEqual(
+            self.redis.hget(self._pool_key(), views._hold_field(hold)), "1",
+        )
 
     def test_acquire_skips_busy_entry(self):
         _seed_pool_session(self.redis, session_id=self.SESSION, busy="1")
-        with patch.object(views.M3UAccountProfile.objects, "get") as prof_mock, \
+        with patch.object(views, "_load_pool_profile") as prof_mock, \
              patch.object(views, "reserve_profile_slot") as reserve_mock:
             acquired = views._acquire_idle_pool_session(
                 self.redis, self.SESSION, user_id=5,
@@ -1908,10 +2493,52 @@ class TimeshiftSessionReuseTests(TestCase):
         prof_mock.assert_not_called()
         reserve_mock.assert_not_called()
 
+    def test_handoff_acquire_on_idle_pool_reserves_slot(self):
+        """An idle pool already released its slot, so a handoff must reserve."""
+        self._make_idle_entry()
+        profile = MagicMock(id=31)
+        with patch.object(views, "_load_pool_profile",
+                          return_value=profile), \
+             patch.object(views, "reserve_profile_slot",
+                          return_value=(True, 1, None)) as reserve_mock:
+            acquired = views._acquire_idle_pool_session(
+                self.redis, self.SESSION, user_id=5, handoff=True,
+            )
+        self.assertIsNotNone(acquired)
+        reserve_mock.assert_called_once_with(profile, self.redis)
+        self.assertEqual(_pool_holds(self.redis, self.SESSION), 1)
+
+    def test_handoff_acquire_on_busy_pool_joins_without_reserving(self):
+        """The running stream holds the slot, so a joiner shares it."""
+        _seed_pool_session(self.redis, session_id=self.SESSION, busy="1")
+        profile = MagicMock(id=31)
+        with patch.object(views, "_load_pool_profile",
+                          return_value=profile), \
+             patch.object(views, "reserve_profile_slot") as reserve_mock:
+            acquired = views._acquire_idle_pool_session(
+                self.redis, self.SESSION, user_id=5, handoff=True,
+            )
+        self.assertIsNotNone(acquired)
+        reserve_mock.assert_not_called()
+        self.assertEqual(_pool_holds(self.redis, self.SESSION), 2)
+
+    def test_handoff_acquire_on_idle_pool_fails_when_profile_full(self):
+        self._make_idle_entry()
+        profile = MagicMock(id=31)
+        with patch.object(views, "_load_pool_profile",
+                          return_value=profile), \
+             patch.object(views, "reserve_profile_slot",
+                          return_value=(False, 1, "profile_full")):
+            acquired = views._acquire_idle_pool_session(
+                self.redis, self.SESSION, user_id=5, handoff=True,
+            )
+        self.assertIsNone(acquired)
+        self.assertEqual(_pool_holds(self.redis, self.SESSION), 0)
+
     def test_acquire_rejects_foreign_user(self):
         self._make_idle_entry()
         profile = MagicMock(id=31)
-        with patch.object(views.M3UAccountProfile.objects, "get",
+        with patch.object(views, "_load_pool_profile",
                           return_value=profile), \
              patch.object(views, "reserve_profile_slot",
                           return_value=(True, 1, None)) as reserve_mock:
@@ -1952,7 +2579,7 @@ class TimeshiftSessionReuseTests(TestCase):
             user_id=5, client_ip="1.2.3.4", client_user_agent="test-agent",
         )
         with patch.object(views, "release_profile_slot"):
-            views._release_pool_session(self.redis, "other", 31)
+            _release_all_holds(self.redis, "other")
         matched = views._find_matching_pool_session(
             self.redis,
             media_id=TEST_MEDIA_ID,
@@ -1969,7 +2596,7 @@ class TimeshiftSessionReuseTests(TestCase):
             user_id=5, client_ip="1.2.3.4", client_user_agent="other-agent",
         )
         with patch.object(views, "release_profile_slot"):
-            views._release_pool_session(self.redis, "other", 31)
+            _release_all_holds(self.redis, "other")
         matched = views._find_matching_pool_session(
             self.redis,
             media_id=TEST_MEDIA_ID,
@@ -1986,7 +2613,7 @@ class TimeshiftSessionReuseTests(TestCase):
             user_id=99, client_ip="1.2.3.4", client_user_agent="test-agent",
         )
         with patch.object(views, "release_profile_slot"):
-            views._release_pool_session(self.redis, "other", 31)
+            _release_all_holds(self.redis, "other")
         matched = views._find_matching_pool_session(
             self.redis,
             media_id=TEST_MEDIA_ID,
@@ -2003,7 +2630,7 @@ class TimeshiftSessionReuseTests(TestCase):
             user_id=5, client_ip="1.2.3.4", client_user_agent="test-agent",
         )
         with patch.object(views, "release_profile_slot"):
-            views._release_pool_session(self.redis, "old", 31)
+            _release_all_holds(self.redis, "old")
         matched = views._find_matching_pool_session(
             self.redis,
             media_id=TEST_MEDIA_ID,
@@ -2041,7 +2668,7 @@ class TimeshiftSessionReuseTests(TestCase):
             user_id=5, client_ip="1.2.3.4", client_user_agent="test-agent",
         )
         with patch.object(views, "release_profile_slot"):
-            views._release_pool_session(self.redis, "old", 31)
+            _release_all_holds(self.redis, "old")
         matched = views._find_matching_pool_session(
             self.redis,
             media_id="8_2026-06-08-17-30",
@@ -2068,7 +2695,7 @@ class TimeshiftSessionReuseTests(TestCase):
             client_user_agent="test-agent",
         )
         with patch.object(views, "release_profile_slot"):
-            views._release_pool_session(self.redis, old_session, 31)
+            _release_all_holds(self.redis, old_session)
 
         request = self.factory.get(
             _proxy_url(new_session),
@@ -2183,7 +2810,7 @@ class TimeshiftSessionReuseTests(TestCase):
     def test_reuse_decisive_failure_skips_same_account_in_failover(self):
         _seed_pool_session(self.redis, session_id=TEST_SESSION_ID)
         with patch.object(views, "release_profile_slot"):
-            views._release_pool_session(self.redis, TEST_SESSION_ID, 31)
+            _release_all_holds(self.redis, TEST_SESSION_ID)
 
         streams = [
             _make_catchup_stream(account_id=1, stream_id="111", profile_id=31),
@@ -2206,7 +2833,7 @@ class TimeshiftSessionReuseTests(TestCase):
                           return_value=(True, 1, None)) as reserve_mock, \
              patch.object(views, "release_profile_slot"), \
              _patch_m3u_account_get(account), \
-             patch.object(views.M3UAccountProfile.objects, "get",
+             patch.object(views, "_load_pool_profile",
                           return_value=profile), \
              patch.object(views, "get_transformed_credentials", side_effect=_fake_creds), \
              patch.object(views, "get_user_active_connections", return_value=[]), \
@@ -2248,6 +2875,7 @@ class TimeshiftSessionReuseTests(TestCase):
                     "provider_tz_name": "Europe/Brussels",
                 },
                 profile=profile,
+                release_cb=MagicMock(),
                 channel=self.channel,
                 media_id=media_id,
                 safe_ts=timestamp.replace(":", "-"),
@@ -2294,6 +2922,7 @@ class TimeshiftSessionReuseTests(TestCase):
                     "archive_anchor_ts": "2026-06-08:17-00",
                 },
                 profile=profile,
+                release_cb=MagicMock(),
                 channel=self.channel,
                 media_id="8_2026-06-08-17-30",
                 safe_ts="2026-06-08-17-30",
@@ -2343,6 +2972,7 @@ class TimeshiftSessionReuseTests(TestCase):
                 session_id=self.SESSION,
                 descriptor=descriptor,
                 profile=profile,
+                release_cb=MagicMock(),
                 channel=self.channel,
                 media_id="8_2026-06-08-17-30",
                 safe_ts="2026-06-08-17-30",
@@ -2390,6 +3020,7 @@ class TimeshiftSessionReuseTests(TestCase):
                     "archive_anchor_ts": "2026-06-08:17-00",
                 },
                 profile=profile,
+                release_cb=MagicMock(),
                 channel=self.channel,
                 media_id=TEST_MEDIA_ID,
                 safe_ts="2026-06-08-17-00",
@@ -2486,6 +3117,7 @@ class TimeshiftSessionReuseTests(TestCase):
                     "archive_anchor_ts": "2026-06-08:17-30",
                 },
                 profile=profile,
+                release_cb=MagicMock(),
                 channel=self.channel,
                 media_id="8_2026-06-08-17-30",
                 safe_ts="2026-06-08-17-30",
@@ -2536,6 +3168,7 @@ class TimeshiftSessionReuseTests(TestCase):
                     "provider_timestamp": "2026-06-08:19-00",
                 },
                 profile=profile,
+                release_cb=MagicMock(),
                 channel=self.channel,
                 media_id="8_2026-06-08-17-30",
                 safe_ts="2026-06-08-17-30",
@@ -2560,7 +3193,7 @@ class TimeshiftSessionReuseTests(TestCase):
         # session_id (no Range header).
         _seed_pool_session(self.redis, session_id=TEST_SESSION_ID)
         with patch.object(views, "release_profile_slot"):
-            views._release_pool_session(self.redis, TEST_SESSION_ID, 31)
+            _release_all_holds(self.redis, TEST_SESSION_ID)
 
         request = self.factory.get(
             f"/timeshift/u/p/40/2026-06-08:17-30/8.ts?session_id={TEST_SESSION_ID}"
@@ -2584,7 +3217,7 @@ class TimeshiftSessionReuseTests(TestCase):
                           return_value=(True, 1, None)), \
              patch.object(views, "release_profile_slot"), \
              _patch_m3u_account_get(account), \
-             patch.object(views.M3UAccountProfile.objects, "get",
+             patch.object(views, "_load_pool_profile",
                           return_value=profile), \
              patch.object(views, "get_user_active_connections", return_value=[]), \
              patch.object(views, "_attempt_timeshift_stream",
@@ -2664,7 +3297,7 @@ class TimeshiftSessionRedirectTests(TestCase):
              patch.object(views, "RedisClient") as redis_cls, \
              patch.object(
                  views, "_try_reacquire_idle_pool",
-                 return_value=(descriptor, profile),
+                 return_value=(descriptor, profile, "test-hold"),
              ) as reacquire_mock, \
              patch.object(views, "_stream_reused_session", return_value=ok) as reuse_mock:
             redis_cls.get_client.return_value = redis
@@ -2712,7 +3345,7 @@ class TimeshiftSessionRedirectTests(TestCase):
              patch.object(views, "RedisClient") as redis_cls, \
              patch.object(
                  views, "_try_reacquire_idle_pool",
-                 return_value=(descriptor, profile),
+                 return_value=(descriptor, profile, "test-hold"),
              ) as reacquire_mock, \
              patch.object(views, "_stream_reused_session", return_value=ok) as reuse_mock:
             redis_cls.get_client.return_value = redis
@@ -2885,9 +3518,9 @@ class FakeRedisScanTests(TestCase):
 
     def setUp(self):
         self.redis = _FakeRedis()
-        self.redis.store["timeshift:pool:a"] = {"busy": "0"}
-        self.redis.store["timeshift:pool:b"] = {"busy": "0"}
-        self.redis.store["timeshift_pool_legacy:other_c"] = {"busy": "0"}
+        self.redis.store["timeshift:pool:a"] = {"media_id": "m"}
+        self.redis.store["timeshift:pool:b"] = {"media_id": "m"}
+        self.redis.store["timeshift_pool_legacy:other_c"] = {"media_id": "m"}
         self.redis.store["vod_persistent_connection:x"] = {}
 
     def test_scan_glob_filters_pool_keys(self):
@@ -3531,16 +4164,17 @@ class TimeshiftStatsClientTests(TestCase):
         grace_mock.assert_called_once_with(
             self.redis, self.stats_channel_id, self.client_id,
         )
-        release_cb.assert_called_once_with(
-            mark_pool_idle=True, release_profile=True,
-        )
+        release_cb.assert_called_once_with()
 
     @patch.object(views, "_open_upstream")
     def test_stopped_for_reuse_handoff_keeps_profile_slot(self, mocked_open):
-        """After a scrub preempt, the displaced stream keeps the profile slot."""
+        """After a scrub preempt the replacement stream already holds the pool,
+        so the displaced stream ending leaves the profile slot with it."""
         from apps.timeshift.redis_keys import TimeshiftRedisKeys as RedisKeys, TimeshiftRedisKeys
 
-        _seed_pool_session(self.redis, session_id=self.client_id)
+        hold = _seed_pool_session(self.redis, session_id=self.client_id)
+        # The replacement joined the pool before the displaced stream ends.
+        _add_hold(self.redis, self.client_id)
         ts = _make_ts_payload(65536)
         upstream = MagicMock()
         upstream.status_code = 206
@@ -3552,7 +4186,7 @@ class TimeshiftStatsClientTests(TestCase):
         upstream.close = MagicMock()
         mocked_open.return_value = upstream
 
-        release_cb = views._make_release_once(self.redis, self.client_id, 31)
+        release_cb = views._make_release_once(self.redis, self.client_id, hold)
         with patch.object(views, "_schedule_stats_disconnect_grace") as grace_mock, \
              patch.object(views, "release_profile_slot") as release_mock:
             response = views._stream_from_provider(
@@ -3586,38 +4220,7 @@ class TimeshiftStatsClientTests(TestCase):
 
         grace_mock.assert_not_called()
         release_mock.assert_not_called()
-        self.assertEqual(
-            self.redis.hget(f"timeshift:pool:{self.client_id}", "busy"),
-            "1",
-        )
-
-    def test_handoff_reacquire_skips_profile_reserve(self):
-        _seed_pool_session(self.redis, session_id=TEST_SESSION_ID, busy="1")
-        profile = MagicMock(id=31)
-        with patch.object(views.M3UAccountProfile.objects, "get", return_value=profile), \
-             patch.object(views, "reserve_profile_slot") as reserve_mock:
-            acquired = views._acquire_idle_pool_session(
-                self.redis, TEST_SESSION_ID, handoff=True,
-            )
-        self.assertIsNotNone(acquired)
-        reserve_mock.assert_not_called()
-        self.assertEqual(
-            self.redis.hget(f"timeshift:pool:{TEST_SESSION_ID}", "busy"),
-            "1",
-        )
-
-    def test_handoff_release_keeps_pool_busy(self):
-        _seed_pool_session(self.redis, session_id=TEST_SESSION_ID, busy="1")
-        with patch.object(views, "release_profile_slot") as release_mock:
-            views._release_pool_session(
-                self.redis, TEST_SESSION_ID, 31,
-                mark_pool_idle=False, release_profile=False,
-            )
-        release_mock.assert_not_called()
-        self.assertEqual(
-            self.redis.hget(f"timeshift:pool:{TEST_SESSION_ID}", "busy"),
-            "1",
-        )
+        self.assertEqual(_pool_holds(self.redis, self.client_id), 1)
 
     @patch.object(views, "_open_upstream")
     def test_disconnect_after_seek_preempt_schedules_grace(self, mocked_open):
@@ -3673,29 +4276,7 @@ class TimeshiftStatsClientTests(TestCase):
         grace_mock.assert_called_once_with(
             self.redis, self.stats_channel_id, self.client_id,
         )
-        release_cb.assert_called_once_with(
-            mark_pool_idle=True, release_profile=True,
-        )
-
-    def test_create_pool_session_clears_superseded_marker(self):
-        self.redis.set(views._superseded_pool_key(TEST_SESSION_ID), "1")
-        created = views._create_pool_session(
-            self.redis,
-            session_id=TEST_SESSION_ID,
-            media_id=TEST_MEDIA_ID,
-            user_id=5,
-            client_ip="1.2.3.4",
-            client_user_agent="test-agent",
-            account_id=1,
-            profile_id=31,
-            stream_id="111",
-            dispatcharr_stream_id=10,
-            provider_timestamp="2026-06-08:19-00",
-        )
-        self.assertTrue(created)
-        self.assertNotIn(
-            views._superseded_pool_key(TEST_SESSION_ID), self.redis.store,
-        )
+        release_cb.assert_called_once_with()
 
     @patch.object(views, "_open_upstream")
     def test_stream_disconnect_cleans_programme_stream_generation(self, mocked_open):
@@ -3943,7 +4524,7 @@ class TimeshiftStatsClientTests(TestCase):
         self.redis.hset(client_key, "last_active", "1000.0")
         self.redis.hset(TimeshiftRedisKeys.api_session(self.client_id), "user_id", "5")
         pool_key = views._pool_key(self.client_id)
-        self.redis.hset(pool_key, mapping={"busy": "0", "profile_id": "31"})
+        _set_pool_idle(self.redis, pool_key, profile_id="31")
 
         with patch.object(views, "release_profile_slot") as release_mock:
             views._run_stats_disconnect_grace(
@@ -3967,7 +4548,7 @@ class TimeshiftStatsClientTests(TestCase):
         )
         self.redis.hset(client_key, "last_active", "1000.0")
         pool_key = views._pool_key(self.client_id)
-        self.redis.hset(pool_key, "busy", "0")
+        _set_pool_idle(self.redis, pool_key)
 
         views._run_stats_disconnect_grace(
             self.redis, self.stats_channel_id, self.client_id, token,
@@ -4014,7 +4595,7 @@ class TimeshiftStatsClientTests(TestCase):
 
     def test_should_schedule_grace_skips_startup_probe(self):
         pool_key = views._pool_key(self.client_id)
-        self.redis.hset(pool_key, "busy", "0")
+        _set_pool_idle(self.redis, pool_key)
         self.assertFalse(
             views._should_schedule_stats_disconnect_grace(
                 996, 0.5, stopped_for_reuse=False,
@@ -4089,7 +4670,7 @@ class TimeshiftStatsClientTests(TestCase):
         )
         self.redis.hset(client_key, "last_active", "2000.0")
         pool_key = views._pool_key(self.client_id)
-        self.redis.hset(pool_key, mapping={"busy": "0", "last_activity": "2000.0"})
+        _set_pool_idle(self.redis, pool_key, last_activity="2000.0")
 
         with patch.object(views, "_unregister_stats_client") as unregister_mock:
             views._run_stats_disconnect_grace(
@@ -4101,7 +4682,7 @@ class TimeshiftStatsClientTests(TestCase):
 
     def test_stats_client_reconnected_ignores_idle_pool_release_timestamp(self):
         pool_key = views._pool_key(self.client_id)
-        self.redis.hset(pool_key, mapping={"busy": "0", "last_activity": "2000.0"})
+        _set_pool_idle(self.redis, pool_key, last_activity="2000.0")
         self.assertFalse(
             views._stats_client_reconnected(
                 self.redis, self.stats_channel_id, self.client_id,
@@ -4122,7 +4703,7 @@ class TimeshiftStatsClientTests(TestCase):
         )
         self.redis.hset(client_key, "last_active", "1000.0")
         pool_key = views._pool_key(self.client_id)
-        self.redis.hset(pool_key, mapping={"busy": "0", "last_activity": "2000.0"})
+        _set_pool_idle(self.redis, pool_key, last_activity="2000.0")
         session_key = TimeshiftRedisKeys.api_session(self.client_id)
         self.redis.hset(session_key, "user_id", "5")
 
@@ -4143,7 +4724,7 @@ class TimeshiftStatsClientTests(TestCase):
         )
         self.redis.hset(client_key, "last_active", "1000.0")
         pool_key = views._pool_key(self.client_id)
-        self.redis.hset(pool_key, mapping={"busy": "0", "last_activity": "2000.0"})
+        _set_pool_idle(self.redis, pool_key, last_activity="2000.0")
 
         with patch.object(views, "_spawn_background_task", lambda func: func()), \
              patch.object(views.time, "sleep", lambda _s: None), \
@@ -4213,7 +4794,7 @@ class TimeshiftStatsClientTests(TestCase):
             "programme_vid": self.virtual_channel_id,
         })
         pool_key = views._pool_key(self.client_id)
-        self.redis.hset(pool_key, mapping={"busy": "0", "last_activity": "1.0"})
+        _set_pool_idle(self.redis, pool_key, last_activity="1.0")
         session_key = TimeshiftRedisKeys.api_session(self.client_id)
         self.redis.hset(session_key, "user_id", "5")
         self.redis.expire(session_key, 60)
@@ -4253,7 +4834,7 @@ class TimeshiftStatsClientTests(TestCase):
         )
         self.redis.hset(client_key, "last_active", "1000.0")
         pool_key = views._pool_key(self.client_id)
-        self.redis.hset(pool_key, "busy", "1")
+        _add_hold(self.redis, self.client_id)
 
         with patch.object(views, "_unregister_stats_client") as unregister_mock:
             views._run_stats_disconnect_grace(
@@ -4476,7 +5057,7 @@ class TimeshiftScrubPreemptTests(TestCase):
              patch.object(views, "get_user_active_connections", return_value=[]), \
              patch.object(
                  views, "_try_reacquire_idle_pool",
-                 return_value=(descriptor, profile),
+                 return_value=(descriptor, profile, "test-hold"),
              ) as reacquire_mock, \
              patch.object(views, "_stream_reused_session", return_value=ok):
             redis_cls.get_client.return_value = self.redis
@@ -4509,7 +5090,7 @@ class TimeshiftScrubPreemptTests(TestCase):
              patch.object(views, "get_user_active_connections", return_value=[]), \
              patch.object(
                  views, "_try_reacquire_idle_pool",
-                 return_value=(descriptor, profile),
+                 return_value=(descriptor, profile, "test-hold"),
              ) as reacquire_mock, \
              patch.object(views, "_stream_reused_session", return_value=ok) as reuse_mock, \
              patch.object(views, "_attempt_timeshift_stream") as attempt_mock:
@@ -4548,11 +5129,10 @@ class TimeshiftScrubPreemptTests(TestCase):
              patch.object(views, "get_user_active_connections", return_value=[]), \
              patch.object(
                  views, "_try_reacquire_idle_pool",
-                 return_value=(descriptor, profile),
+                 return_value=(descriptor, profile, "test-hold"),
              ) as reacquire_mock, \
              patch.object(views, "_stream_reused_session", return_value=ok) as reuse_mock, \
-             patch.object(views, "_attempt_timeshift_stream", return_value=ok) as attempt_mock, \
-             patch.object(views, "_force_abandon_busy_pool") as abandon_mock:
+             patch.object(views, "_attempt_timeshift_stream", return_value=ok) as attempt_mock:
             redis_cls.get_client.return_value = self.redis
             channel_lookup.return_value = MagicMock(
                 id=8, name="Test", logo_id=None,
@@ -4564,14 +5144,17 @@ class TimeshiftScrubPreemptTests(TestCase):
         reacquire_mock.assert_called_once()
         reuse_mock.assert_called_once()
         attempt_mock.assert_not_called()
-        abandon_mock.assert_not_called()
         self.assertTrue(self.redis.exists(f"timeshift:pool:{TEST_SESSION_ID}"))
 
-    def test_stale_idle_pool_scrub_reuses_without_reserve(self):
-        """Stale busy=0 while a stream is active must not reserve again."""
-        _seed_pool_session(
-            self.redis, session_id=TEST_SESSION_ID, busy="0", serving_range="start",
-        )
+    def _grace_window_reconnect(self, *, reserve_result):
+        """Range reconnect inside the stats grace window of a released pool.
+
+        The previous request already released its slot, leaving the pool with
+        no active stream, but its stats client is still registered. The pool's
+        hold count is what matters, so the view takes the plain acquire path
+        and reserves a slot. Returns the response and the mocks.
+        """
+        _seed_pool_session(self.redis, session_id=TEST_SESSION_ID, busy="0")
         stats_channel_id = views.stats_channel_id(8, TEST_SESSION_ID)
         request = self.factory.get(
             _proxy_url(TEST_SESSION_ID),
@@ -4580,7 +5163,6 @@ class TimeshiftScrubPreemptTests(TestCase):
         streams = [_make_catchup_stream(account_id=1, stream_id="111", profile_id=31)]
         ok = MagicMock(status_code=206)
         profile = MagicMock(id=31)
-        descriptor = {"account_id": "1", "stream_id": "111", "profile_id": "31"}
         active_conn = self._conn(stats_channel_id, TEST_SESSION_ID)
         with patch.object(views, "authorize_xc_client", return_value=(MagicMock(id=5), None)), \
              patch.object(views, "get_channel_for_user") as channel_lookup, \
@@ -4588,16 +5170,13 @@ class TimeshiftScrubPreemptTests(TestCase):
              patch.object(views, "resolve_catchup_duration", return_value=40), \
              patch.object(views, "check_user_stream_limits", return_value=True), \
              patch.object(views, "RedisClient") as redis_cls, \
-             patch.object(views, "reserve_profile_slot", return_value=(True, 1, None)) as reserve_mock, \
-             patch.object(views, "release_profile_slot"), \
+             patch.object(views, "reserve_profile_slot", return_value=reserve_result) as reserve_mock, \
+             patch.object(views, "release_profile_slot") as release_mock, \
              patch.object(views, "get_transformed_credentials", side_effect=_fake_creds), \
              patch.object(views, "get_user_active_connections", return_value=[active_conn]), \
-             patch.object(
-                 views, "_try_reacquire_idle_pool",
-                 return_value=(descriptor, profile),
-             ) as reacquire_mock, \
-             patch.object(views, "_stream_reused_session", return_value=ok), \
-             patch.object(views, "_attempt_timeshift_stream", return_value=ok) as attempt_mock:
+             patch.object(views, "_load_pool_profile", return_value=profile), \
+             patch.object(views, "_preempt_playback_streams") as preempt_mock, \
+             patch.object(views, "_stream_reused_session", return_value=ok) as reuse_mock:
             redis_cls.get_client.return_value = self.redis
             channel_lookup.return_value = MagicMock(
                 id=8, name="Test", logo_id=None,
@@ -4605,10 +5184,111 @@ class TimeshiftScrubPreemptTests(TestCase):
             response = views.timeshift_proxy(
                 request, "u", "p", "40", "2026-06-08:17-00", "8.ts",
             )
+        return response, ok, profile, reserve_mock, release_mock, reuse_mock, preempt_mock
+
+    def test_grace_window_reconnect_reserves_slot_for_released_pool(self):
+        """The released pool holds no slot, so the reconnect must reserve one
+        before streaming (otherwise its later release takes a live slot)."""
+        response, ok, profile, reserve_mock, release_mock, reuse_mock, preempt_mock = (
+            self._grace_window_reconnect(reserve_result=(True, 2, None))
+        )
         self.assertIs(response, ok)
-        reacquire_mock.assert_called_once()
+        reserve_mock.assert_called_once_with(profile, self.redis)
+        reuse_mock.assert_called_once()
+        release_mock.assert_not_called()
+        # Nothing is running to preempt: the pool is simply taken.
+        preempt_mock.assert_not_called()
+        self.assertEqual(_pool_holds(self.redis), 1)
+
+    def test_grace_window_reconnect_with_full_profile_does_not_release_slot(self):
+        """When the freed slot was taken by another stream, the reconnect is
+        refused and must not release a slot it never reserved."""
+        response, _ok, _profile, reserve_mock, release_mock, reuse_mock, _preempt = (
+            self._grace_window_reconnect(reserve_result=(False, 1, "profile_full"))
+        )
+        self.assertEqual(response.status_code, 503)
+        reuse_mock.assert_not_called()
+        release_mock.assert_not_called()
+        # One refused reserve for the pooled session, one for a fresh session.
+        self.assertEqual(reserve_mock.call_count, 2)
+
+    def test_reconnect_fails_over_to_another_profile_when_the_idle_profile_is_full(self):
+        """The idle entry is bound to a profile that is now full. The request
+        must drop it and open a fresh session on an account that has room,
+        not collide with the entry and answer 503 after reserving there."""
+        _seed_pool_session(self.redis, session_id=TEST_SESSION_ID, busy="0")
+        request = self.factory.get(
+            _proxy_url(TEST_SESSION_ID),
+            HTTP_RANGE="bytes=1000-",
+        )
+        streams = [
+            _make_catchup_stream(account_id=1, stream_id="111", profile_id=31),
+            _make_catchup_stream(account_id=2, stream_id="222", profile_id=41),
+        ]
+        ok = MagicMock(status_code=206)
+        reserved_profiles = []
+
+        def reserve(profile, _redis):
+            reserved_profiles.append(profile.id)
+            return (False, 1, "profile_full") if profile.id == 31 else (True, 1, None)
+
+        with patch.object(views, "authorize_xc_client", return_value=(MagicMock(id=5), None)), \
+             patch.object(views, "get_channel_for_user") as channel_lookup, \
+             patch.object(views, "get_channel_catchup_streams", return_value=streams), \
+             patch.object(views, "resolve_catchup_duration", return_value=40), \
+             patch.object(views, "check_user_stream_limits", return_value=True), \
+             patch.object(views, "RedisClient") as redis_cls, \
+             patch.object(views, "reserve_profile_slot", side_effect=reserve), \
+             patch.object(views, "release_profile_slot") as release_mock, \
+             patch.object(views, "_load_pool_profile", return_value=MagicMock(id=31)), \
+             patch.object(views, "get_transformed_credentials", side_effect=_fake_creds), \
+             patch.object(views, "get_user_active_connections", return_value=[]), \
+             patch.object(views, "_attempt_timeshift_stream", return_value=ok) as attempt_mock:
+            redis_cls.get_client.return_value = self.redis
+            channel_lookup.return_value = MagicMock(id=8, name="Test", logo_id=None)
+            response = views.timeshift_proxy(
+                request, "u", "p", "40", "2026-06-08:17-00", "8.ts",
+            )
+        self.assertIs(response, ok)
+        attempt_mock.assert_called_once()
+        self.assertEqual(attempt_mock.call_args.kwargs["profile"].id, 41)
+        # The pooled session's profile was tried and refused, then the new one.
+        self.assertEqual(reserved_profiles, [31, 31, 41])
+        release_mock.assert_not_called()
+        self.assertEqual(
+            self.redis.hget(f"timeshift:pool:{TEST_SESSION_ID}", "profile_id"), "41",
+        )
+        self.assertEqual(_pool_holds(self.redis), 1)
+
+    def test_error_while_reusing_the_pool_drops_only_the_requests_own_hold(self):
+        """The takeover joined the running stream's pool, then setup raised.
+        The new request's hold goes; the running stream keeps the slot."""
+        _seed_pool_session(self.redis, session_id=TEST_SESSION_ID)
+        request = self.factory.get(_proxy_url(TEST_SESSION_ID))
+        streams = [_make_catchup_stream(account_id=1, stream_id="111", profile_id=31)]
+        with patch.object(views, "authorize_xc_client", return_value=(MagicMock(id=5), None)), \
+             patch.object(views, "get_channel_for_user") as channel_lookup, \
+             patch.object(views, "get_channel_catchup_streams", return_value=streams), \
+             patch.object(views, "resolve_catchup_duration", return_value=40), \
+             patch.object(views, "check_user_stream_limits", return_value=True), \
+             patch.object(views, "RedisClient") as redis_cls, \
+             patch.object(views, "reserve_profile_slot") as reserve_mock, \
+             patch.object(views, "release_profile_slot") as release_mock, \
+             patch.object(views, "_load_pool_profile", return_value=MagicMock(id=31)), \
+             patch.object(views, "get_user_active_connections", return_value=[]), \
+             patch.object(views, "_preempt_playback_streams"), \
+             patch.object(
+                 views, "_stream_reused_session", side_effect=RuntimeError("setup failed"),
+             ):
+            redis_cls.get_client.return_value = self.redis
+            channel_lookup.return_value = MagicMock(id=8, name="Test", logo_id=None)
+            with self.assertRaises(RuntimeError):
+                views.timeshift_proxy(
+                    request, "u", "p", "40", "2026-06-08:17-00", "8.ts",
+                )
         reserve_mock.assert_not_called()
-        attempt_mock.assert_not_called()
+        release_mock.assert_not_called()
+        self.assertEqual(_pool_holds(self.redis), 1)
 
     def _pool_entry_ids(self):
         return [k for k in self.redis.store if k.startswith("timeshift:pool:")]
@@ -4638,7 +5318,7 @@ class TimeshiftScrubPreemptTests(TestCase):
              patch.object(views, "get_user_active_connections", return_value=[]), \
              patch.object(
                  views, "_try_reacquire_idle_pool",
-                 return_value=(descriptor, profile),
+                 return_value=(descriptor, profile, "test-hold"),
              ) as reacquire_mock, \
              patch.object(views, "_stream_reused_session", return_value=ok) as reuse_mock, \
              patch.object(views, "_attempt_timeshift_stream") as attempt_mock:
@@ -4703,7 +5383,6 @@ class TimeshiftScrubPreemptTests(TestCase):
             "final_url": "http://cdn.example.test/archive.ts",
             "content_length": str(archive_total),
             "provider_user_agent": "provider-agent",
-            "busy": "1",
         })
 
         request = self.factory.get(
@@ -4763,7 +5442,7 @@ class TimeshiftScrubPreemptTests(TestCase):
         stats_mock.assert_not_called()
         reserve_mock.assert_not_called()
         release_mock.assert_not_called()
-        self.assertEqual(self.redis.hget(pool_key, "busy"), "1")
+        self.assertEqual(_pool_holds(self.redis), 1)
         # Drain the short probe body so the generator finishes cleanly.
         self.assertEqual(b"".join(response.streaming_content), body)
         upstream.close.assert_called()
@@ -4779,7 +5458,6 @@ class TimeshiftScrubPreemptTests(TestCase):
             "final_url": "http://cdn.example.test/archive.ts",
             "content_length": str(archive_total),
             "provider_user_agent": "provider-agent",
-            "busy": "1",
         })
 
         request = self.factory.get(
@@ -4820,7 +5498,11 @@ class TimeshiftScrubPreemptTests(TestCase):
         attempt_mock.assert_not_called()
         upstream.close.assert_called()
 
-    def test_scrub_opens_failover_when_pool_still_busy(self):
+    def test_scrub_that_cannot_take_over_the_pool_answers_busy(self):
+        """Joining a running pool never waits on the old stream, so a failed
+        takeover means Redis or the database errored. A fresh session would
+        collide with the entry that is still there, so the request is deferred
+        with a 503 for the client to retry."""
         _seed_pool_session(self.redis, session_id=TEST_SESSION_ID)
         request = self.factory.get(
             _proxy_url(TEST_SESSION_ID),
@@ -4847,9 +5529,10 @@ class TimeshiftScrubPreemptTests(TestCase):
             response = views.timeshift_proxy(
                 request, "u", "p", "40", "2026-06-08:17-00", "8.ts",
             )
-        self.assertIs(response, ok)
+        self.assertEqual(response.status_code, 503)
         reacquire_mock.assert_called_once()
-        attempt_mock.assert_called_once()
+        attempt_mock.assert_not_called()
+        self.assertEqual(_pool_holds(self.redis), 1)
 
     def test_preempt_closes_registered_upstream(self):
         stats_channel_id = views.stats_channel_id(8, TEST_SESSION_ID)
@@ -4865,41 +5548,6 @@ class TimeshiftScrubPreemptTests(TestCase):
             views._preempt_playback_streams(self.redis, TEST_SESSION_ID, MagicMock(id=5))
         stop_mock.assert_called_once()
         upstream.close.assert_called_once()
-
-    def test_superseded_displaced_release_is_noop(self):
-        _seed_pool_session(self.redis, session_id=TEST_SESSION_ID)
-        self.redis.set(views._superseded_pool_key(TEST_SESSION_ID), "1")
-        with patch.object(views, "release_profile_slot") as release_mock:
-            views._release_pool_session(
-                self.redis, TEST_SESSION_ID, 31, release_profile=False,
-            )
-        release_mock.assert_not_called()
-        self.assertEqual(
-            self.redis.hget(f"timeshift:pool:{TEST_SESSION_ID}", "busy"),
-            "1",
-        )
-
-    def test_force_abandon_marks_superseded_and_discards_pool(self):
-        _seed_pool_session(self.redis, session_id=TEST_SESSION_ID)
-        with patch.object(views, "release_profile_slot") as release_mock:
-            views._force_abandon_busy_pool(self.redis, TEST_SESSION_ID, 31)
-        self.assertIn(
-            views._superseded_pool_key(TEST_SESSION_ID), self.redis.store,
-        )
-        self.assertNotIn(f"timeshift:pool:{TEST_SESSION_ID}", self.redis.store)
-        release_mock.assert_called_once_with(31, self.redis)
-
-    def test_superseded_final_release_clears_marker_and_frees_profile(self):
-        _seed_pool_session(self.redis, session_id=TEST_SESSION_ID)
-        self.redis.set(views._superseded_pool_key(TEST_SESSION_ID), "1")
-        with patch.object(views, "release_profile_slot") as release_mock:
-            views._release_pool_session(
-                self.redis, TEST_SESSION_ID, 31, release_profile=True,
-            )
-        release_mock.assert_called_once_with(31, self.redis)
-        self.assertNotIn(
-            views._superseded_pool_key(TEST_SESSION_ID), self.redis.store,
-        )
 
     def test_create_pool_session_rejects_duplicate_entry(self):
         first = views._create_pool_session(
@@ -4929,8 +5577,17 @@ class TimeshiftScrubPreemptTests(TestCase):
             provider_timestamp="2026",
         )
         self.assertTrue(first)
-        self.assertFalse(second)
+        self.assertIsNone(second)
         self.assertTrue(self.redis.exists(f"timeshift:pool:{TEST_SESSION_ID}"))
+        # The entry starts with the creating stream's hold, and the token that
+        # create returned is that hold.
+        self.assertEqual(_pool_holds(self.redis), 1)
+        self.assertEqual(
+            self.redis.hget(
+                f"timeshift:pool:{TEST_SESSION_ID}", views._hold_field(first),
+            ),
+            "1",
+        )
 
     def test_create_pool_session_stores_provider_tz_name(self):
         views._create_pool_session(
@@ -4959,7 +5616,7 @@ class TimeshiftScrubPreemptTests(TestCase):
     def test_scrub_reuses_idle_pool_without_opening_failover(self):
         _seed_pool_session(self.redis, session_id=TEST_SESSION_ID)
         with patch.object(views, "release_profile_slot"):
-            views._release_pool_session(self.redis, TEST_SESSION_ID, 31)
+            _release_all_holds(self.redis, TEST_SESSION_ID)
 
         request = self.factory.get(
             _proxy_url(TEST_SESSION_ID),
@@ -4977,7 +5634,7 @@ class TimeshiftScrubPreemptTests(TestCase):
              patch.object(views, "reserve_profile_slot",
                           return_value=(True, 1, None)) as reserve_mock, \
              patch.object(views, "release_profile_slot"), \
-             patch.object(views.M3UAccountProfile.objects, "get",
+             patch.object(views, "_load_pool_profile",
                           return_value=profile), \
              patch.object(views, "get_transformed_credentials", side_effect=_fake_creds), \
              patch.object(views, "get_user_active_connections", return_value=[]), \

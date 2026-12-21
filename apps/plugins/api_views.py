@@ -24,9 +24,14 @@ from urllib.parse import urlparse
 from apps.accounts.permissions import IsAdmin, permissions_for_method
 from core.http_security import get_with_validated_redirects
 from core.image_proxy import IgnoreClientContentNegotiation
-from core.utils import build_absolute_uri_with_port
+from core.utils import (
+    ACCEPT_JSON,
+    ACCEPT_ZIP,
+    build_absolute_uri_with_port,
+    dispatcharr_http_headers,
+    safe_upload_path,
+)
 from dispatcharr.utils import network_access_allowed
-from core.utils import safe_upload_path
 
 from .capabilities import (
     app_version_meets_maximum,
@@ -34,7 +39,7 @@ from .capabilities import (
     compute_effective_capabilities,
     describe_capabilities,
 )
-from .loader import PluginManager
+from .loader import PluginManager, PluginRefreshError
 from .keys import normalize_plugin_key
 from .models import PluginConfig, PluginRepo
 from .serializers import PluginRepoSerializer
@@ -148,7 +153,7 @@ def _effective_capabilities_from_zip(zip_file):
                 basename = os.path.basename(normalized)
                 if basename in ("plugin.py", "__init__.py"):
                     directory = os.path.dirname(normalized)
-                    depth = len(directory.split(os.sep)) if directory else 0
+                    depth = max(1, len(directory.split(os.sep))) if directory else 1
                     candidates.append((0 if basename == "plugin.py" else 1, depth, directory))
             if not candidates:
                 return []
@@ -181,7 +186,7 @@ def _plugin_key_from_zip(zip_file, file_name):
                 basename = os.path.basename(normalized)
                 if basename in {"plugin.py", "__init__.py"}:
                     directory = os.path.dirname(normalized)
-                    depth = len(directory.split(os.sep)) if directory else 0
+                    depth = max(1, len(directory.split(os.sep))) if directory else 1
                     candidates.append((0 if basename == "plugin.py" else 1, depth, directory))
             if not candidates:
                 return None
@@ -211,6 +216,12 @@ class PluginAuthMixin:
     def get_permissions(self):
         return permissions_for_method(self.request)
 
+    def handle_exception(self, exc):
+        if isinstance(exc, PluginRefreshError):
+            logger.warning("Plugin refresh unavailable: %s", exc)
+            return Response({"success": False, "error": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return super().handle_exception(exc)
+
 
 class PluginsListAPIView(PluginAuthMixin, APIView):
     def get(self, request):
@@ -218,7 +229,10 @@ class PluginsListAPIView(PluginAuthMixin, APIView):
         # Prefer cached registry; reload explicitly via the reload endpoint
         pm.discover_plugins(sync_db=False, use_cache=True)
         plugins = pm.list_plugins()
+        is_admin = IsAdmin().has_permission(request, self)
         for plugin in plugins:
+            if not is_admin:
+                plugin.pop("settings", None)
             plugin["logo_url"] = _absolutize_logo_url(request, plugin.get("logo_url"))
         return Response({"plugins": plugins})
 
@@ -226,8 +240,7 @@ class PluginsListAPIView(PluginAuthMixin, APIView):
 class PluginReloadAPIView(PluginAuthMixin, APIView):
     def post(self, request):
         pm = PluginManager.get()
-        pm.stop_all_plugins(reason="reload")
-        pm.discover_plugins(force_reload=True)
+        pm.discover_plugins(force_reload=True, stop_keys=tuple(pm._registry))
         return Response({"success": True, "count": len(pm._registry)})
 
 
@@ -416,8 +429,8 @@ def _install_plugin_from_zip(
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
-def _finish_managed_plugin_install(pm, tmp_file, repo, slug, version, is_prerelease):
-    """Apply a downloaded managed release while holding the mutation lock."""
+def _managed_install_target(tmp_file, repo, slug):
+    """Resolve both the overwrite permission and the config the archive will use."""
     managed_configs = list(
         PluginConfig.objects.filter(source_repo=repo, slug=slug).order_by("id")
     )
@@ -435,6 +448,15 @@ def _finish_managed_plugin_install(pm, tmp_file, repo, slug, version, is_prerele
         underscore_key = plugin_key.replace("-", "_")
         if underscore_key != plugin_key:
             existing_cfg = PluginConfig.objects.filter(key=underscore_key).first()
+
+    actual_key = existing_cfg.key if managed_configs else _plugin_key_from_zip(tmp_file, f"{slug}.zip")
+    target_cfg = PluginConfig.objects.filter(key=actual_key).first() if actual_key else None
+    return managed_configs, existing_cfg, target_cfg
+
+
+def _finish_managed_plugin_install(pm, tmp_file, repo, slug, version, is_prerelease,
+                                   managed_configs, existing_cfg, approved_capabilities):
+    """Apply a downloaded managed release while holding the mutation lock."""
 
     result = _install_plugin_from_zip(
         tmp_file,
@@ -517,7 +539,13 @@ def _finish_managed_plugin_install(pm, tmp_file, repo, slug, version, is_prerele
         cfg.deprecated = is_deprecated
         cfg.save(update_fields=["version", "slug", "source_repo", "installed_version_is_prerelease", "deprecated", "updated_at"])
 
-    pm.discover_plugins(force_reload=True)
+    if approved_capabilities:
+        cfg.acknowledged_capabilities = sorted(
+            set(cfg.acknowledged_capabilities or []) | set(approved_capabilities)
+        )
+        cfg.save(update_fields=["acknowledged_capabilities", "updated_at"])
+
+    pm.discover_plugins(changed_keys=sorted({actual_key} | {cfg.key for cfg in managed_configs}))
     try:
         plugin_entry = next(
             (plugin for plugin in pm.list_plugins() if plugin.get("key") == actual_key),
@@ -726,7 +754,7 @@ class PluginImportAPIView(PluginAuthMixin, APIView):
             cfg = None
 
         # Reload discovery to register the plugin (trusted plugins will load)
-        pm.discover_plugins(force_reload=True)
+        pm.discover_plugins(changed_keys=[plugin_key])
         plugin_entry = None
         try:
             plugin_entry = next((p for p in pm.list_plugins() if p.get("key") == plugin_key), None)
@@ -909,17 +937,22 @@ class PluginRunAPIView(PluginAuthMixin, APIView):
         logger.exception("Plugin action failed")
         return Response({"success": False, "error": str(exc)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-    def _response_for_result(self, result):
+    def _response_for_result(self, key, result):
         # A plugin can self-dispatch via context['dispatch_task'] and return
         # this shape; normalize it to the same contract _dispatch_async uses.
         if isinstance(result, dict) and result.get("status") == "started" and result.get("task_id"):
-            return Response({"success": True, "status": "started", "task_id": result["task_id"]})
+            from .task_history import get_task_history
+            response = {"success": True, "status": "started", "task_id": result["task_id"]}
+            task = next((t for t in get_task_history(key) if t["task_id"] == result["task_id"]), None)
+            if task and task.get("trigger"):
+                response["trigger"] = task["trigger"]
+            return Response(response)
         return Response({"success": True, "result": result})
 
     def _dispatch_async(self, key, action, params, action_label):
         from .tasks import dispatch_plugin_action_task
         async_result = dispatch_plugin_action_task(key, action, params, action_label)
-        return Response({"success": True, "status": "started", "task_id": async_result.id})
+        return Response({"success": True, "status": "started", "task_id": async_result.id, "trigger": "manual"})
 
     def _run_via_worker(self, key, action, params):
         from celery.exceptions import TimeoutError as CeleryTimeoutError
@@ -942,7 +975,7 @@ class PluginRunAPIView(PluginAuthMixin, APIView):
             )
         except Exception as e:
             return self._error_response(e)
-        return self._response_for_result(result)
+        return self._response_for_result(key, result)
 
 
 class PluginTaskHistoryAPIView(PluginAuthMixin, APIView):
@@ -1028,12 +1061,14 @@ class PluginEnabledAPIView(PluginAuthMixin, APIView):
                         # Commit disabled state and advertise the reload before making the
                         # lease acquirable by a follower.
                         transaction.on_commit(lambda: (
-                            pm._touch_reload_token(),
+                            pm._touch_reload_token(keys=[key]),
                             pm._release_plugin_leadership(key),
                         ))
                     if enabled:
                         pm.restore_schedules(cfg)
             except PluginConfig.DoesNotExist:
+                raise
+            except PluginRefreshError:
                 raise
             except Exception as e:
                 logger.exception("Failed to change enabled state of plugin '%s'", key)
@@ -1041,7 +1076,7 @@ class PluginEnabledAPIView(PluginAuthMixin, APIView):
                     {"success": False, "error": f"Failed to change plugin enabled state: {e}"},
                     status=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 )
-            pm.discover_plugins(force_reload=True)
+            pm.discover_plugins(changed_keys=[key])
             plugin_entry = None
             try:
                 plugin_entry = next((p for p in pm.list_plugins() if p.get("key") == key), None)
@@ -1143,7 +1178,7 @@ class PluginDeleteAPIView(PluginAuthMixin, APIView):
                 )
 
             # Reload registry
-            pm.discover_plugins(force_reload=True)
+            pm.discover_plugins(changed_keys=[key])
             return Response({"success": True})
 
 
@@ -1351,6 +1386,16 @@ def _is_official_sounding(name):
     return any(pat in lower for pat in _OFFICIAL_NAME_PATTERNS)
 
 
+def _plugin_manifest_headers():
+    """Accept JSON for managed repo manifests (CDN/WAF-friendly)."""
+    return dispatcharr_http_headers(content_type=None, accept=ACCEPT_JSON)
+
+
+def _plugin_download_headers():
+    """Accept ZIP (and octet-stream fallback) for managed plugin downloads."""
+    return dispatcharr_http_headers(content_type=None, accept=ACCEPT_ZIP)
+
+
 def _fetch_manifest(url, public_key_text=None):
     """Fetch a remote manifest JSON, validate structure, return (data, verified)."""
     with get_with_validated_redirects(
@@ -1359,6 +1404,7 @@ def _fetch_manifest(url, public_key_text=None):
         stream=True,
         allow_private=False,
         allow_loopback=False,
+        headers=_plugin_manifest_headers(),
     ) as resp:
         resp.raise_for_status()
         body = b"".join(resp.iter_content(8192))
@@ -1763,6 +1809,7 @@ class PluginDetailManifestAPIView(PluginAuthMixin, APIView):
                 timeout=MANIFEST_FETCH_TIMEOUT,
                 allow_private=False,
                 allow_loopback=False,
+                headers=_plugin_manifest_headers(),
             ) as resp:
                 resp.raise_for_status()
                 data = resp.json()
@@ -1892,6 +1939,7 @@ class PluginInstallFromRepoAPIView(PluginAuthMixin, APIView):
                     stream=True,
                     allow_private=False,
                     allow_loopback=False,
+                    headers=_plugin_download_headers(),
                 )
                 resp.raise_for_status()
             except ValueError as exc:
@@ -1925,6 +1973,8 @@ class PluginInstallFromRepoAPIView(PluginAuthMixin, APIView):
                             status=status.HTTP_400_BAD_REQUEST,
                         )
 
+                    tmp_file.flush()
+                    managed_configs, overwrite_cfg, existing_cfg = _managed_install_target(tmp_file, repo, slug)
                     effective_capabilities = _effective_capabilities_from_zip(tmp_file)
                     unacknowledged_capabilities = (
                         sorted(set(effective_capabilities) - set(existing_cfg.acknowledged_capabilities or []))
@@ -1946,7 +1996,7 @@ class PluginInstallFromRepoAPIView(PluginAuthMixin, APIView):
                         existing_cfg.enabled = False
                         existing_cfg.acknowledged_capabilities = []
                         existing_cfg.save(update_fields=["enabled", "acknowledged_capabilities", "updated_at"])
-                        pm.discover_plugins(force_reload=True)
+                        pm.discover_plugins(changed_keys=[existing_cfg.key])
                         return Response({
                             "success": False,
                             "capability_confirmation_denied": True,
@@ -1969,15 +2019,9 @@ class PluginInstallFromRepoAPIView(PluginAuthMixin, APIView):
                     tmp_file.flush()
                     tmp_file.seek(0)
                     response = _finish_managed_plugin_install(
-                        pm, tmp_file, repo, slug, version, bool(request.data.get("prerelease", False))
+                        pm, tmp_file, repo, slug, version, bool(request.data.get("prerelease", False)),
+                        managed_configs, overwrite_cfg, unacknowledged_capabilities,
                     )
-                    if response.status_code < 300 and unacknowledged_capabilities:
-                        cfg = PluginConfig.objects.filter(source_repo=repo, slug=slug).first()
-                        if cfg:
-                            cfg.acknowledged_capabilities = sorted(
-                                set(cfg.acknowledged_capabilities or []) | set(unacknowledged_capabilities)
-                            )
-                            cfg.save(update_fields=["acknowledged_capabilities", "updated_at"])
                     return response
             finally:
                 resp.close()

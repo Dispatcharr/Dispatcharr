@@ -1,7 +1,14 @@
 // Modal.js
 import React, { useEffect, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
-import { Button, Checkbox, Flex, Modal, Space, TextInput } from '@mantine/core';
+import {
+  Button,
+  Checkbox,
+  Flex,
+  Modal,
+  Space,
+  TextInput,
+} from '@mantine/core';
 import {
   addUserAgent,
   getResolver,
@@ -63,6 +70,12 @@ const UserAgent = ({ userAgent = null, isOpen, onClose }) => {
 
         <TextInput
           label="User-Agent"
+          description={
+            <>
+              Optionally use <strong>{'{rand}'}</strong> as a placeholder for a
+              random string per upstream connection.
+            </>
+          }
           {...register('user_agent')}
           error={errors.user_agent?.message}
         />

@@ -154,7 +154,8 @@ class ManagedPluginScheduleConsolidationTests(ManagedPluginScheduleFixture, Test
     def test_retirement_rechecks_a_task_replaced_after_consolidation(self):
         with self.captureOnCommitCallbacks(execute=False) as callbacks:
             self.assertEqual(self._update(execute_callbacks=False).status_code, 200)
-        self.assertEqual(len(callbacks), 2)
+        # Two task retirements plus the post-commit revision notification.
+        self.assertEqual(len(callbacks), 3)
         self.assertIn(self.old.task, celery_app.tasks)
         celery_app.tasks.pop(self.old.task)
         self._install("foreign", custom=self.old.task)
@@ -764,8 +765,13 @@ class PluginScheduleReadonlyCacheTests(LifecycleFixture, TransactionTestCase):
 
         paths = (self._plugins_dir, self._marker, plugin_dir, cache_dir, source_path, cache_path)
         original_modes = {path: stat.S_IMODE(os.stat(path).st_mode) for path in paths}
+        directory_owner = (os.stat(self._plugins_dir).st_uid, os.stat(self._plugins_dir).st_gid)
         try:
             os.chmod(self._plugins_dir, 0o755)
+            if os.geteuid() == 0:
+                # Code stays read-only, but the worker needs to publish revisions
+                # in the parent directory, just as in a deployed shared volume.
+                os.chown(self._plugins_dir, 65534, 65534)
             os.chmod(self._marker, 0o666)
             os.chmod(plugin_dir, 0o555)
             os.chmod(cache_dir, 0o555)
@@ -842,6 +848,8 @@ sys.stdout.write('READONLY_RESULT ' + json.dumps({
                 readonly_modes,
             )
         finally:
+            if os.geteuid() == 0:
+                os.chown(self._plugins_dir, *directory_owner)
             for path, mode in original_modes.items():
                 if os.path.exists(path):
                     os.chmod(path, mode)

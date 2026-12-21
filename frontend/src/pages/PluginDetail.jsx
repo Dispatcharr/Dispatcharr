@@ -37,6 +37,7 @@ import ConfirmationDialog from '../components/ConfirmationDialog.jsx';
 import PluginEnableConfirmModal from '../components/PluginEnableConfirmModal.jsx';
 import PluginHeader from '../components/PluginHeader.jsx';
 import PluginDetailPanel from '../components/PluginDetailPanel.jsx';
+import usePluginPageScrollbarGutter from '../hooks/usePluginPageScrollbarGutter.js';
 import PluginFieldList from '../components/PluginFieldList.jsx';
 import { PluginActionList, PluginActionStatus, PluginTaskList } from '../components/PluginActionList.jsx';
 import API from '../api';
@@ -91,6 +92,7 @@ const CollapsibleHeading = ({ label, isSingleCol, opened, onToggle }) => (
 // switch instead, which resets everything at once and is far less fragile
 // than auditing every useState for a manual reset.
 export default function PluginDetail() {
+  usePluginPageScrollbarGutter();
   const { key } = useParams();
   return <PluginDetailForKey key={key} routeKey={key} />;
 }
@@ -278,6 +280,7 @@ function PluginDetailForKey({ routeKey: key }) {
   }
 
   const missing = plugin.missing;
+  const safeModePaused = plugin.safe_mode_paused;
   const hasFields = !missing && enabled && plugin.fields?.length > 0;
   const hasActions = !missing && enabled && plugin.actions?.length > 0;
   const isSettingsDirty =
@@ -379,6 +382,7 @@ function PluginDetailForKey({ routeKey: key }) {
           plugin: plugin.name,
           actionId: action.id,
           actionLabel: action.label,
+          trigger: resp.trigger,
         });
         showNotification({
           id: `plugin-task-${resp.task_id}`,
@@ -561,7 +565,7 @@ function PluginDetailForKey({ routeKey: key }) {
                       size="xs"
                       value={enabled ? 'on' : 'off'}
                       onChange={(value) => handleEnableChange(value === 'on')}
-                      disabled={missing}
+                      disabled={missing || safeModePaused}
                       data={[
                         { label: 'Disabled', value: 'off' },
                         { label: 'Enabled', value: 'on' },
@@ -590,7 +594,7 @@ function PluginDetailForKey({ routeKey: key }) {
                       size="xs"
                       variant="default"
                       loading={reloadingCode}
-                      disabled={reloadingCode || missing}
+                      disabled={reloadingCode || missing || safeModePaused}
                       leftSection={!reloadIconOnly && <RotateCw size={14} />}
                       onClick={() => setReloadConfirmOpen(true)}
                       aria-label="Reload Plugin"

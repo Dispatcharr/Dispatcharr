@@ -177,7 +177,8 @@ def _build_filler_program(
     program_custom_properties = dict(custom_properties_extra or {})
     if opts.include_date:
         local_time = program_start_utc.astimezone(opts.source_tz)
-        program_custom_properties['date'] = local_time.strftime('%Y-%m-%d')
+        # XMLTV form (YYYYMMDD), written to the guide as is.
+        program_custom_properties['date'] = local_time.strftime('%Y%m%d')
     if opts.program_poster_url:
         program_custom_properties['icon'] = opts.program_poster_url
     return {

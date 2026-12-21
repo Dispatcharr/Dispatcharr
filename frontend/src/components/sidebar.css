@@ -41,4 +41,25 @@
   justify-content: flex-start;
 }
 
+.sidebar-toggle {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
 
+.sidebar-toggle-collapsed {
+  width: 30px;
+  height: 30px;
+}
+
+.sidebar-toggle-expand,
+.sidebar-toggle-collapsed:hover .sidebar-toggle-logo,
+.sidebar-toggle-collapsed:focus-visible .sidebar-toggle-logo {
+  display: none;
+}
+
+.sidebar-toggle-collapsed:hover .sidebar-toggle-expand,
+.sidebar-toggle-collapsed:focus-visible .sidebar-toggle-expand {
+  display: block;
+}

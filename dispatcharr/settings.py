@@ -368,6 +368,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_CLASSES": [],
     "DEFAULT_THROTTLE_RATES": {
         "login": "3/minute",
+        "schema": "50/minute",
         # Failed XC credential attempts only (see apps.accounts.xc_auth).
         "xc_auth": "10/minute",
         # Failed API-key attempts only (see ApiKeyAuthentication).
@@ -494,7 +495,12 @@ CELERY_TASK_SERIALIZER = "json"
 # Prevents unbounded growth from memory fragmentation or unexpected leaks.
 CELERY_WORKER_MAX_MEMORY_PER_CHILD = 524_288  # 512 MB in KB
 
-CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers.DatabaseScheduler"
+from dispatcharr.safe_mode import safe_mode_enabled
+
+CELERY_BEAT_SCHEDULER = (
+    "dispatcharr.safe_mode_scheduler.SafeModeScheduler"
+    if safe_mode_enabled() else "django_celery_beat.schedulers.DatabaseScheduler"
+)
 CELERY_BEAT_SCHEDULE = {
     # Explicitly disable the old fetch-channel-statuses task
     # This ensures it gets disabled when DatabaseScheduler syncs

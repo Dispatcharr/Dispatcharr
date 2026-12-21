@@ -129,6 +129,10 @@ class DvrOriginalAirDateTemplateTests(TestCase):
         cases = (
             ("2016-12-15", "2016-12-15"),
             ("20161215", "2016-12-15"),
+            ("20161215 +0100", "2016-12-15"),
+            ("2016121512", "2016-12-15"),
+            ("201612151230", "2016-12-15"),
+            ("20161215123000", "2016-12-15"),
             ("20161215000000 +0100", "2016-12-15"),
             ("2016-12-15T00:00:00", "2016-12-15"),
             ("2016-12-15 00:00:00", "2016-12-15"),
@@ -440,8 +444,8 @@ class LogoGuardTests(TestCase):
 
         program = {"title": "Test Channel HD", "id": prog.id}
 
-        # Mock _validate_url to return True for the icon URL
-        with patch("apps.channels.tasks._validate_url", return_value=True):
+        # Mock _validate_image_url to return True for the icon URL
+        with patch("apps.channels.tasks._validate_image_url", return_value=True):
             logo_id, url = self._call("Test Channel HD", program, channel_logo_id=10)
 
         # EPG icon should still be used (Stage 1 doesn't depend on title guard)

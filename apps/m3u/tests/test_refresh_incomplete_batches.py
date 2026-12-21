@@ -257,6 +257,39 @@ class RealBatchWriteFailureTests(TransactionTestCase):
         self.assertEqual(account.status, M3UAccount.Status.SUCCESS)
         self.assertIn("Total processed: 4", account.last_message)
 
+    def test_only_the_final_parsing_update_reaches_100(self):
+        # The frontend treats a parsing update at 100 as completion, so a
+        # per-batch update at 100 without counts shows an all-zero summary.
+        cases = [
+            (account_type, stream_count)
+            for account_type in (M3UAccount.Types.XC, M3UAccount.Types.STADNARD)
+            for stream_count in (1, 4)  # one batch, then two batches
+        ]
+        for account_type, stream_count in cases:
+            with self.subTest(account_type=account_type, stream_count=stream_count):
+                Stream.objects.all().delete()
+                M3UAccount.objects.all().delete()
+                ChannelGroup.objects.all().delete()
+                account, group = self._setup(account_type)
+                provider_streams = [
+                    self._provider_stream(f"S{i}", i) for i in range(stream_count)
+                ]
+
+                with patch("apps.m3u.tasks.send_m3u_update") as update:
+                    self._refresh(account, group, provider_streams)
+
+                done = [
+                    c for c in update.call_args_list
+                    if c.args[1:3] == ("parsing", 100)
+                ]
+                self.assertEqual(len(done), 1)
+                self.assertEqual(done[0].kwargs["status"], "success")
+                self.assertEqual(done[0].kwargs["streams_created"], stream_count)
+                self.assertTrue(any(
+                    c.args[1] == "parsing" and 0 < c.args[2] < 100
+                    for c in update.call_args_list
+                ))
+
     def test_row_the_database_rejects_makes_the_refresh_incomplete(self):
         account, group = self._setup(M3UAccount.Types.XC)
         old_seen = timezone.now() - timezone.timedelta(hours=1)

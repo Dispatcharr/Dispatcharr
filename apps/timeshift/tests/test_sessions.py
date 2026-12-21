@@ -601,6 +601,25 @@ class CatchupProxySessionAuthTests(TestCase):
         self.factory = APIRequestFactory()
         self.channel_uuid = uuid.uuid4()
 
+    @patch("dispatcharr.utils.CoreSettings.get_network_access_settings", return_value={})
+    @patch.object(views, "_serve_catchup", return_value=HttpResponse("ok"))
+    @patch.object(views, "get_channel_for_user")
+    @patch.object(views, "resolve_catchup_playback")
+    def test_playback_enforces_user_network(self, resolve, channel_lookup, serve, _settings):
+        user = MagicMock(id=42, is_authenticated=True)
+        user.custom_properties = {"allowed_networks": {"STREAMS": "10.99.99.0/24"}}
+        channel_lookup.return_value = MagicMock(id=8)
+        resolve.return_value = (user, "2026-06-08T17:00:00Z", None, channel_lookup.return_value)
+        for session in (False, True):
+            for ip, expected in (("127.0.0.1", 403), ("10.99.99.1", 200)):
+                query = "session_id=test" if session else "start=2026-06-08T17:00:00Z"
+                request = self.factory.get(f"/proxy/catchup/{self.channel_uuid}?{query}", REMOTE_ADDR=ip)
+                if not session:
+                    force_authenticate(request, user=user)
+                with self.subTest(session=session, ip=ip):
+                    self.assertEqual(views.catchup_proxy(request, self.channel_uuid).status_code, expected)
+        self.assertEqual(serve.call_count, 2)
+
     @patch.object(views, "resolve_catchup_playback")
     @patch.object(views, "network_access_allowed", return_value=True)
     @patch.object(views, "_serve_catchup", return_value=HttpResponse("ok"))

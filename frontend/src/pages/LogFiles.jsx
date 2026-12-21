@@ -12,7 +12,8 @@ import {
 } from '@mantine/core';
 import API from '../api';
 import DownloadLogButton from '../components/DownloadLogButton';
-import { CustomTable, useTable } from '../components/tables/CustomTable';
+import { CustomTable } from '../components/tables/CustomTable';
+import { useTable } from '../components/tables/CustomTable/useTable';
 import { useDateTimeFormat, format } from '../utils/dateTimeUtils.js';
 import { formatBytes } from '../utils/networkUtils.js';
 

@@ -4,7 +4,6 @@ Utilities for handling stream URLs and transformations.
 
 import regex
 from typing import Optional, Tuple, List
-from uuid import UUID
 from django.db import close_old_connections
 from django.shortcuts import get_object_or_404
 from apps.channels.models import Channel, Stream
@@ -14,7 +13,8 @@ from apps.m3u.connection_pool import (
     pool_has_capacity_for_profile,
     profile_available_for_channel_switch,
 )
-from .utils import get_logger
+from .utils import detect_stream_type, expand_random_user_agent, get_logger
+from core.utils import ACCEPT_HLS, ACCEPT_MPEGTS, is_uuid
 import requests
 
 logger = get_logger()
@@ -99,24 +99,32 @@ def preview_worker_id(stream_hash: str, m3u_profile_id: int) -> str:
     return f"{stream_hash}.p{int(m3u_profile_id)}"
 
 
+def last_client_releases_slot(channel_id, shutdown_delay) -> bool:
+    """Whether this disconnect should free the provider slot immediately.
+
+    A shutdown delay leaves the slot until coordinated stop, so a reconnect
+    rejoins it. Stream previews always wait for that stop: the worker stays
+    active until then, and a preview has no channel row that can reserve the
+    slot again.
+    """
+    if not is_uuid(channel_id):
+        return False
+    return shutdown_delay <= 0
+
+
 def release_worker_stream(worker_id: str) -> bool:
     """Release the M3U profile slot for a channel UUID or stream preview worker."""
-    stream_key, m3u_profile_id = parse_preview_worker_id(worker_id)
-    if m3u_profile_id is None:
+    if is_uuid(worker_id):
         try:
-            UUID(str(worker_id))
-        except (ValueError, TypeError):
+            channel = Channel.objects.get(uuid=worker_id)
+            return channel.release_stream()
+        except Channel.DoesNotExist:
             pass
-        else:
-            try:
-                channel = Channel.objects.get(uuid=worker_id)
-                return channel.release_stream()
-            except Channel.DoesNotExist:
-                pass
-            except Exception as e:
-                logger.debug(f"Channel release for worker {worker_id} failed: {e}")
-                return False
+        except Exception as e:
+            logger.debug(f"Channel release for worker {worker_id} failed: {e}")
+            return False
 
+    stream_key, m3u_profile_id = parse_preview_worker_id(worker_id)
     try:
         stream = Stream.objects.get(stream_hash=stream_key)
         return stream.release_stream(m3u_profile_id=m3u_profile_id)
@@ -579,13 +587,16 @@ def get_alternate_streams(
     Returns:
         List[dict]: List of stream information dictionaries with stream_id and profile_id
     """
+    # A stream preview plays one stream, so it has no alternates to fail over to.
+    if not is_uuid(channel_id):
+        return []
+
     try:
         from core.utils import RedisClient
 
-        # Get channel object
-        channel = get_stream_object(channel_id)
-        if isinstance(channel, Stream):
-            logger.error(f"Stream is not a channel")
+        channel = Channel.objects.filter(uuid=channel_id).first()
+        if channel is None:
+            logger.debug("Channel %s not found for alternate streams", channel_id)
             return []
 
         redis_client = RedisClient.get_client()
@@ -724,11 +735,18 @@ def validate_stream_url(url, user_agent=None, timeout=(5, 5)):
         return True, url, 200, "Non-HTTP protocol (UDP/RTP/RTSP) - validation skipped"
 
     try:
-        # Create session with proper headers
+        user_agent = expand_random_user_agent(user_agent)
+        # Create session with proper headers. Match Accept to the URL shape so
+        # we do not ask a TS endpoint for a playlist (or the reverse).
         session = requests.Session()
         headers = {
             'User-Agent': user_agent,
-            'Connection': 'close'  # Don't keep connection alive
+            'Accept': (
+                ACCEPT_HLS
+                if detect_stream_type(url) == 'hls'
+                else ACCEPT_MPEGTS
+            ),
+            'Connection': 'close',  # Don't keep connection alive
         }
         session.headers.update(headers)
 

@@ -31,7 +31,13 @@ from apps.channels.epg_matching import (
 from apps.channels.models import Channel
 from apps.epg.models import EPGData
 from core.models import CoreSettings
-from core.utils import acquire_task_lock, release_task_lock
+from core.utils import (
+    ACCEPT_IMAGE,
+    ACCEPT_JSON,
+    acquire_task_lock,
+    dispatcharr_http_headers,
+    release_task_lock,
+)
 
 from django.db import (
     DataError,
@@ -67,11 +73,13 @@ _url_validation_cache = {}
 _URL_CACHE_TTL = 300  # seconds
 
 
-def _validate_url(url, timeout=4):
-    """Validate that an HTTP(S) URL is reachable via HEAD request.
-    Returns True for non-HTTP URLs (skip validation) or 2xx/3xx responses.
-    Results are cached per-worker for 5 minutes to avoid redundant requests
-    when multiple recordings reference the same dead URL.
+def _validate_image_url(url, timeout=4):
+    """Probe whether a poster/icon HTTP(S) URL is reachable.
+
+    Sends image Accept and the Dispatcharr User-Agent so CDNs/WAFs see a
+    real client. Returns True for non-HTTP URLs (skip validation) or
+    2xx/3xx responses. Results are cached per-worker for 5 minutes to
+    avoid redundant requests when multiple recordings share a dead URL.
     """
     if not url or not isinstance(url, str):
         return False
@@ -84,15 +92,28 @@ def _validate_url(url, timeout=4):
         return cached[0]
 
     try:
-        resp = requests.head(url, timeout=timeout, allow_redirects=True)
-        if resp.status_code == 405:
-            # Server doesn't support HEAD; fall back to ranged GET
-            resp = requests.get(
-                url, timeout=timeout, allow_redirects=True,
-                headers={"Range": "bytes=0-0"}, stream=True,
-            )
-            resp.close()
-        result = resp.status_code < 400
+        from core.http_security import get_with_validated_redirects
+
+        headers = dispatcharr_http_headers(content_type=None, accept=ACCEPT_IMAGE)
+        with get_with_validated_redirects(
+            url,
+            timeout=timeout,
+            method="HEAD",
+            allow_private=True,
+            headers=headers,
+        ) as resp:
+            status_code = resp.status_code
+        if status_code == 405:
+            get_headers = {**headers, "Range": "bytes=0-0"}
+            with get_with_validated_redirects(
+                url,
+                timeout=timeout,
+                headers=get_headers,
+                stream=True,
+                allow_private=True,
+            ) as resp:
+                status_code = resp.status_code
+        result = status_code < 400
     except Exception:
         result = False
 
@@ -1234,10 +1255,9 @@ def _normalize_original_air_date(value):
         # (e.g. "2026-06-24 00:00:00").
         date_value = raw_value[:10]
         date_format = "%Y-%m-%d"
-    elif re.fullmatch(r"\d{8}", raw_value):
-        date_value = raw_value
-        date_format = "%Y%m%d"
-    elif re.fullmatch(r"\d{14}(?:\s+[+-]\d{4})?", raw_value):
+    elif re.fullmatch(r"\d{8}(?:\d{2}){0,3}(?:\s+[+-]\d{4})?", raw_value):
+        # XMLTV compact form: YYYYMMDD optionally followed by hh, mm and ss,
+        # then an optional UTC offset. Only the calendar date is used.
         date_value = raw_value[:8]
         date_format = "%Y%m%d"
 
@@ -1492,6 +1512,23 @@ def _build_output_paths(channel, program, start_time, end_time, recording_id):
     # Avoid overwriting an existing MKV from a different recording.  The HLS
     # working directory is keyed by recording id, so it cannot collide and is
     # not part of this check.
+    #
+    # The MKV only appears on disk after the post-recording remux, so a
+    # recording that is still in progress (e.g. part 1 of a two-part episode
+    # airing back to back with part 2) does not occupy its path yet.  Paths
+    # already claimed by other recordings in the database count as taken too.
+    from apps.channels.models import Recording
+
+    try:
+        claimed_paths = set(
+            Recording.objects
+            .exclude(id=recording_id)
+            .filter(custom_properties__file_path__startswith=os.path.splitext(final_path)[0])
+            .values_list('custom_properties__file_path', flat=True)
+        )
+    except Exception:
+        claimed_paths = set()
+
     base, ext = os.path.splitext(final_path)
     counter = 1
     while True:
@@ -1499,7 +1536,7 @@ def _build_output_paths(channel, program, start_time, end_time, recording_id):
             mkv_occupied = os.stat(final_path).st_size > 0
         except OSError:
             mkv_occupied = False
-        if not mkv_occupied:
+        if not mkv_occupied and final_path not in claimed_paths:
             break
         counter += 1
         final_path = f"{base}_{counter}{ext}"
@@ -3514,11 +3551,11 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
             if epg_program and epg_program.custom_properties:
                 epg_props = epg_program.custom_properties or {}
                 poster_url = _pick_best_image_from_epg_props(epg_props)
-                if poster_url and not _validate_url(poster_url):
+                if poster_url and not _validate_image_url(poster_url):
                     poster_url = None
                 if not poster_url:
                     icon = epg_props.get("icon")
-                    if isinstance(icon, str) and icon and _validate_url(icon):
+                    if isinstance(icon, str) and icon and _validate_image_url(icon):
                         poster_url = icon
     except Exception:
         pass
@@ -3556,11 +3593,15 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
                     year = str(d)[:4]
                 imdb_id = epg_props.get('imdb.com_id')
 
+            artwork_headers = dispatcharr_http_headers(
+                content_type=None, accept=ACCEPT_JSON,
+            )
+
             # TMDB: by IMDb ID
             if not poster_url and tmdb_key and imdb_id:
                 try:
                     url = f"https://api.themoviedb.org/3/find/{quote(imdb_id)}?api_key={tmdb_key}&external_source=imdb_id"
-                    resp = requests.get(url, timeout=5)
+                    resp = requests.get(url, headers=artwork_headers, timeout=5)
                     if resp.ok:
                         data = resp.json() or {}
                         picks = []
@@ -3579,7 +3620,7 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
                     q = quote(title)
                     extra = f"&year={year}" if year else ""
                     url = f"https://api.themoviedb.org/3/search/multi?api_key={tmdb_key}&query={q}{extra}"
-                    resp = requests.get(url, timeout=5)
+                    resp = requests.get(url, headers=artwork_headers, timeout=5)
                     if resp.ok:
                         data = resp.json() or {}
                         results = data.get('results') or []
@@ -3602,7 +3643,7 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
                     else:
                         url = None
                     if url:
-                        resp = requests.get(url, timeout=5)
+                        resp = requests.get(url, headers=artwork_headers, timeout=5)
                         if resp.ok:
                             data = resp.json() or {}
                             p = data.get('Poster')
@@ -3617,10 +3658,13 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
     if not poster_url and not poster_logo_id and _title and not _title_is_channel_name:
         try:
             title = _title
+            artwork_headers = dispatcharr_http_headers(
+                content_type=None, accept=ACCEPT_JSON,
+            )
             # TVMaze
             try:
                 url = f"https://api.tvmaze.com/singlesearch/shows?q={quote(title)}"
-                resp = requests.get(url, timeout=5)
+                resp = requests.get(url, headers=artwork_headers, timeout=5)
                 if resp.ok:
                     data = resp.json() or {}
                     img = (data.get('image') or {})
@@ -3634,7 +3678,7 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
                 try:
                     for media in ('movie', 'tvShow'):
                         url = f"https://itunes.apple.com/search?term={quote(title)}&media={media}&limit=1"
-                        resp = requests.get(url, timeout=5)
+                        resp = requests.get(url, headers=artwork_headers, timeout=5)
                         if resp.ok:
                             data = resp.json() or {}
                             results = data.get('results') or []
@@ -3654,10 +3698,10 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
             val = program.get(key)
             if isinstance(val, dict):
                 candidate = val.get("url")
-                if candidate and _validate_url(candidate):
+                if candidate and _validate_image_url(candidate):
                     poster_url = candidate
                     break
-            elif isinstance(val, str) and val and _validate_url(val):
+            elif isinstance(val, str) and val and _validate_image_url(val):
                 poster_url = val
                 break
 

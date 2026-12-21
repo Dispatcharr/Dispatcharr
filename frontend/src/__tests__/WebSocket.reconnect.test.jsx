@@ -47,12 +47,6 @@ vi.mock('../store/playlists', () => ({
   }),
 }));
 
-vi.mock('../store/epgs', () => ({
-  default: Object.assign((selector) => selector(epgsState), {
-    getState: () => epgsState,
-  }),
-}));
-
 vi.mock('../store/logos', () => ({
   default: Object.assign((selector) => selector(logosState), {
     getState: () => logosState,
@@ -75,6 +69,7 @@ vi.mock('../store/plugins.jsx', () => ({
 vi.mock('../api', () => ({
   default: {
     getNotifications: vi.fn(),
+    getEPGData: vi.fn().mockResolvedValue([]),
   },
 }));
 
@@ -122,14 +117,6 @@ const playlistsState = {
   playlists: {},
 };
 
-const epgsState = {
-  epgs: {},
-  fetchEPGs: vi.fn(),
-  fetchEPGData: vi.fn(),
-  updateEPG: vi.fn(),
-  updateEPGProgress: vi.fn(),
-};
-
 const logosState = {
   fetchAllLogos: vi.fn(),
   fetchLogosByIds: vi.fn(),
@@ -170,6 +157,7 @@ class MockWebSocket {
 
 let useWebSocketHook = () => [false, null, null];
 let latestSend = null;
+let useEPGsStore;
 
 function ReadyProbe() {
   const [ready, send] = useWebSocketHook();
@@ -192,6 +180,8 @@ describe('WebsocketProvider reconnect backoff', () => {
     vi.stubGlobal('WebSocket', MockWebSocket);
     latestSend = null;
     WebsocketProvider = (await import('../WebSocket')).WebsocketProvider;
+    useEPGsStore = (await import('../store/epgs')).default;
+    useEPGsStore.setState({ epgs: {}, refreshProgress: {} });
     useWebSocketHook = (await import('../WebSocketContext')).useWebSocket;
   });
 
@@ -296,6 +286,46 @@ describe('WebsocketProvider reconnect backoff', () => {
     expect(refreshAfterPluginAction).toHaveBeenCalledTimes(1);
     expect(refreshAfterPluginAction).toHaveBeenCalledWith(result);
   });
+
+  it.each([undefined, '', 'No channels mapped to this EPG source'])(
+    'clears a previous EPG error through WebSocket completion (message: %s)',
+    async (message) => {
+      useEPGsStore.setState({
+        epgs: {
+          2: {
+            id: 2,
+            name: 'Test EPG',
+            status: 'error',
+            last_message: 'HTTP error 503',
+          },
+        },
+      });
+      render(
+        <WebsocketProvider>
+          <div>child</div>
+        </WebsocketProvider>
+      );
+      const socket = MockWebSocket.instances[0];
+      await act(async () => {
+        await socket.onmessage({
+          data: JSON.stringify({
+            data: {
+              type: 'epg_refresh',
+              source: 2,
+              action: 'parsing_programs',
+              progress: 100,
+              status: 'success',
+              ...(message === undefined ? {} : { message }),
+            },
+          }),
+        });
+      });
+      expect(useEPGsStore.getState().epgs[2]).toMatchObject({
+        status: 'success',
+        last_message: message ?? '',
+      });
+    }
+  );
 
   it('does not stack a second retry when close fires twice', async () => {
     render(

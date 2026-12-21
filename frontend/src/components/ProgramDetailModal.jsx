@@ -24,6 +24,7 @@ import {
   useDateTimeFormat,
 } from '../utils/dateTimeUtils';
 import { imdbUrl, tmdbUrl } from '../utils/externalUrls';
+import { formatEpgDate } from '../utils/epgDateUtils';
 
 const overlayProps = { color: '#000', backgroundOpacity: 0.55, blur: 0 };
 
@@ -74,7 +75,7 @@ export default function ProgramDetailModal({
 
   const showVideo = useVideoStore((s) => s.showVideo);
   const env_mode = useSettingsStore((s) => s.environment.env_mode);
-  const { timeFormat } = useDateTimeFormat();
+  const { timeFormat, dateYearFormat } = useDateTimeFormat();
 
   useEffect(() => {
     if (!opened || !program) {
@@ -120,6 +121,8 @@ export default function ProgramDetailModal({
 
   // Merge detail data with grid data (detail enriches, grid is baseline)
   const d = detailData || {};
+  const productionDate = formatEpgDate(d.production_date, dateYearFormat);
+  const originalAirDate = formatEpgDate(d.original_air_date, dateYearFormat);
   const seasonEpisodeLabel = formatSeasonEpisode(
     d.season ?? program.season,
     d.episode ?? program.episode
@@ -271,7 +274,7 @@ export default function ProgramDetailModal({
             </Stack>
 
             <Group gap="sm">
-              {program.isLive && channel && (
+              {program.isLive && channel?.uuid && (
                 <Button
                   leftSection={<Video size={14} />}
                   variant="filled"
@@ -370,8 +373,8 @@ export default function ProgramDetailModal({
         )}
 
         {(d.language ||
-          d.original_air_date ||
-          (d.production_date && d.is_previously_shown) ||
+          originalAirDate ||
+          (productionDate && d.is_previously_shown) ||
           starRatings.length > 0) && (
           <>
             <Divider color="#333" />
@@ -384,20 +387,20 @@ export default function ProgramDetailModal({
                   {d.language}
                 </Text>
               )}
-              {d.production_date && d.is_previously_shown && (
+              {productionDate && d.is_previously_shown && (
                 <Text size="sm" c="dimmed">
                   <Text span fw={600}>
                     First aired:{' '}
                   </Text>
-                  {d.production_date}
+                  {productionDate}
                 </Text>
               )}
-              {d.original_air_date && (
+              {originalAirDate && (
                 <Text size="sm" c="dimmed">
                   <Text span fw={600}>
                     Original Air:{' '}
                   </Text>
-                  {d.original_air_date}
+                  {originalAirDate}
                 </Text>
               )}
               {starRatings.map((sr, i) => (
