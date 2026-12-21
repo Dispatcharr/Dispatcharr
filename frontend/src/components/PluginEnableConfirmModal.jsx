@@ -1,6 +1,6 @@
 import React from 'react';
 import { Divider, List, Stack, Text, Tooltip } from '@mantine/core';
-import { ShieldCheck } from 'lucide-react';
+import { AlertTriangle, ShieldCheck } from 'lucide-react';
 import ConfirmationDialog from './ConfirmationDialog.jsx';
 import { usePluginStore } from '../store/plugins.jsx';
 import {
@@ -22,6 +22,7 @@ export default function PluginEnableConfirmModal() {
   );
   const capabilities = plugin?.capabilities || [];
   const requiresRestart = capabilities.some((c) => c.requires_restart);
+  const hasUnknownCapability = capabilities.some((c) => c.known === false);
   const capabilityGroups = capabilities.reduce((groups, capability) => {
     const group =
       typeof capability.group === 'object' && capability.group
@@ -99,6 +100,12 @@ export default function PluginEnableConfirmModal() {
                   </Text>
                 </>
               )}
+            </PluginWarningBox>
+          )}
+          {hasUnknownCapability && (
+            <PluginWarningBox tone="caution" icon={<AlertTriangle size={16} />}>
+              This plugin requests an unknown capability and may not load correctly
+              on this version of Dispatcharr.
             </PluginWarningBox>
           )}
           <PluginSupportDisclaimer />

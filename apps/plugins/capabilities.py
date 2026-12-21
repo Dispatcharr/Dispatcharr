@@ -223,6 +223,7 @@ def describe_capabilities(capability_ids: List[str]) -> List[Dict[str, Any]]:
                 "label": info["label"],
                 "description": info["description"],
                 "requires_restart": bool(info.get("requires_restart", False)),
+                "known": True,
             })
         else:
             group = CAPABILITY_GROUPS["other"]
@@ -232,6 +233,7 @@ def describe_capabilities(capability_ids: List[str]) -> List[Dict[str, Any]]:
                 "label": f"Custom capability: {capability_id}",
                 "description": "",
                 "requires_restart": False,
+                "known": False,
             })
     return described
 
