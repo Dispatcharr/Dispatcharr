@@ -71,6 +71,7 @@ class ProxyServer:
         self._stopping_channels = set()  # channels with an active stop_channel call in progress
         self._stopping_since = {}  # channel_id -> time.time() when stop_channel began
         self._local_stop_locks = {}
+        self._stop_claim_locks = {}  # channel_id -> threading.Lock guarding the _stopping_channels claim
         self._channel_init_locks = {}  # short critical sections for setup claims
         self._channels_setting_up = set()  # same-worker in-progress setup claims
         # Managers kept until the stream OS thread exits (may outlive stream_managers dict)
@@ -1729,6 +1730,31 @@ class ProxyServer:
             self._local_stop_locks[channel_id] = lock
         return lock
 
+    def claim_channel_stop(self, channel_id):
+        """Atomically claim the stop for *channel_id* in this worker.
+
+        Returns False if a stop is already claimed. The check and the add are
+        done under one per-channel lock so two overlapping stops cannot both
+        pass. The claim is released in ``stop_channel()``'s ``finally`` (or by
+        ``release_channel_stop_claim()`` if the caller gives up before that).
+        """
+        # dict.setdefault is atomic, so both callers get the same lock. Locks
+        # are kept per channel id rather than popped, since popping would let a
+        # later caller create a second lock while an earlier one still holds
+        # the first.
+        lock = self._stop_claim_locks.setdefault(channel_id, threading.Lock())
+        with lock:
+            if channel_id in self._stopping_channels:
+                return False
+            self._stopping_channels.add(channel_id)
+            self._stopping_since[channel_id] = time.time()
+            return True
+
+    def release_channel_stop_claim(self, channel_id):
+        """Release a claim taken with ``claim_channel_stop()``."""
+        self._stopping_channels.discard(channel_id)
+        self._stopping_since.pop(channel_id, None)
+
     def _get_channel_init_lock(self, channel_id):
         """Per-channel gevent lock for short setup-claim critical sections."""
         lock = self._channel_init_locks.get(channel_id)
@@ -1837,13 +1863,18 @@ class ProxyServer:
             except Exception as e:
                 logger.error(f"Error during forced cleanup for channel {channel_id}: {e}")
 
-    def stop_channel(self, channel_id):
-        """Stop a channel with proper ownership handling"""
-        if channel_id in self._stopping_channels:
+    def stop_channel(self, channel_id, claimed=False):
+        """Stop a channel with proper ownership handling.
+
+        ``claimed=True`` means the caller already holds the stop claim from
+        ``claim_channel_stop()`` (``ChannelService.stop_channel()`` does this
+        so the stopping marker is only written by the call that owns the stop),
+        so this call runs the full teardown instead of treating itself as a
+        duplicate.
+        """
+        if not claimed and not self.claim_channel_stop(channel_id):
             logger.debug(f"stop_channel already in progress for {channel_id}, ignoring duplicate call")
             return
-        self._stopping_channels.add(channel_id)
-        self._stopping_since[channel_id] = time.time()
         stop_event_data = None
         redis_cleaned = False
         try:
@@ -1890,8 +1921,7 @@ class ProxyServer:
                     logger.error(
                         f"Error cleaning Redis keys for channel {channel_id} during finally: {e}"
                     )
-            self._stopping_channels.discard(channel_id)
-            self._stopping_since.pop(channel_id, None)
+            self.release_channel_stop_claim(channel_id)
 
     def check_inactive_channels(self):
         """Check for inactive channels (no clients) and stop them"""

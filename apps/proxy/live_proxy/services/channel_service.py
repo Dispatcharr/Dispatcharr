@@ -605,10 +605,11 @@ class ChannelService:
             except Exception as e:
                 logger.error(f"Error fetching channel state: {e}")
 
-        # A stop for this channel is already running in this worker. Re-marking
-        # here would recreate the stopping key after that stop has already
-        # cleaned Redis, blocking new clients until the key's TTL expires.
-        if channel_id in proxy_server._stopping_channels:
+        # Claim the stop before writing the stopping marker, with the check and
+        # the claim done together. If a stop is already running in this worker,
+        # re-marking here could recreate the stopping key after that stop has
+        # already cleaned Redis, blocking new clients until the key's TTL expires.
+        if not proxy_server.claim_channel_stop(channel_id):
             logger.debug(f"Stop already in progress for channel {channel_id}, ignoring duplicate request")
             return {
                 'status': 'success',
@@ -621,10 +622,15 @@ class ChannelService:
 
         # Mark stopping in Redis and notify all workers before local teardown.
         # stop_channel() releases profile slots via _clean_redis_keys() before Redis deletion.
-        if proxy_server.redis_client:
-            ChannelService.mark_channel_stopping(channel_id, broadcast=True)
-            logger.info(f"Marked channel {channel_id} stopping and broadcast stop to all workers")
-        local_result = proxy_server.stop_channel(channel_id)
+        try:
+            if proxy_server.redis_client:
+                ChannelService.mark_channel_stopping(channel_id, broadcast=True)
+                logger.info(f"Marked channel {channel_id} stopping and broadcast stop to all workers")
+        except BaseException:
+            proxy_server.release_channel_stop_claim(channel_id)
+            raise
+        # stop_channel() releases the claim in its finally block.
+        local_result = proxy_server.stop_channel(channel_id, claimed=True)
 
         return {
             'status': 'success',
