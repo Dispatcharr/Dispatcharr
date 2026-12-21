@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-21
+
 ### Added
 
 - **Channel groups can be ordered manually.** Admins can set the order groups appear in without changing any channel numbers. (Closes #602) - Thanks [@purplehat93](https://github.com/purplehat93)
