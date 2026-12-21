@@ -605,11 +605,11 @@ class ChannelService:
             except Exception as e:
                 logger.error(f"Error fetching channel state: {e}")
 
-        # Claim the stop before writing the stopping marker, with the check and
-        # the claim done together. If a stop is already running in this worker,
-        # re-marking here could recreate the stopping key after that stop has
-        # already cleaned Redis, blocking new clients until the key's TTL expires.
-        if not proxy_server.claim_channel_stop(channel_id):
+        # Claim the stop before writing the stopping marker. A duplicate that
+        # re-marked could recreate the stopping key after the running stop has
+        # cleaned Redis, blocking new clients until the key's TTL expires.
+        claim = proxy_server.claim_channel_stop(channel_id)
+        if claim is None:
             logger.debug(f"Stop already in progress for channel {channel_id}, ignoring duplicate request")
             return {
                 'status': 'success',
@@ -627,10 +627,10 @@ class ChannelService:
                 ChannelService.mark_channel_stopping(channel_id, broadcast=True)
                 logger.info(f"Marked channel {channel_id} stopping and broadcast stop to all workers")
         except BaseException:
-            proxy_server.release_channel_stop_claim(channel_id)
+            proxy_server.release_channel_stop_claim(channel_id, claim)
             raise
         # stop_channel() releases the claim in its finally block.
-        local_result = proxy_server.stop_channel(channel_id, claimed=True)
+        local_result = proxy_server.stop_channel(channel_id, claim=claim)
 
         return {
             'status': 'success',

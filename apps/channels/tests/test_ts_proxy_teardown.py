@@ -1,7 +1,6 @@
 """Tests for multi-worker channel teardown coordination."""
 import threading
 import time
-import types
 from unittest.mock import ANY, MagicMock, patch
 
 from django.test import TestCase
@@ -180,7 +179,7 @@ class ChannelTeardownAvailabilityTests(TestCase):
         redis.hgetall.return_value = {}
         server = _mock_proxy_server(redis)
         server.check_if_channel_exists.return_value = True
-        server.claim_channel_stop.return_value = False
+        server.claim_channel_stop.return_value = None
         mock_get_instance.return_value = server
 
         result = ChannelService.stop_channel(CHANNEL_ID)
@@ -206,75 +205,9 @@ class ChannelTeardownAvailabilityTests(TestCase):
         redis.setex.assert_any_call(RedisKeys.channel_stopping(CHANNEL_ID), 60, "true")
         mock_publish.assert_called_once_with(CHANNEL_ID)
         server.claim_channel_stop.assert_called_once_with(CHANNEL_ID)
-        server.stop_channel.assert_called_once_with(CHANNEL_ID, claimed=True)
-
-    @patch("apps.proxy.live_proxy.services.channel_service.ChannelService._publish_channel_stop_event")
-    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
-    def test_overlapping_stops_do_not_leave_stopping_key_after_cleanup(self, mock_get_instance, mock_publish):
-        """A second stop that overlaps the first must not re-mark after cleanup.
-
-        The second call starts while the first is writing the stopping marker
-        (before it reaches ProxyServer.stop_channel). Its own marker write, if
-        any, is held until the first call has run _clean_redis_keys(), which is
-        the ordering that used to leave the key behind for its 60s TTL.
-        """
-        stopping_key = RedisKeys.channel_stopping(CHANNEL_ID)
-        store = {}
-        second_progressed = threading.Event()
-        first_cleaned = threading.Event()
-        second_done = threading.Event()
-        threads = {}
-
-        def setex(key, ttl, value):
-            current = threading.current_thread()
-            if current is threads.get("second"):
-                second_progressed.set()
-                first_cleaned.wait(5)
-            elif "second" not in threads:
-                threads["second"] = threading.Thread(target=run_second)
-                threads["second"].start()
-                second_progressed.wait(5)
-            store[key] = value
-
-        def run_second():
-            try:
-                threads["second_result"] = ChannelService.stop_channel(CHANNEL_ID)
-            finally:
-                second_progressed.set()
-                second_done.set()
-
-        def clean_redis_keys(channel_id):
-            store.pop(RedisKeys.channel_stopping(channel_id), None)
-            first_cleaned.set()
-
-        redis = MagicMock()
-        redis.hgetall.return_value = {}
-        redis.exists.side_effect = lambda key: key in store
-        redis.setex.side_effect = setex
-
-        server = _mock_proxy_server(redis)
-        server.check_if_channel_exists.return_value = True
-        server.am_i_owner.return_value = False
-        server._stopping_since = {}
-        server._stop_claim_locks = {}
-        server.claim_channel_stop = types.MethodType(ProxyServer.claim_channel_stop, server)
-        server.release_channel_stop_claim = types.MethodType(ProxyServer.release_channel_stop_claim, server)
-        server.stop_channel = types.MethodType(ProxyServer.stop_channel, server)
-        server._clean_redis_keys.side_effect = clean_redis_keys
-        # Keep the first stop in local teardown until the second call returns,
-        # so the second call cannot run its own full teardown afterwards.
-        server._stop_local_stream_activity.side_effect = lambda channel_id: second_done.wait(5)
-        mock_get_instance.return_value = server
-
-        first_result = ChannelService.stop_channel(CHANNEL_ID)
-        threads["second"].join(5)
-
-        self.assertFalse(threads["second"].is_alive())
-        self.assertNotIn(stopping_key, store)
-        self.assertTrue(first_result["local_stop_result"])
-        server._stop_local_stream_activity.assert_called_once_with(CHANNEL_ID)
-        self.assertEqual(threads["second_result"]["message"], "Channel stop already in progress")
-        self.assertEqual(server._stopping_channels, set())
+        server.stop_channel.assert_called_once_with(
+            CHANNEL_ID, claim=server.claim_channel_stop.return_value
+        )
 
 
 class ClientManagerAddClientTests(TestCase):
@@ -617,6 +550,116 @@ class StopChannelTeardownTests(TestCase):
         self.assertEqual(call_order, ["redis", "release", "local"])
         server._collect_channel_stop_event_data.assert_called_once_with(CHANNEL_ID)
         mock_stop_event.assert_called_once_with(stop_data)
+
+    @patch.object(ProxyServer, "_log_channel_stop_event")
+    @patch.object(ProxyServer, "_clean_redis_keys")
+    @patch.object(ProxyServer, "_stop_local_stream_activity")
+    def test_stuck_stop_does_not_release_a_newer_claim(
+        self, mock_stop_local, _mock_clean_redis, _mock_stop_event
+    ):
+        server = self._make_server()
+        clock = [1000.0]
+        newer_claims = []
+
+        def stop_local(channel_id):
+            if mock_stop_local.call_count > 1:
+                return
+            # The first stop outlives the watchdog, which drops its claim,
+            # and then a later stop claims the channel.
+            clock[0] += 3600
+            server._recover_stuck_channel_stops()
+            newer_claims.append(server.claim_channel_stop(channel_id))
+
+        mock_stop_local.side_effect = stop_local
+
+        with patch("apps.proxy.live_proxy.server.time.time", side_effect=lambda: clock[0]):
+            server.stop_channel(CHANNEL_ID)
+
+        self.assertTrue(newer_claims[0])
+        self.assertIn(CHANNEL_ID, server._stopping_channels)
+
+    @patch("apps.proxy.live_proxy.services.channel_service.ChannelService.mark_channel_stopping")
+    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
+    def test_stop_channel_releases_claim_when_marking_is_interrupted(
+        self, mock_get_instance, mock_mark
+    ):
+        class Interrupted(BaseException):
+            """Stands in for a greenlet kill, which skips except Exception."""
+
+        server = self._make_server()
+        server.check_if_channel_exists = MagicMock(return_value=True)
+        mock_get_instance.return_value = server
+        mock_mark.side_effect = Interrupted
+
+        with self.assertRaises(Interrupted):
+            ChannelService.stop_channel(CHANNEL_ID)
+
+        self.assertEqual(server._stopping_channels, set())
+
+    @patch.object(ProxyServer, "_log_channel_stop_event")
+    @patch.object(ProxyServer, "_clean_redis_keys")
+    @patch.object(ProxyServer, "_stop_local_stream_activity")
+    @patch("apps.proxy.live_proxy.services.channel_service.ChannelService._publish_channel_stop_event")
+    @patch("apps.proxy.live_proxy.services.channel_service.ProxyServer.get_instance")
+    def test_overlapping_stops_do_not_leave_stopping_key_after_cleanup(
+        self, mock_get_instance, _mock_publish, mock_stop_local, mock_clean_redis, _mock_stop_event
+    ):
+        """A second stop that overlaps the first must not re-mark after cleanup.
+
+        The second call starts while the first is writing the stopping marker,
+        before it reaches ProxyServer.stop_channel. Any marker write by the
+        second call is held until the first has cleaned Redis, which is the
+        ordering that would leave the key behind for its full TTL.
+        """
+        server = self._make_server()
+        server.check_if_channel_exists = MagicMock(return_value=True)
+        mock_get_instance.return_value = server
+
+        store = {}
+        second_progressed = threading.Event()
+        first_cleaned = threading.Event()
+        second_done = threading.Event()
+        second_threads = []
+        second_results = []
+
+        def run_second():
+            try:
+                second_results.append(ChannelService.stop_channel(CHANNEL_ID))
+            finally:
+                second_progressed.set()
+                second_done.set()
+
+        def setex(key, ttl, value):
+            if not second_threads:
+                second_threads.append(threading.Thread(target=run_second))
+                second_threads[0].start()
+                second_progressed.wait(5)
+            elif threading.current_thread() is second_threads[0]:
+                second_progressed.set()
+                first_cleaned.wait(5)
+            store[key] = value
+
+        def clean_redis_keys(channel_id):
+            store.pop(RedisKeys.channel_stopping(channel_id), None)
+            first_cleaned.set()
+
+        server.redis_client.hgetall.return_value = {}
+        server.redis_client.exists.side_effect = lambda key: key in store
+        server.redis_client.setex.side_effect = setex
+        mock_clean_redis.side_effect = clean_redis_keys
+        # Keep the first stop in local teardown until the second call returns,
+        # so the second call cannot run its own full teardown afterwards.
+        mock_stop_local.side_effect = lambda channel_id: second_done.wait(5)
+
+        first_result = ChannelService.stop_channel(CHANNEL_ID)
+        second_threads[0].join(5)
+
+        self.assertFalse(second_threads[0].is_alive())
+        self.assertNotIn(RedisKeys.channel_stopping(CHANNEL_ID), store)
+        self.assertTrue(first_result["local_stop_result"])
+        mock_stop_local.assert_called_once_with(CHANNEL_ID)
+        self.assertEqual(second_results[0]["message"], "Channel stop already in progress")
+        self.assertEqual(server._stopping_channels, set())
 
 
 class CleanRedisKeysOrderTests(TestCase):
