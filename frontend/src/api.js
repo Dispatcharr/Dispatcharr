@@ -3291,9 +3291,12 @@ export default class API {
     }
   }
 
-  static async getRecordings() {
+  static async getRecordings({ forGuide = false } = {}) {
     try {
-      const response = await request(`${host}/api/channels/recordings/`);
+      const query = forGuide ? '?for_guide=true' : '';
+      const response = await request(
+        `${host}/api/channels/recordings/${query}`
+      );
 
       return response;
     } catch (e) {

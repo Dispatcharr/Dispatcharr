@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MantineProvider } from '@mantine/core';
 import ProgramSearchPanel from '../ProgramSearchPanel';
 import API from '../../api';
+import { mapRecordingsByChannel } from '../../utils/guideUtils';
 
 vi.mock('../../api', () => ({
   default: {
@@ -48,6 +49,20 @@ describe('ProgramSearchPanel', () => {
     ...overrides,
   });
 
+  const makeRecording = (channel) => ({
+    id: 9,
+    channel,
+    start_time: '2024-01-15T11:30:00Z',
+    end_time: '2024-01-15T12:30:00Z',
+    custom_properties: {
+      program: {
+        id: 1,
+        start_time: '2024-01-15T11:30:00Z',
+        end_time: '2024-01-15T12:30:00Z',
+      },
+    },
+  });
+
   const makeResponse = (results, count = results.length) => ({
     count,
     next: null,
@@ -60,7 +75,7 @@ describe('ProgramSearchPanel', () => {
     render(
       <ProgramSearchPanel
         visible
-        recordingsByProgramId={new Map()}
+        recordingsByChannel={new Map()}
         onSelect={onSelect}
         {...props}
       />,
@@ -107,7 +122,7 @@ describe('ProgramSearchPanel', () => {
       rerender(
         <ProgramSearchPanel
           visible
-          recordingsByProgramId={new Map()}
+          recordingsByChannel={new Map()}
           onSelect={onSelect}
         />
       );
@@ -522,7 +537,7 @@ describe('ProgramSearchPanel', () => {
         <ProgramSearchPanel
           visible
           nowMs={after}
-          recordingsByProgramId={new Map()}
+          recordingsByChannel={new Map()}
           onSelect={onSelect}
         />
       );
@@ -545,7 +560,7 @@ describe('ProgramSearchPanel', () => {
         ])
       );
       renderPanel({
-        recordingsByProgramId: new Map([[1, { id: 9 }]]),
+        recordingsByChannel: mapRecordingsByChannel([makeRecording(101)]),
       });
       await typeQuery('news');
 
@@ -555,6 +570,33 @@ describe('ProgramSearchPanel', () => {
       expect(row.getByText('NEW')).toBeInTheDocument();
       expect(row.getByText('S01E02')).toBeInTheDocument();
       expect(row.queryByText('PREMIERE')).not.toBeInTheDocument();
+    });
+
+    it('marks and opens the channel that will record', async () => {
+      const channel = (id, name) => ({ id, name, channel_number: id });
+      API.searchPrograms.mockResolvedValue(
+        makeResponse([
+          makeResult({
+            channels: [channel(101, 'News One'), channel(102, 'News Two')],
+          }),
+        ])
+      );
+      renderPanel({
+        recordingsByChannel: mapRecordingsByChannel([makeRecording(102)]),
+      });
+      await typeQuery('news');
+
+      const marker = screen.getByRole('img', {
+        name: 'Set to record on this channel',
+      });
+      expect(marker.closest('button')).toHaveTextContent('News Two');
+
+      fireEvent.click(screen.getByText('Evening News'));
+
+      expect(onSelect).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ id: 102 })
+      );
     });
   });
 });
