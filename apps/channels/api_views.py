@@ -6,7 +6,12 @@ from rest_framework.decorators import action
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from apps.accounts.authentication import ApiKeyAuthentication, QueryParamJWTAuthentication
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
-from drf_spectacular.utils import extend_schema, OpenApiParameter, inline_serializer
+from drf_spectacular.utils import (
+    OpenApiParameter,
+    extend_schema,
+    extend_schema_view,
+    inline_serializer,
+)
 from drf_spectacular.types import OpenApiTypes
 from rest_framework import serializers
 from django.shortcuts import get_object_or_404, get_list_or_404
@@ -3884,13 +3889,49 @@ def _resolve_recording_storage_path(path):
     )
 
 
+# A recording in one of these states gets no TV Guide indicator. The frontend
+# applies the same rule in utils/guideRecordingFilter.js.
+_GUIDE_HIDDEN_RECORDING_STATUSES = ("stopped", "completed", "interrupted", "failed")
+
+
+def _guide_indicator_recordings(queryset):
+    """Limit *queryset* to recordings that are scheduled or recording."""
+    # Scheduled recordings can have no status key. Excluding by status alone
+    # would drop them, because SQL comparisons with a missing key are null.
+    return queryset.filter(
+        Q(custom_properties__status__isnull=True)
+        | ~Q(custom_properties__status__in=_GUIDE_HIDDEN_RECORDING_STATUSES),
+        end_time__gt=timezone.now(),
+    )
+
+
+@extend_schema_view(
+    list=extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "for_guide",
+                OpenApiTypes.BOOL,
+                description=(
+                    "Only return recordings the TV Guide shows an indicator for: "
+                    "those that have not ended and are not stopped, completed, "
+                    "interrupted, or failed."
+                ),
+            ),
+        ],
+    ),
+)
 class RecordingViewSet(viewsets.ModelViewSet):
     queryset = Recording.objects.all()
     serializer_class = RecordingSerializer
 
     def get_queryset(self):
         qs = super().get_queryset().select_related("channel")
-        return recordings_queryset_for_user(qs, getattr(self.request, "user", None))
+        qs = recordings_queryset_for_user(qs, getattr(self.request, "user", None))
+        if self.action == "list" and _parse_request_bool(
+            self.request.query_params.get("for_guide")
+        ):
+            qs = _guide_indicator_recordings(qs)
+        return qs
 
     def get_permissions(self):
         # file/hls use AllowAny so DRF does not reject requests before auth
@@ -4219,13 +4260,30 @@ class RecordingViewSet(viewsets.ModelViewSet):
             )
 
         new_end_time = instance.end_time + timedelta(minutes=extra_minutes)
+        # Remember the extended end so the TV Guide counts the extra time as
+        # recorded instead of treating it like post recording padding.
+        # The row is locked between reading and writing the properties, so a
+        # status or file path saved while the recording runs is kept.
         # Use queryset .update() to bypass pre_save/post_save signals.
         # This avoids the pre_save signal revoking the scheduled/running
         # Celery task.  The running task's 2-second polling loop re-reads
         # end_time from the DB and extends its deadline dynamically.
         # If the task hasn't started yet (still in Beat's queue), it will
         # read the updated end_time from the DB on its first poll cycle.
-        Recording.objects.filter(pk=instance.pk).update(end_time=new_end_time)
+        with transaction.atomic():
+            row = Recording.objects.filter(pk=instance.pk)
+            saved = (
+                row.select_for_update()
+                .values_list("custom_properties", flat=True)
+                .first()
+            )
+            row.update(
+                end_time=new_end_time,
+                custom_properties={
+                    **(saved or {}),
+                    "extended_end_time": new_end_time.isoformat(),
+                },
+            )
 
         try:
             from core.utils import send_websocket_update

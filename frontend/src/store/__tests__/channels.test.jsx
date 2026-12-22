@@ -591,6 +591,147 @@ describe('useChannelsStore', () => {
       expect(result.current.recordings).toEqual(mockRecordings);
     });
 
+    it('keeps the newer recordings list when an older fetch resolves last', async () => {
+      let resolveOlder;
+      api.getRecordings.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOlder = resolve;
+          })
+      );
+      api.getRecordings.mockResolvedValueOnce([{ id: 2 }]);
+
+      const { result } = renderHook(() => useChannelsStore());
+
+      let olderFetch;
+      act(() => {
+        olderFetch = result.current.fetchRecordings();
+      });
+
+      await act(async () => {
+        await result.current.fetchRecordings();
+      });
+
+      expect(result.current.recordings).toEqual([{ id: 2 }]);
+
+      await act(async () => {
+        resolveOlder([{ id: 1 }]);
+        await olderFetch;
+      });
+
+      expect(result.current.recordings).toEqual([{ id: 2 }]);
+    });
+
+    const guideRecording = (id, status = 'scheduled') => ({
+      id,
+      end_time: '2099-01-01T00:00:00Z',
+      custom_properties: { status, program: { id: id * 10 } },
+    });
+
+    const deferred = () => {
+      let resolve;
+      const promise = new Promise((done) => {
+        resolve = done;
+      });
+      return { promise, resolve };
+    };
+
+    it('merges guide recordings and keeps finished ones already loaded', async () => {
+      const finished = guideRecording(1, 'completed');
+      const removed = guideRecording(2);
+      const restarted = guideRecording(3, 'interrupted');
+      useChannelsStore.setState({
+        recordings: [finished, removed, restarted],
+      });
+      const current = [guideRecording(3, 'recording'), guideRecording(4)];
+      api.getRecordings.mockResolvedValue(current);
+
+      const { result } = renderHook(() => useChannelsStore());
+
+      await act(async () => {
+        await result.current.fetchGuideRecordings();
+      });
+
+      expect(api.getRecordings).toHaveBeenCalledWith({ forGuide: true });
+      expect(result.current.recordings).toEqual([finished, ...current]);
+    });
+
+    it('leaves the list untouched when the guide has nothing to change', async () => {
+      const loaded = [guideRecording(1, 'completed')];
+      useChannelsStore.setState({ recordings: loaded });
+      api.getRecordings.mockResolvedValue([]);
+
+      const { result } = renderHook(() => useChannelsStore());
+
+      await act(async () => {
+        await result.current.fetchGuideRecordings();
+      });
+
+      expect(result.current.recordings).toBe(loaded);
+    });
+
+    it('still applies a full list when a guide fetch starts after it', async () => {
+      const full = deferred();
+      const guide = deferred();
+      api.getRecordings
+        .mockReturnValueOnce(full.promise)
+        .mockReturnValueOnce(guide.promise);
+      const finished = guideRecording(1, 'completed');
+      const pending = guideRecording(2);
+
+      const { result } = renderHook(() => useChannelsStore());
+
+      await act(async () => {
+        const fullFetch = result.current.fetchRecordings();
+        const guideFetch = result.current.fetchGuideRecordings();
+        guide.resolve([pending]);
+        await guideFetch;
+        full.resolve([finished, pending]);
+        await fullFetch;
+      });
+
+      expect(result.current.recordings).toEqual([finished, pending]);
+    });
+
+    it('ignores a guide response older than a newer guide response', async () => {
+      const older = deferred();
+      const newer = deferred();
+      api.getRecordings
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(newer.promise);
+
+      const { result } = renderHook(() => useChannelsStore());
+
+      await act(async () => {
+        const olderFetch = result.current.fetchGuideRecordings();
+        const newerFetch = result.current.fetchGuideRecordings();
+        newer.resolve([guideRecording(2)]);
+        await newerFetch;
+        older.resolve([guideRecording(1)]);
+        await olderFetch;
+      });
+
+      expect(result.current.recordings).toEqual([guideRecording(2)]);
+    });
+
+    it('ignores a guide response older than an applied full list', async () => {
+      const guide = deferred();
+      api.getRecordings
+        .mockReturnValueOnce(guide.promise)
+        .mockResolvedValueOnce([guideRecording(2)]);
+
+      const { result } = renderHook(() => useChannelsStore());
+
+      await act(async () => {
+        const guideFetch = result.current.fetchGuideRecordings();
+        await result.current.fetchRecordings();
+        guide.resolve([guideRecording(1)]);
+        await guideFetch;
+      });
+
+      expect(result.current.recordings).toEqual([guideRecording(2)]);
+    });
+
     it('should remove a recording', () => {
       const { result } = renderHook(() => useChannelsStore());
 

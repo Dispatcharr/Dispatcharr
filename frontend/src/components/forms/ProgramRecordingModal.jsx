@@ -5,6 +5,17 @@ import { deleteSeriesAndRule } from '../../utils/cards/RecordingCardUtils.js';
 import { deleteSeriesRuleByTvgId } from '../../utils/guideUtils.js';
 import SeriesRuleEditorModal from './SeriesRuleEditorModal.jsx';
 
+// Whether the recorded listing is mostly in the same time slot as this program,
+// as it is when an EPG refresh only moved it a little.
+const isSameSlot = (recorded, recording, program) => {
+  const start = Date.parse(program.start_time);
+  const end = Date.parse(program.end_time);
+  const overlap =
+    Math.min(Date.parse(recorded.end_time ?? recording.end_time), end) -
+    Math.max(Date.parse(recorded.start_time ?? recording.start_time), start);
+  return overlap > (end - start) / 2;
+};
+
 export default function ProgramRecordingModal({
   opened,
   onClose,
@@ -24,6 +35,31 @@ export default function ProgramRecordingModal({
   // channel that was clicked: sending a source for an unsourced rule would
   // match nothing and delete it.
   const ruleSourceId = existingRule?.epg_source_id || undefined;
+
+  // The recording may only overlap this program: a recurring or manual block,
+  // or the recording of a neighbor that was extended or whose listing moved.
+  const recorded = recording?.custom_properties?.program;
+  const isSameId = recorded?.id != null && recorded.id === program?.id;
+  // Series removal acts on this program's title, so it needs a recording of
+  // this program or series.
+  const isSameSeries =
+    isSameId ||
+    (recorded?.tvg_id != null &&
+      recorded.tvg_id === program?.tvg_id &&
+      recorded.title != null &&
+      recorded.title === program?.title);
+  // Name the recording when it is not the one for this airing, so the wrong
+  // one is not removed by mistake.
+  let removeLabel = 'Remove this recording';
+  if (!isSameSeries && recorded?.title) {
+    removeLabel = `Remove recording "${recorded.title}"`;
+  } else if (
+    isSameSeries &&
+    !isSameId &&
+    !isSameSlot(recorded, recording, program)
+  ) {
+    removeLabel = 'Remove recording of another airing';
+  }
 
   const handleRemoveRecording = async () => {
     try {
@@ -113,11 +149,13 @@ export default function ProgramRecordingModal({
               variant="light"
               onClick={handleRemoveRecording}
             >
-              Remove this recording
+              {removeLabel}
             </Button>
-            <Button color="red" variant="light" onClick={handleRemoveSeries}>
-              Remove this series (scheduled)
-            </Button>
+            {isSameSeries && (
+              <Button color="red" variant="light" onClick={handleRemoveSeries}>
+                Remove this series (scheduled)
+              </Button>
+            )}
           </>
         )}
 
