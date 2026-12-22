@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Missing proxy settings use their defaults when read.** If saved proxy settings omit a key, the settings API and the proxy return that key's default without writing it to the database. A missing **Advanced stream analysis** setting is returned as on, so the Stats connection cards use the advanced speed colors and show the buffer budget badge. Saved values, including off, are kept.
+- **Reopening a channel right after its last viewer leaves no longer gets HTTP 503 for up to 60 seconds.** A second stop request on the same worker could write `live:channel:<id>:stopping` again after the first stop had already deleted the channel's Redis keys. The duplicate was then ignored before cleanup, so the key stayed until its TTL expired and new clients were rejected with "Teardown or pending shutdown". Each stop now claims the channel before writing that key, and a duplicate that does not get the claim returns without writing it. A claim is released only by the stop that owns it, so a stop that finishes after the stuck-stop watchdog has dropped its claim cannot release a newer claim. (Fixes #2098) - Thanks [@lumpenop](https://github.com/lumpenop)
 
 ## [0.35.0] - 2026-12-21
 
