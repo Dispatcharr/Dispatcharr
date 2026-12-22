@@ -925,13 +925,52 @@ def validate_flexible_url(value):
         # If it doesn't match our flexible patterns, raise the original error
         raise ValidationError("Enter a valid URL.")
 
+
+def _connect_profile_used(channel_obj, channel_id):
+    """Return the Stream Profile name Connect should report for a channel event.
+
+    Stats reads the Stream Profile from live channel metadata. Playback stores
+    that same id when the channel starts. The Redis key
+    ``stream_profile:{stream_id}`` is the M3U account profile assignment and is
+    a different id space, so Connect must not treat it as a Stream Profile id.
+    """
+    from apps.proxy.live_proxy.constants import ChannelMetadataField
+    from apps.proxy.live_proxy.redis_keys import RedisKeys
+    from core.models import StreamProfile
+
+    if channel_id:
+        try:
+            redis = RedisClient.get_client()
+            raw = redis.hget(
+                RedisKeys.channel_metadata(str(channel_id)),
+                ChannelMetadataField.STREAM_PROFILE,
+            )
+            if isinstance(raw, bytes):
+                raw = raw.decode()
+            if raw not in (None, ""):
+                profile = StreamProfile.objects.filter(id=int(raw)).first()
+                if profile:
+                    return profile.name
+        except Exception:
+            pass
+
+    if channel_obj is not None:
+        try:
+            profile = channel_obj.get_stream_profile()
+            name = getattr(profile, "name", None)
+            if isinstance(name, str) and name:
+                return name
+        except Exception:
+            return None
+    return None
+
+
 def dispatch_event_system(event_type, channel_id=None, channel_name=None, **details):
     from django.db import close_old_connections
 
     try:
         from apps.connect.utils import trigger_event
         from apps.channels.models import Channel, Stream
-        from core.models import StreamProfile
         from core.utils import RedisClient
 
         payload = dict(details)
@@ -982,19 +1021,7 @@ def dispatch_event_system(event_type, channel_id=None, channel_name=None, **deta
             provider_name = None
         payload["provider_name"] = provider_name
 
-        # Profile used
-        profile_used = None
-        try:
-            if stream_id:
-                redis = RedisClient.get_client()
-                pid = redis.get(f"stream_profile:{stream_id}")
-                if pid:
-                    profile = StreamProfile.objects.filter(id=int(pid)).first()
-                    profile_used = profile.name if profile else None
-        except Exception:
-            profile_used = None
-
-        payload["profile_used"] = profile_used
+        payload["profile_used"] = _connect_profile_used(channel_obj, channel_id)
 
         # remove empty keys (keep falsy values such as speed=0.0)
         for k in list(payload.keys()):
