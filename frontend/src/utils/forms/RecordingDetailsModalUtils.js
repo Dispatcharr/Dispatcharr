@@ -1,4 +1,5 @@
 import API from '../../api.js';
+import { isParallelOnAnotherChannel } from '../pages/DVRUtils.js';
 
 export const getStatRows = (stats) => {
   return [
@@ -40,7 +41,7 @@ const filterByUpcoming = (arr, tvid, titleKey, toUserTime, userNow) => {
 
 const dedupeByProgram = (filtered) => {
   // Deduplicate by program.id if present, else by time+title
-  const seen = new Set();
+  const seen = new Map();
   const deduped = [];
 
   for (const r of filtered) {
@@ -60,8 +61,13 @@ const dedupeByProgram = (filtered) => {
     else
       key = `slot:${r.channel}|${r.start_time}|${r.end_time}|${pr.title || ''}`;
 
-    if (seen.has(key)) continue;
-    seen.add(key);
+    // The same episode on another channel at the same time is a separate
+    // backup recording, so it stays in the list. A later airing of the same
+    // episode, or a duplicate on the same channel, is still collapsed.
+    const kept = seen.get(key) || [];
+    if (kept.some((other) => !isParallelOnAnotherChannel(other, r))) continue;
+    kept.push(r);
+    seen.set(key, kept);
     deduped.push(r);
   }
   return deduped;
@@ -84,8 +90,9 @@ export const getUpcomingEpisodes = (
 
   const filtered = filterByUpcoming(arr, tvid, titleKey, toUserTime, userNow);
 
-  return dedupeByProgram(filtered).sort(
-    (a, b) => toUserTime(a.start_time) - toUserTime(b.start_time)
+  // Sorted first, so the earliest airing of an episode is the one kept.
+  return dedupeByProgram(
+    filtered.sort((a, b) => toUserTime(a.start_time) - toUserTime(b.start_time))
   );
 };
 

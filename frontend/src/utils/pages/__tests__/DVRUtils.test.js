@@ -1,17 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import * as DVRUtils from '../DVRUtils';
-import dayjs from 'dayjs';
 
 describe('DVRUtils', () => {
   describe('categorizeRecordings', () => {
-    let toUserTime;
-    let now;
-
-    beforeEach(() => {
-      const baseTime = dayjs('2024-01-01T12:00:00');
-      toUserTime = vi.fn((time) => dayjs(time));
-      now = baseTime;
-    });
+    const now = Date.parse('2024-01-01T12:00:00');
 
     it('should categorize in-progress recordings', () => {
       const recordings = [
@@ -24,7 +16,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.inProgress).toHaveLength(1);
       expect(result.inProgress[0].id).toBe(1);
@@ -43,7 +35,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.upcoming).toHaveLength(1);
       expect(result.upcoming[0].id).toBe(1);
@@ -62,7 +54,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.completed).toHaveLength(1);
       expect(result.completed[0].id).toBe(1);
@@ -81,7 +73,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.completed).toHaveLength(1);
       expect(result.inProgress).toHaveLength(0);
@@ -99,14 +91,41 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.completed).toHaveLength(1);
       expect(result.inProgress).toHaveLength(0);
       expect(result.upcoming).toHaveLength(0);
     });
 
-    it('should deduplicate in-progress by program id', () => {
+    it('should deduplicate in-progress by program id on the same channel', () => {
+      const recordings = [
+        {
+          id: 1,
+          start_time: '2024-01-01T11:00:00',
+          end_time: '2024-01-01T13:00:00',
+          channel: 'ch1',
+          custom_properties: {
+            program: { id: 100 },
+          },
+        },
+        {
+          id: 2,
+          start_time: '2024-01-01T11:00:00',
+          end_time: '2024-01-01T13:00:00',
+          channel: 'ch1',
+          custom_properties: {
+            program: { id: 100 },
+          },
+        },
+      ];
+
+      const result = DVRUtils.categorizeRecordings(recordings, now);
+
+      expect(result.inProgress).toHaveLength(1);
+    });
+
+    it('should keep in-progress recordings of the same program on different channels', () => {
       const recordings = [
         {
           id: 1,
@@ -128,9 +147,9 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
-      expect(result.inProgress).toHaveLength(1);
+      expect(result.inProgress.map((r) => r.id)).toEqual([1, 2]);
     });
 
     it('should deduplicate in-progress by channel+slot when no program id', () => {
@@ -155,7 +174,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.inProgress).toHaveLength(1);
     });
@@ -182,7 +201,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.inProgress).toHaveLength(2);
     });
@@ -212,7 +231,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.inProgress[0].id).toBe(2);
       expect(result.inProgress[1].id).toBe(3);
@@ -250,7 +269,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.upcoming).toHaveLength(1);
       expect(result.upcoming[0].id).toBe(1);
@@ -279,7 +298,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.upcoming).toHaveLength(1);
       expect(result.upcoming[0]._group_count).toBe(2);
@@ -307,7 +326,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.upcoming).toHaveLength(2);
       expect(result.upcoming[0]._group_count).toBe(1);
@@ -345,7 +364,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.upcoming[0].id).toBe(2);
       expect(result.upcoming[1].id).toBe(3);
@@ -377,7 +396,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.completed[0].id).toBe(2);
       expect(result.completed[1].id).toBe(3);
@@ -395,13 +414,13 @@ describe('DVRUtils', () => {
         },
       };
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.upcoming).toHaveLength(1);
     });
 
     it('should handle empty recordings array', () => {
-      const result = DVRUtils.categorizeRecordings([], toUserTime, now);
+      const result = DVRUtils.categorizeRecordings([], now);
 
       expect(result.inProgress).toEqual([]);
       expect(result.upcoming).toEqual([]);
@@ -409,7 +428,7 @@ describe('DVRUtils', () => {
     });
 
     it('should handle null recordings', () => {
-      const result = DVRUtils.categorizeRecordings(null, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(null, now);
 
       expect(result.inProgress).toEqual([]);
       expect(result.upcoming).toEqual([]);
@@ -434,7 +453,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.upcoming).toHaveLength(1);
     });
@@ -449,7 +468,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.inProgress).toHaveLength(1);
     });
@@ -465,7 +484,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.upcoming).toHaveLength(1);
       expect(result.upcoming[0]._group_count).toBe(1);
@@ -481,12 +500,12 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.upcoming).toHaveLength(1);
     });
 
-    it('should deduplicate upcoming by program id before grouping', () => {
+    it('should deduplicate upcoming duplicates of a program on the same channel', () => {
       const recordings = [
         {
           id: 1,
@@ -501,7 +520,7 @@ describe('DVRUtils', () => {
           id: 2,
           start_time: '2024-01-01T14:00:00',
           end_time: '2024-01-01T15:00:00',
-          channel: 'ch2',
+          channel: 'ch1',
           custom_properties: {
             program: { id: 100, tvg_id: 'show1', title: 'Show A' },
           },
@@ -517,10 +536,290 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.upcoming).toHaveLength(1);
       expect(result.upcoming[0]._group_count).toBe(2);
+    });
+
+    it('should show a backup recording of the same program on another channel', () => {
+      const recordings = [
+        {
+          id: 1,
+          start_time: '2024-01-01T14:00:00',
+          end_time: '2024-01-01T17:00:00',
+          channel: 'ch1',
+          custom_properties: {
+            program: { id: 100, tvg_id: 'show1', title: 'Football' },
+          },
+        },
+        {
+          id: 2,
+          start_time: '2024-01-01T14:00:00',
+          end_time: '2024-01-01T17:00:00',
+          channel: 'ch2',
+          custom_properties: {
+            program: { id: 100, tvg_id: 'show1', title: 'Football' },
+          },
+        },
+      ];
+
+      const result = DVRUtils.categorizeRecordings(recordings, now);
+
+      expect(
+        result.upcoming.map((r) => [r.id, r.channel, r._group_count])
+      ).toEqual([
+        [1, 'ch1', 1],
+        [2, 'ch2', 1],
+      ]);
+    });
+
+    it('should show a backup on another channel when the program ids differ', () => {
+      const recordings = [
+        {
+          id: 1,
+          start_time: '2024-01-01T14:00:00',
+          end_time: '2024-01-01T17:00:00',
+          channel: 'ch1',
+          custom_properties: {
+            program: { id: 100, tvg_id: 'show1', title: 'Football' },
+          },
+        },
+        {
+          id: 2,
+          start_time: '2024-01-01T14:00:00',
+          end_time: '2024-01-01T17:00:00',
+          channel: 2,
+          custom_properties: {
+            program: { id: 900, tvg_id: 'show1', title: 'Football' },
+          },
+        },
+        {
+          id: 3,
+          start_time: '2024-01-01T14:00:00',
+          end_time: '2024-01-01T17:00:00',
+          channel: 'ch3',
+          custom_properties: {
+            program: { id: 901, tvg_id: 'show1', title: 'Football' },
+          },
+        },
+      ];
+
+      const result = DVRUtils.categorizeRecordings(recordings, now);
+
+      expect(result.upcoming.map((r) => r.id)).toEqual([1, 2, 3]);
+      expect(result.upcoming.every((r) => r._group_count === 1)).toBe(true);
+    });
+
+    it('should keep later series episodes grouped and attach them to the same channel', () => {
+      const recordings = [
+        {
+          id: 1,
+          start_time: '2024-01-01T14:00:00',
+          end_time: '2024-01-01T17:00:00',
+          channel: 'ch1',
+          custom_properties: {
+            program: { id: 100, tvg_id: 'show1', title: 'Football' },
+          },
+        },
+        {
+          id: 2,
+          start_time: '2024-01-01T14:00:00',
+          end_time: '2024-01-01T17:00:00',
+          channel: 'ch2',
+          custom_properties: {
+            program: { id: 200, tvg_id: 'show1', title: 'Football' },
+          },
+        },
+        {
+          id: 3,
+          start_time: '2024-01-08T14:00:00',
+          end_time: '2024-01-08T17:00:00',
+          channel: 'ch2',
+          custom_properties: {
+            program: { id: 201, tvg_id: 'show1', title: 'Football' },
+          },
+        },
+        {
+          id: 4,
+          start_time: '2024-01-08T14:00:00',
+          end_time: '2024-01-08T17:00:00',
+          channel: 'ch1',
+          custom_properties: {
+            program: { id: 101, tvg_id: 'show1', title: 'Football' },
+          },
+        },
+      ];
+
+      const result = DVRUtils.categorizeRecordings(recordings, now);
+
+      expect(
+        result.upcoming.map((r) => [r.id, r.channel, r._group_count])
+      ).toEqual([
+        [1, 'ch1', 2],
+        [2, 'ch2', 2],
+      ]);
+    });
+
+    it('should group series episodes that air on different channels at different times', () => {
+      const recordings = [
+        {
+          id: 1,
+          start_time: '2024-01-01T14:00:00',
+          end_time: '2024-01-01T15:00:00',
+          channel: 'ch1',
+          custom_properties: {
+            program: { id: 100, tvg_id: 'show1', title: 'Show A' },
+          },
+        },
+        {
+          id: 2,
+          start_time: '2024-01-02T14:00:00',
+          end_time: '2024-01-02T15:00:00',
+          channel: 'ch2',
+          custom_properties: {
+            program: { id: 200, tvg_id: 'show1', title: 'Show A' },
+          },
+        },
+      ];
+
+      const result = DVRUtils.categorizeRecordings(recordings, now);
+
+      expect(result.upcoming).toHaveLength(1);
+      expect(result.upcoming[0]._group_count).toBe(2);
+    });
+
+    it('should keep neighboring episodes grouped when only padding overlaps', () => {
+      const recordings = [
+        {
+          id: 1,
+          start_time: '2024-01-01T13:58:00',
+          end_time: '2024-01-01T15:02:00',
+          channel: 'ch1',
+          custom_properties: {
+            program: { id: 100, tvg_id: 'show1', title: 'Show A' },
+          },
+        },
+        {
+          id: 2,
+          start_time: '2024-01-01T14:58:00',
+          end_time: '2024-01-01T16:02:00',
+          channel: 'ch2',
+          custom_properties: {
+            program: { id: 200, tvg_id: 'show1', title: 'Show A' },
+          },
+        },
+      ];
+
+      const result = DVRUtils.categorizeRecordings(recordings, now);
+
+      expect(result.upcoming).toHaveLength(1);
+      expect(result.upcoming[0]._group_count).toBe(2);
+    });
+
+    it('should show parallel manual recordings without program details separately', () => {
+      const recordings = [
+        {
+          id: 1,
+          start_time: '2024-01-01T14:00:00',
+          end_time: '2024-01-01T15:00:00',
+          channel: 'ch1',
+          custom_properties: {},
+        },
+        {
+          id: 2,
+          start_time: '2024-01-01T14:00:00',
+          end_time: '2024-01-01T15:00:00',
+          channel: 'ch2',
+          custom_properties: {},
+        },
+      ];
+
+      const result = DVRUtils.categorizeRecordings(recordings, now);
+
+      expect(result.upcoming.map((r) => r.id)).toEqual([1, 2]);
+    });
+
+    it('should build the same cards whatever order the recordings arrive in', () => {
+      const make = (id, channel, day) => ({
+        id,
+        channel,
+        start_time: `2024-01-0${day}T14:00:00`,
+        end_time: `2024-01-0${day}T17:00:00`,
+        custom_properties: {
+          program: { id: 100 + day, tvg_id: 'show1', title: 'Football' },
+        },
+      });
+      const week1 = make(1, 10, 2);
+      const week2 = make(2, 10, 9);
+      const backup = make(3, 20, 9);
+      const orders = [
+        [week1, week2, backup],
+        [week1, backup, week2],
+        [week2, week1, backup],
+        [week2, backup, week1],
+        [backup, week1, week2],
+        [backup, week2, week1],
+      ];
+
+      for (const recordings of orders) {
+        const result = DVRUtils.categorizeRecordings(recordings, now);
+
+        expect(
+          result.upcoming.map((r) => [r.id, r.channel, r._group_count])
+        ).toEqual([
+          [1, 10, 2],
+          [3, 20, 1],
+        ]);
+      }
+    });
+
+    it('should report when a recording next starts or ends', () => {
+      const make = (id, start, end) => ({
+        id,
+        channel: 1,
+        start_time: `2024-01-01T${start}:00`,
+        end_time: `2024-01-01T${end}:00`,
+        custom_properties: {},
+      });
+
+      const result = DVRUtils.categorizeRecordings(
+        [
+          make(1, '09:00', '10:00'),
+          make(2, '11:00', '13:00'),
+          make(3, '14:00', '15:00'),
+        ],
+        now
+      );
+
+      expect(result.nextChange).toBe(Date.parse('2024-01-01T13:00:00'));
+    });
+
+    it('should report no next change when every recording is over', () => {
+      const result = DVRUtils.categorizeRecordings([], now);
+
+      expect(result.nextChange).toBe(Infinity);
+    });
+
+    it('should count a recording as in progress from its start to its end', () => {
+      const recordings = [
+        {
+          id: 1,
+          channel: 1,
+          start_time: '2024-01-01T12:00:00',
+          end_time: '2024-01-01T13:00:00',
+          custom_properties: {},
+        },
+      ];
+      const end = Date.parse('2024-01-01T13:00:00');
+
+      const atStart = DVRUtils.categorizeRecordings(recordings, now);
+      const atEnd = DVRUtils.categorizeRecordings(recordings, end);
+
+      expect(atStart.inProgress).toHaveLength(1);
+      expect(atStart.nextChange).toBe(end);
+      expect(atEnd.completed).toHaveLength(1);
+      expect(atEnd.nextChange).toBe(Infinity);
     });
 
     it('should preserve _group_count property on grouped recordings', () => {
@@ -536,7 +835,7 @@ describe('DVRUtils', () => {
         },
       ];
 
-      const result = DVRUtils.categorizeRecordings(recordings, toUserTime, now);
+      const result = DVRUtils.categorizeRecordings(recordings, now);
 
       expect(result.upcoming[0]._group_count).toBe(1);
     });

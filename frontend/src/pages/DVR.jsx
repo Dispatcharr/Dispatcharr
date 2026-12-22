@@ -20,7 +20,12 @@ import API from '../api';
 import useSettingsStore from '../store/settings';
 import useVideoStore from '../store/useVideoStore';
 import RecordingForm from '../components/forms/Recording';
-import { isAfter, isBefore, useTimeHelpers } from '../utils/dateTimeUtils.js';
+import {
+  getNowMs,
+  isAfter,
+  isBefore,
+  useTimeHelpers,
+} from '../utils/dateTimeUtils.js';
 const RecordingDetailsModal = lazy(
   () => import('../components/forms/RecordingDetailsModal')
 );
@@ -159,21 +164,23 @@ const DVRPage = () => {
     };
   }, []);
 
-  // Re-render every second so time-based bucketing updates without a refresh
-  const [now, setNow] = useState(userNow());
+  // Categorize recordings. `clockTick` sorts them again when one starts or ends.
+  const [clockTick, setClockTick] = useState(0);
+  const { inProgress, upcoming, completed, nextChange } = useMemo(
+    () => categorizeRecordings(recordings, getNowMs()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [recordings, clockTick]
+  );
+
+  // Check the clock each second, but only update the page when a recording
+  // starts or ends. A single long timer could fire late after the computer
+  // sleeps.
   useEffect(() => {
-    const interval = setInterval(() => setNow(userNow()), 1000);
+    const interval = setInterval(() => {
+      if (getNowMs() > nextChange) setClockTick((tick) => tick + 1);
+    }, 1000);
     return () => clearInterval(interval);
-  }, [userNow]);
-
-  useEffect(() => {
-    setNow(userNow());
-  }, [userNow]);
-
-  // Categorize recordings
-  const { inProgress, upcoming, completed } = useMemo(() => {
-    return categorizeRecordings(recordings, toUserTime, now);
-  }, [recordings, now, toUserTime]);
+  }, [nextChange]);
 
   // Channel options for filter dropdown (from raw unfiltered data)
   const channelOptions = useMemo(() => {
