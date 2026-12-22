@@ -1124,207 +1124,6 @@ def _parse_batch_stream_counts(result):
         return 0, 0, 0
 
 
-def process_xc_category_direct(account_id, batch, groups, hash_keys):
-    from django.db import connections
-
-    # Ensure clean database connections for threading
-    connections.close_all()
-
-    account = M3UAccount.objects.select_related("user_agent").get(id=account_id)
-
-    streams_to_create = []
-    streams_to_update = []
-    streams_to_touch = []
-    stream_hashes = {}
-
-    try:
-        with XCClient(
-            account.server_url,
-            account.username,
-            account.password,
-            account.get_user_agent_string(),
-        ) as xc_client:
-            # Log the batch details to help with debugging
-            logger.debug(f"Processing XC batch: {batch}")
-
-            for group_name, props in batch.items():
-                # Check if we have a valid xc_id for this group
-                if "xc_id" not in props:
-                    logger.error(
-                        f"Missing xc_id for group {group_name} in batch {batch}"
-                    )
-                    continue
-
-                # Get actual group ID from the mapping
-                group_id = groups.get(group_name)
-                if not group_id:
-                    logger.error(f"Group {group_name} not found in enabled groups")
-                    continue
-
-                try:
-                    logger.debug(
-                        f"Fetching streams for XC category: {group_name} (ID: {props['xc_id']})"
-                    )
-                    streams = xc_client.get_live_category_streams(props["xc_id"])
-
-                    if not streams:
-                        logger.warning(
-                            f"No streams found for XC category {group_name} (ID: {props['xc_id']})"
-                        )
-                        continue
-
-                    logger.debug(
-                        f"Found {len(streams)} streams for category {group_name}"
-                    )
-
-                    for stream in streams:
-                        name = stream.get("name") or f"{account.name} - {stream.get('stream_id', 'Unknown')}"
-                        if not stream.get("name"):
-                            logger.warning(
-                                f"XC stream has null/empty name in category {group_name}; "
-                                f"using generated name '{name}' (stream_id={stream.get('stream_id', 'unknown')})"
-                            )
-                        raw_stream_id = stream.get("stream_id", "")
-                        provider_stream_id = None
-                        if raw_stream_id:
-                            try:
-                                provider_stream_id = int(raw_stream_id)
-                            except (ValueError, TypeError):
-                                pass
-                        url = xc_client.get_stream_url(stream["stream_id"])
-                        tvg_id = stream.get("epg_channel_id", "")
-                        tvg_logo = stream.get("stream_icon", "")
-                        group_title = group_name
-                        stream_chno = stream.get("num")
-                        # Convert stream_chno to float if valid, otherwise None
-                        if stream_chno is not None:
-                            try:
-                                stream_chno = float(stream_chno)
-                            except (ValueError, TypeError):
-                                stream_chno = None
-
-                        stream_hash = Stream.generate_hash_key(
-                            name, url, tvg_id, hash_keys, m3u_id=account_id, group=group_title,
-                            account_type='XC', stream_id=provider_stream_id
-                        )
-                        _tv_archive = str(stream.get("tv_archive", "0"))
-                        _is_catchup = _tv_archive in ("1", "True")
-                        try:
-                            _catchup_days = int(stream.get("tv_archive_duration", 0) or 0)
-                        except (TypeError, ValueError):
-                            _catchup_days = 0
-
-                        stream_props = {
-                            "name": name,
-                            "url": url,
-                            "logo_url": tvg_logo,
-                            "tvg_id": tvg_id,
-                            "m3u_account": account,
-                            "channel_group_id": int(group_id),
-                            "stream_hash": stream_hash,
-                            "custom_properties": stream,
-                            "is_adult": parse_is_adult(stream.get("is_adult", 0)),
-                            "is_stale": False,
-                            "stream_id": provider_stream_id,
-                            "stream_chno": stream_chno,
-                            "is_catchup": _is_catchup,
-                            "catchup_days": _catchup_days,
-                        }
-
-                        if stream_hash not in stream_hashes:
-                            stream_hashes[stream_hash] = stream_props
-                except Exception as e:
-                    logger.error(
-                        f"Error processing XC category {group_name} (ID: {props['xc_id']}): {str(e)}"
-                    )
-                    continue
-
-        # Process all found streams
-        existing_streams = {
-            s.stream_hash: s
-            for s in Stream.objects.filter(stream_hash__in=stream_hashes.keys()).select_related('m3u_account').only(
-                'id', 'stream_hash', 'name', 'url', 'logo_url', 'tvg_id', 'custom_properties', 'last_seen', 'updated_at', 'm3u_account', 'stream_id', 'stream_chno', 'channel_group_id', 'is_catchup', 'catchup_days'
-            )
-        }
-
-        for stream_hash, stream_props in stream_hashes.items():
-            if stream_hash in existing_streams:
-                obj = existing_streams[stream_hash]
-                # Optimized field comparison for XC streams
-                changed = (
-                    obj.name != stream_props["name"] or
-                    obj.url != stream_props["url"] or
-                    obj.logo_url != stream_props["logo_url"] or
-                    obj.tvg_id != stream_props["tvg_id"] or
-                    obj.custom_properties != stream_props["custom_properties"] or
-                    obj.is_adult != stream_props["is_adult"] or
-                    obj.stream_id != stream_props["stream_id"] or
-                    obj.stream_chno != stream_props["stream_chno"] or
-                    obj.channel_group_id != stream_props["channel_group_id"] or
-                    obj.is_catchup != stream_props["is_catchup"] or
-                    obj.catchup_days != stream_props["catchup_days"]
-                )
-
-                if changed:
-                    for key, value in stream_props.items():
-                        setattr(obj, key, value)
-                    obj.last_seen = timezone.now()
-                    obj.updated_at = timezone.now()  # Update timestamp only for changed streams
-                    obj.is_stale = False
-                    streams_to_update.append(obj)
-                else:
-                    obj.last_seen = timezone.now()
-                    obj.is_stale = False
-                    streams_to_touch.append(obj)
-
-                # Remove from existing_streams since we've processed it
-                del existing_streams[stream_hash]
-            else:
-                stream_props["last_seen"] = timezone.now()
-                stream_props["updated_at"] = (
-                    timezone.now()
-                )  # Set initial updated_at for new streams
-                stream_props["is_stale"] = False
-                streams_to_create.append(Stream(**stream_props))
-
-        try:
-            with transaction.atomic():
-                if streams_to_create:
-                    Stream.objects.bulk_create(streams_to_create, ignore_conflicts=True)
-
-                _bulk_update_stream_refresh_batches(
-                    streams_to_update, streams_to_touch, batch_size=150,
-                )
-
-                # Update last_seen for any remaining existing streams that weren't processed
-                if len(existing_streams.keys()) > 0:
-                    Stream.objects.bulk_update(existing_streams.values(), ["last_seen"])
-        except Exception as e:
-            logger.error(f"Bulk operation failed for XC streams: {str(e)}")
-
-        retval = (
-            "Batch processed: "
-            + _batch_stream_count_message(
-                len(streams_to_create),
-                len(streams_to_update),
-                len(streams_to_touch),
-            )
-        )
-
-    except Exception as e:
-        logger.error(f"XC category processing error: {str(e)}")
-        retval = f"Error processing XC batch: {str(e)}"
-    finally:
-        # Clean up database connections for threading
-        connections.close_all()
-
-    # Aggressive garbage collection
-    del streams_to_create, streams_to_update, streams_to_touch, stream_hashes, existing_streams
-    gc.collect()
-
-    return retval
-
-
 def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filters=None):
     """Processes a batch of M3U streams using bulk operations with thread-safe DB connections.
 
@@ -1466,13 +1265,22 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
     existing_streams = {
         s.stream_hash: s
         for s in Stream.objects.filter(stream_hash__in=stream_hashes.keys()).select_related('m3u_account').only(
-            'id', 'stream_hash', 'name', 'url', 'logo_url', 'tvg_id', 'custom_properties', 'last_seen', 'updated_at', 'm3u_account', 'stream_id', 'stream_chno', 'channel_group_id', 'is_catchup', 'catchup_days', 'is_radio'
+            'id', 'stream_hash', 'name', 'url', 'logo_url', 'tvg_id', 'custom_properties', 'last_seen', 'updated_at', 'm3u_account', 'm3u_account__is_active', 'stream_id', 'stream_chno', 'channel_group_id', 'is_catchup', 'catchup_days', 'is_radio', 'is_adult'
         )
     }
+
+    ids_from_disabled_accounts = []
 
     for stream_hash, stream_props in stream_hashes.items():
         if stream_hash in existing_streams:
             obj = existing_streams[stream_hash]
+            # A shared stream keeps the account that imported it first. If that
+            # account is disabled, the one being refreshed takes it over.
+            if (
+                obj.m3u_account_id not in (None, account.id)
+                and not obj.m3u_account.is_active
+            ):
+                ids_from_disabled_accounts.append(obj.id)
             # Optimized field comparison
             changed = (
                 obj.name != stream_props["name"] or
@@ -1524,6 +1332,10 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
             _bulk_update_stream_refresh_batches(
                 streams_to_update, streams_to_touch, batch_size=200,
             )
+            if ids_from_disabled_accounts:
+                Stream.objects.filter(id__in=ids_from_disabled_accounts).update(
+                    m3u_account=account, updated_at=timezone.now()
+                )
     except Exception as e:
         # The batch rolled back, so none of its streams got a fresh last_seen;
         # the refresh must not treat it as processed.
