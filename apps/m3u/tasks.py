@@ -2214,6 +2214,7 @@ def sync_auto_channels(account_id, scan_start_time=None):
         Stream,
         ChannelStream,
     )
+    from apps.channels.epg_matching import preferred_epg_by_tvg_id
     from apps.channels.tasks import validate_logo_url
     from apps.epg.models import EPGData
     from django.utils import timezone
@@ -2571,7 +2572,7 @@ def sync_auto_channels(account_id, scan_start_time=None):
                         and custom_epg_source.source_type != "dummy"
                     ):
                         epg_q = epg_q.filter(epg_source=custom_epg_source)
-                    epg_cache_by_tvg_id = {d.tvg_id: d for d in epg_q}
+                    epg_cache_by_tvg_id = preferred_epg_by_tvg_id(epg_q)
 
             def _resolve_logo_for_stream(stream):
                 """Return a Logo for stream.logo_url, creating it once if needed.

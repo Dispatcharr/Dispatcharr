@@ -26,6 +26,7 @@ from apps.channels.epg_matching import (
     cleanup_after_matching,
     match_channels_to_epg,
     normalize_name,
+    preferred_epg_by_tvg_id,
     run_single_channel_epg_match,
 )
 from apps.channels.models import Channel
@@ -3921,6 +3922,13 @@ def bulk_create_channels_from_streams(self, stream_ids, channel_profile_ids=None
                 'message': f'Processing streams {processed + 1}-{min(processed + batch_size, total_streams)} of {total_streams}...'
             })
 
+            # One EPG lookup per batch rather than one per stream
+            epg_by_tvg_id = preferred_epg_by_tvg_id(
+                EPGData.objects.filter(
+                    tvg_id__in={s.tvg_id for s in batch_streams if s.tvg_id}
+                )
+            )
+
             for stream in batch_streams:
                 try:
                     name = stream.name
@@ -3967,10 +3975,10 @@ def bulk_create_channels_from_streams(self, stream_ids, channel_profile_ids=None
                     if channel_group:
                         channel_data["channel_group_id"] = channel_group.id
 
-                    # Attempt to find existing EPGs with the same tvg-id
-                    epgs = EPGData.objects.filter(tvg_id=stream.tvg_id)
-                    if epgs:
-                        channel_data["epg_data_id"] = epgs.first().id
+                    # Attempt to find an existing EPG entry with the same tvg-id
+                    epg = epg_by_tvg_id.get(stream.tvg_id)
+                    if epg:
+                        channel_data["epg_data_id"] = epg.id
 
                     channel = Channel(**channel_data)
                     channels_to_create.append(channel)

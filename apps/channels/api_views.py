@@ -102,6 +102,7 @@ from .serializers import (
     RecordingSerializer,
     RecurringRecordingRuleSerializer,
 )
+from .epg_matching import preferred_epg_data_queryset
 from .tasks import (
     match_epg_channels,
     evaluate_series_rules_impl,
@@ -2617,10 +2618,13 @@ class ChannelViewSet(viewsets.ModelViewSet):
                 )
                 channel_data["logo_id"] = logo.id
 
-        # Attempt to find existing EPGs with the same tvg-id
-        epgs = EPGData.objects.filter(tvg_id=stream.tvg_id)
-        if epgs:
-            channel_data["epg_data_id"] = epgs.first().id
+        # Attempt to find an existing EPG entry with the same tvg-id
+        if stream.tvg_id:
+            epg = preferred_epg_data_queryset(
+                EPGData.objects.filter(tvg_id=stream.tvg_id)
+            ).first()
+            if epg:
+                channel_data["epg_data_id"] = epg.id
 
         serializer = self.get_serializer(data=channel_data)
         serializer.is_valid(raise_exception=True)
