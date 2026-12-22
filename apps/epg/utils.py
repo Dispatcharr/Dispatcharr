@@ -176,6 +176,30 @@ def extract_season_episode(cp, description=None):
     return season, episode
 
 
+_MOVIE_CATEGORIES = frozenset({'movie', 'film'})
+
+
+def is_movie_program(custom_properties):
+    """Return True when EPG custom_properties categories classify the programme as a movie."""
+    if not isinstance(custom_properties, dict):
+        return False
+    return any(
+        c.strip().lower() in _MOVIE_CATEGORIES
+        for c in (custom_properties.get('categories') or [])
+        if isinstance(c, str)
+    )
+
+
+def extract_release_year(value):
+    """Extract a 4-digit year string (e.g. '2003') from a stored XMLTV/ISO date value."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if len(text) >= 4 and text[:4].isascii() and text[:4].isdigit():
+        return text[:4]
+    return None
+
+
 def to_xmltv_date(value):
     """
     Return a dashed ISO date or datetime in XMLTV form.
