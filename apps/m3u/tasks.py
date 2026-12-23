@@ -793,39 +793,128 @@ def _move_relationship_to_renamed_group(relationship, new_name):
         old_group.delete()
 
 
-def _follow_renamed_xc_categories(account, groups):
-    offered = {
+class XCRenameCheckError(Exception):
+    def __init__(self):
+        super().__init__(
+            "Could not check renamed categories: no stream list from the XC server"
+        )
+
+
+def _find_xc_rename_candidates(account, groups, known_names):
+    new_names = {
         str(props["xc_id"]): name
         for name, props in groups.items()
-        if props.get("xc_id") is not None
+        if props.get("xc_id") is not None and name not in known_names
     }
-    if not offered:
+    if not new_names:
+        return {}
+
+    missing = (
+        ChannelGroupM3UAccount.objects.filter(m3u_account=account)
+        .exclude(channel_group__name__in=groups.keys())
+        .select_related("channel_group", "m3u_account")
+        .order_by("-enabled", "-last_seen")
+    )
+    candidates = {}
+    for relationship in missing:
+        custom_props = ensure_custom_properties_dict(relationship.custom_properties)
+        new_name = new_names.get(str(custom_props.get("xc_id")))
+        if new_name is not None:
+            candidates.setdefault(new_name, []).append(relationship)
+    return candidates
+
+
+def _get_known_xc_stream_ids(account, relationships):
+    known = {}
+    rows = Stream.objects.filter(
+        m3u_account=account,
+        channel_group__in=[rel.channel_group_id for rel in relationships],
+        is_stale=False,
+        stream_id__isnull=False,
+    ).values_list("channel_group_id", "stream_id")
+    for group_id, stream_id in rows:
+        known.setdefault(group_id, set()).add(str(stream_id))
+    return known
+
+
+def _fetch_xc_stream_ids(account, category_ids):
+    try:
+        with XCClient(
+            account.server_url,
+            account.username,
+            account.password,
+            account.get_user_agent_string(),
+        ) as xc_client:
+            streams = xc_client.get_all_live_streams()
+    except Exception as e:
+        raise XCRenameCheckError() from e
+    if not streams:
+        raise XCRenameCheckError()
+
+    offered = {category_id: set() for category_id in category_ids}
+    for stream in streams:
+        category_id = str(stream.get("category_id", ""))
+        if category_id in offered:
+            offered[category_id].add(str(stream.get("stream_id", "")))
+    return offered
+
+
+def _pick_renamed_relationship(candidates, known_stream_ids, offered_stream_ids):
+    for relationship in candidates:
+        known = known_stream_ids.get(relationship.channel_group_id)
+        if known and len(known & offered_stream_ids) * 2 > len(known):
+            return relationship
+
+    if any(
+        relationship.enabled or relationship.channel_group_id in known_stream_ids
+        for relationship in candidates
+    ):
+        return None
+    return candidates[0]
+
+
+def _forget_xc_id(relationship):
+    custom_props = dict(ensure_custom_properties_dict(relationship.custom_properties))
+    custom_props.pop("xc_id", None)
+    relationship.custom_properties = custom_props
+    relationship.save(update_fields=["custom_properties"])
+
+
+def _follow_renamed_xc_categories(account, groups, relationships):
+    candidates = _find_xc_rename_candidates(account, groups, relationships.keys())
+    if not candidates:
         return
 
-    relationships = list(
-        ChannelGroupM3UAccount.objects.filter(m3u_account=account).select_related(
-            "channel_group", "m3u_account"
-        )
+    known_stream_ids = _get_known_xc_stream_ids(
+        account, [rel for rels in candidates.values() for rel in rels]
     )
-    taken_names = {relationship.channel_group.name for relationship in relationships}
-
-    for relationship in relationships:
-        old_name = relationship.channel_group.name
-        if old_name in groups:
-            continue
-
-        custom_props = ensure_custom_properties_dict(relationship.custom_properties)
-        new_name = offered.get(str(custom_props.get("xc_id")))
-        if new_name is None or new_name in taken_names:
-            continue
-
-        with transaction.atomic():
-            _move_relationship_to_renamed_group(relationship, new_name)
-        taken_names.add(new_name)
-        logger.info(
-            f"Category {custom_props['xc_id']} renamed from '{old_name}' to '{new_name}' - "
-            f"keeping its group settings for account {account.id}"
+    offered_stream_ids = {}
+    if known_stream_ids:
+        offered_stream_ids = _fetch_xc_stream_ids(
+            account, {str(groups[name]["xc_id"]) for name in candidates}
         )
+
+    with transaction.atomic():
+        for new_name, same_id in candidates.items():
+            xc_id = str(groups[new_name]["xc_id"])
+            renamed = _pick_renamed_relationship(
+                same_id, known_stream_ids, offered_stream_ids.get(xc_id, set())
+            )
+            for relationship in same_id:
+                if relationship is not renamed:
+                    _forget_xc_id(relationship)
+                    logger.info(
+                        f"Category {xc_id} is now '{new_name}' - no longer using it for "
+                        f"'{relationship.channel_group.name}' on account {account.id}"
+                    )
+            if renamed is not None:
+                old_name = renamed.channel_group.name
+                _move_relationship_to_renamed_group(renamed, new_name)
+                relationships[new_name] = renamed
+                logger.info(
+                    f"Category {xc_id} renamed from '{old_name}' to '{new_name}' - "
+                    f"keeping its group settings for account {account.id}"
+                )
 
 
 @shared_task
@@ -842,7 +931,19 @@ def process_groups(account, groups, scan_start_time=None):
     if scan_start_time is None:
         scan_start_time = timezone.now()
 
-    _follow_renamed_xc_categories(account, groups)
+    # Get existing relationships for this account
+    existing_relationships = _db_query_with_retry(
+        lambda: {
+            rel.channel_group.name: rel
+            for rel in ChannelGroupM3UAccount.objects.filter(
+                m3u_account=account,
+                channel_group__name__in=groups.keys(),
+            ).select_related("channel_group")
+        },
+        label=f"process_groups relationships for account {account.id}",
+    )
+
+    _follow_renamed_xc_categories(account, groups, existing_relationships)
 
     existing_groups = {
         group.name: group
@@ -878,18 +979,6 @@ def process_groups(account, groups, scan_start_time=None):
 
     # Combine all groups
     all_group_objs = existing_group_objs + newly_created_group_objs
-
-    # Get existing relationships for this account
-    existing_relationships = _db_query_with_retry(
-        lambda: {
-            rel.channel_group.name: rel
-            for rel in ChannelGroupM3UAccount.objects.filter(
-                m3u_account=account,
-                channel_group__name__in=groups.keys(),
-            ).select_related("channel_group")
-        },
-        label=f"process_groups relationships for account {account.id}",
-    )
 
     relations_to_create = []
     relations_to_update = []
@@ -1918,7 +2007,23 @@ def refresh_m3u_groups(account_id, use_cache=False, full_refresh=False, scan_sta
 
     send_m3u_update(account_id, "processing_groups", 0)
 
-    process_groups(account, groups, scan_start_time)
+    try:
+        process_groups(account, groups, scan_start_time)
+    except XCRenameCheckError as e:
+        error_msg = str(e)
+        logger.error(error_msg)
+        _set_m3u_account_status(
+            account_id,
+            M3UAccount.Status.ERROR,
+            error_msg,
+            account_name=account.name,
+            notify_error=True,
+            ws_action="processing_groups",
+            ws_error=error_msg,
+        )
+        lock_renewer.stop()
+        release_task_lock("refresh_m3u_account_groups", account_id)
+        return error_msg, None
 
     lock_renewer.stop()
     release_task_lock("refresh_m3u_account_groups", account_id)
