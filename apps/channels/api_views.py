@@ -287,6 +287,40 @@ class StreamViewSet(viewsets.ModelViewSet):
         return JsonResponse(list(stream_ids), safe=False)
 
     @extend_schema(
+        request=None,
+        description=(
+            "Read a few seconds of the stream with FFmpeg (no transcoding) and "
+            "update its stored stream_stats. Uses one provider connection."
+        ),
+    )
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="refresh-stats",
+        permission_classes=[IsAdmin],
+    )
+    def refresh_stats(self, request, *args, **kwargs):
+        from apps.channels.stream_measurement import (
+            StreamMeasurementError,
+            measure_stream,
+        )
+
+        stream = self.get_object()
+        try:
+            measure_stream(stream)
+        except StreamMeasurementError as e:
+            return Response({"detail": str(e)}, status=e.status_code)
+
+        stream.refresh_from_db(fields=["stream_stats", "stream_stats_updated_at"])
+        return Response(
+            {
+                "id": stream.id,
+                "stream_stats": stream.stream_stats,
+                "stream_stats_updated_at": stream.stream_stats_updated_at,
+            }
+        )
+
+    @extend_schema(
         parameters=[
             OpenApiParameter(
                 name="channel_group",
