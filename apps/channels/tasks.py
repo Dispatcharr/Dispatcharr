@@ -31,6 +31,7 @@ from apps.channels.epg_matching import (
 )
 from apps.channels.models import Channel
 from apps.epg.models import EPGData
+from apps.epg.utils import extract_release_year, is_movie_program
 from core.models import CoreSettings
 from core.utils import (
     ACCEPT_IMAGE,
@@ -1349,14 +1350,11 @@ def _parse_epg_tv_movie_info(program):
         if epg_program and epg_program.custom_properties:
             cp = epg_program.custom_properties
             # Determine categories
-            cats = [c.lower() for c in (cp.get('categories') or []) if isinstance(c, str)]
-            is_movie = 'movie' in cats or 'film' in cats
+            is_movie = is_movie_program(cp)
             season, episode = _fill_season_episode(
                 cp.get('season'), cp.get('episode'), cp,
             )
-            d = cp.get('date')
-            if d:
-                year = str(d)[:4]
+            year = extract_release_year(cp.get('date'))
             epg_original_air_date = (
                 _original_air_date_from_custom_properties(cp)
             )
@@ -3646,9 +3644,7 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
 
             # Derive year and imdb_id from cached EPG data
             if epg_props:
-                d = epg_props.get('date')
-                if d and len(str(d)) >= 4:
-                    year = str(d)[:4]
+                year = extract_release_year(epg_props.get('date'))
                 imdb_id = epg_props.get('imdb.com_id')
 
             artwork_headers = dispatcharr_http_headers(

@@ -373,6 +373,7 @@ export default function ProgramDetailModal({
         )}
 
         {(d.language ||
+          d.release_year ||
           originalAirDate ||
           (productionDate && d.is_previously_shown) ||
           starRatings.length > 0) && (
@@ -387,7 +388,15 @@ export default function ProgramDetailModal({
                   {d.language}
                 </Text>
               )}
-              {productionDate && d.is_previously_shown && (
+              {d.release_year && (
+                <Text size="sm" c="dimmed">
+                  <Text span fw={600}>
+                    Year:{' '}
+                  </Text>
+                  {d.release_year}
+                </Text>
+              )}
+              {productionDate && d.is_previously_shown && !d.release_year && (
                 <Text size="sm" c="dimmed">
                   <Text span fw={600}>
                     First aired:{' '}

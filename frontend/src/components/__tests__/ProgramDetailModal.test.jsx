@@ -569,5 +569,74 @@ describe('ProgramDetailModal', () => {
         expect(screen.getByText('Spring 1999')).toBeInTheDocument();
       });
     });
+
+    it('displays Year for movies even when not previously shown', async () => {
+      API.getProgramDetail.mockResolvedValue({
+        is_movie: true,
+        is_previously_shown: false,
+        production_date: '20031107',
+        release_year: '2003',
+      });
+
+      renderModal();
+
+      await waitFor(() => {
+        expect(screen.getByText(/Year:/)).toBeInTheDocument();
+      });
+      expect(screen.getByText('2003')).toBeInTheDocument();
+      expect(screen.queryByText(/First aired:/)).not.toBeInTheDocument();
+    });
+
+    it('displays Year without duplicating First aired for previously shown movies', async () => {
+      API.getProgramDetail.mockResolvedValue({
+        is_movie: true,
+        is_previously_shown: true,
+        production_date: '20031107',
+        release_year: '2003',
+      });
+
+      renderModal();
+
+      await waitFor(() => {
+        expect(screen.getByText(/Year:/)).toBeInTheDocument();
+      });
+      expect(screen.getByText('2003')).toBeInTheDocument();
+      expect(screen.queryByText(/First aired:/)).not.toBeInTheDocument();
+    });
+
+    it('hides Year for movies without a release year', async () => {
+      API.getProgramDetail.mockResolvedValue({
+        is_movie: true,
+        is_previously_shown: false,
+        production_date: null,
+        release_year: null,
+        language: 'English',
+      });
+
+      renderModal();
+
+      await waitFor(() => {
+        expect(screen.getByText('English')).toBeInTheDocument();
+      });
+      expect(screen.queryByText(/Year:/)).not.toBeInTheDocument();
+    });
+
+    it('keeps First aired and Original Air unchanged for TV series', async () => {
+      API.getProgramDetail.mockResolvedValue({
+        is_movie: false,
+        is_previously_shown: true,
+        production_date: '20080120',
+        original_air_date: '20080120',
+        release_year: null,
+      });
+
+      renderModal();
+
+      await waitFor(() => {
+        expect(screen.getByText(/First aired:/)).toBeInTheDocument();
+      });
+      expect(screen.getByText(/Original Air:/)).toBeInTheDocument();
+      expect(screen.queryByText(/Year:/)).not.toBeInTheDocument();
+    });
   });
 });
