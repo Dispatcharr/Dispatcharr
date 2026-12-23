@@ -263,6 +263,7 @@ def _select_vod_stream(
     profile_id=None,
     session_id=None,
     allowed_m3u_profiles=None,
+    exclude_account_id=None,
 ):
     """
     Resolve content to a provider URL and M3U profile.
@@ -281,6 +282,12 @@ def _select_vod_stream(
         return None
 
     ordered = _order_candidates(candidates, relation)
+    if exclude_account_id is not None:
+        ordered = [
+            cand
+            for cand in ordered
+            if cand.m3u_account_id != exclude_account_id
+        ]
     if allowed_m3u_profiles is not None:
         candidate_profiles = [
             (cand, selected_profile)
@@ -969,6 +976,29 @@ def stream_vod(
         # Get connection manager (Redis-backed for multi-worker support)
         connection_manager = MultiWorkerVODConnectionManager.get_instance()
 
+        def select_alternate():
+            # Omit session_id so selection cannot reuse the failed profile.
+            try:
+                return _select_vod_stream(
+                    content_type,
+                    content_id,
+                    exclude_account_id=m3u_account.id,
+                )
+            finally:
+                close_old_connections()
+
+        allow_fallback = (
+            request.method == "GET"
+            and content_type in ("movie", "episode")
+            and range_header in (None, "bytes=0-")
+            and not any((profile_id, utc_start, utc_end, offset))
+            and not any(
+                key in request.GET
+                for key in ("profile_id", "m3u_account_id", "stream_id")
+            )
+            and not any(key.startswith("HTTP_IF_") for key in request.META)
+        )
+
         # Release ORM checkout before returning a long-lived StreamingHttpResponse.
         close_old_connections()
 
@@ -987,6 +1017,7 @@ def stream_vod(
             offset=offset,
             range_header=range_header,
             user=user,
+            select_alternate=select_alternate if allow_fallback else None,
         )
 
         logger.info(f"[VOD-SUCCESS] Stream response created successfully, type: {type(response)}")
