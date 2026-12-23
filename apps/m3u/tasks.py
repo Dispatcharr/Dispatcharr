@@ -3459,6 +3459,15 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
             "Refresh in progress...",
             account_name=account.name,
         )
+        # Tell the UI right away so a prior error/success status is replaced
+        # without waiting for the first download/parse progress event.
+        send_m3u_update(
+            account_id,
+            "downloading",
+            0,
+            status=M3UAccount.Status.FETCHING,
+            message="Refresh in progress...",
+        )
         account = _get_active_m3u_account(account_id)
 
         compiled_stream_filters = _compile_m3u_stream_filters(
