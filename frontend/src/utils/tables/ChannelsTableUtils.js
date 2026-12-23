@@ -1,235 +1,793 @@
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { copyToClipboard } from '../../utils';
+import { buildLiveStreamUrl } from '../../utils/components/FloatingVideoUtils.js';
 import {
-  normalizeFieldValue,
-  OVERRIDABLE_FIELDS,
-} from '../forms/ChannelUtils.js';
-import API from '../../api.js';
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  GripHorizontal,
+  RefreshCw,
+  SquareMinus,
+} from 'lucide-react';
+import {
+  ActionIcon,
+  Badge,
+  Box,
+  Button,
+  Center,
+  Collapse,
+  Flex,
+  Group,
+  Text,
+  Tooltip,
+  useMantineTheme,
+} from '@mantine/core';
+import {
+  flexRender,
+  getCoreRowModel,
+  useReactTable,
+} from '@tanstack/react-table';
+import './table.css';
+import useChannelsTableStore from '../../store/channelsTable';
+import usePlaylistsStore from '../../store/playlists';
+import useVideoStore from '../../store/useVideoStore';
+import useSettingsStore from '../../store/settings';
+import CatchupIndicator from '../CatchupIndicator';
+import {
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  MouseSensor,
+  TouchSensor,
+  useDraggable,
+  useSensor,
+  useSensors,
+} from '@dnd-kit/core';
+import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
+import {
+  arrayMove,
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { shallow } from 'zustand/shallow';
+import useAuthStore from '../../store/auth';
+import { USER_LEVELS } from '../../constants';
+import {
+  categorizeStreamStats,
+  formatStatKey,
+  formatStatValue,
+  getChannelStreamStats,
+  refreshStreamStats,
+  reorderChannelStreams,
+} from '../../utils/tables/ChannelTableStreamsUtils.js';
+import AudioStreamBadge from '../AudioStreamBadge.jsx';
+import {
+  getAudioTrackFields,
+  groupAudioStreamsByLanguage,
+} from '../../utils/audioStreamUtils.js';
 
-// Inline edits on auto-synced channels route into the override row so
-// sync cannot overwrite them. If the new value matches the provider's,
-// clear that field's override instead of writing a duplicate. Manual
-// channels keep direct Channel.* writes.
-export const buildInlinePatch = (rowOriginal, fieldId, newValue) => {
-  if (rowOriginal?.auto_created && OVERRIDABLE_FIELDS.includes(fieldId)) {
-    // Normalize both sides so a stringified form value compares
-    // cleanly against the typed provider value.
-    const formValue = normalizeFieldValue(fieldId, newValue);
-    const providerValue = normalizeFieldValue(fieldId, rowOriginal[fieldId]);
-    const overrideFieldValue = formValue === providerValue ? null : formValue;
-    return {
-      id: rowOriginal.id,
-      override: { [fieldId]: overrideFieldValue },
-    };
-  }
-  const normalized =
-    newValue === undefined || newValue === '' ? null : newValue;
-  return {
-    id: rowOriginal.id,
-    [fieldId]: normalized,
-  };
+// ── Static values (created once, shared across all instances) ────────────────
+
+const coreRowModel = getCoreRowModel();
+
+const defaultColumnConfig = {
+  size: undefined,
+  minSize: 0,
 };
 
-export const getEpgOptions = (tvgsById, epgs) => {
-  const options = [{ value: 'null', label: 'Not Assigned' }];
+// ── Sub-components ───────────────────────────────────────────────────────────
 
-  // Convert tvgsById to an array and sort by EPG source name, then by tvg_id
-  const tvgsArray = Object.values(tvgsById).sort((a, b) => {
-    const aEpgName =
-      a.epg_source && epgs[a.epg_source]
-        ? epgs[a.epg_source].name
-        : a.epg_source || '';
-    const bEpgName =
-      b.epg_source && epgs[b.epg_source]
-        ? epgs[b.epg_source].name
-        : b.epg_source || '';
-    const epgCompare = aEpgName.localeCompare(bEpgName);
-    if (epgCompare !== 0) return epgCompare;
-    // Secondary sort by tvg_id
-    return (a.tvg_id || '').localeCompare(b.tvg_id || '');
+const RowDragHandleCell = ({ rowId }) => {
+  const { attributes, listeners, setNodeRef } = useDraggable({
+    id: rowId,
   });
 
-  tvgsArray.forEach((tvg) => {
-    const epgSourceName =
-      tvg.epg_source && epgs[tvg.epg_source]
-        ? epgs[tvg.epg_source].name
-        : tvg.epg_source;
-    const tvgName = tvg.name;
-    // Create a comprehensive label: "EPG Name | TVG-ID | TVG Name"
-    let label;
-    if (epgSourceName && tvg.tvg_id) {
-      label = `${epgSourceName} | ${tvg.tvg_id}`;
-      if (tvgName && tvgName !== tvg.tvg_id) {
-        label += ` | ${tvgName}`;
-      }
-    } else if (tvgName) {
-      label = tvgName;
-    } else {
-      label = `ID: ${tvg.id}`;
-    }
+  return (
+    <Center>
+      <ActionIcon
+        ref={setNodeRef}
+        {...listeners}
+        {...attributes}
+        variant="transparent"
+        size="xs"
+        style={{
+          cursor: 'grab', // this is enough
+        }}
+      >
+        <GripHorizontal color="white" />
+      </ActionIcon>
+    </Center>
+  );
+};
 
-    options.push({
-      value: String(tvg.id),
-      label: label,
+// Row Component
+const DraggableRow = React.memo(
+  ({ row, index }) => {
+    const { transform, transition, setNodeRef, isDragging } = useSortable({
+      id: row.original.id,
     });
-  });
 
-  return options;
-};
+    const style = {
+      transform: CSS.Transform.toString(transform), //let dnd-kit do its thing
+      transition: transition,
+      opacity: isDragging ? 0.8 : 1,
+      zIndex: isDragging ? 1 : 0,
+      position: 'relative',
+    };
+    return (
+      <Box
+        ref={setNodeRef}
+        key={row.id}
+        className={`tr ${index % 2 == 0 ? 'tr-even' : 'tr-odd'}${row.original.is_stale ? ' stale-stream-row' : ''}`}
+        style={{
+          ...style,
+          display: 'flex',
+          width: '100%',
+          ...(row.getIsSelected() && {
+            backgroundColor: '#163632',
+          }),
+        }}
+      >
+        {row.getVisibleCells().map((cell) => (
+          <Box
+            className="td"
+            key={cell.id}
+            style={{
+              flex: cell.column.columnDef.size ? '0 0 auto' : '1 1 0',
+              width: cell.column.columnDef.size
+                ? cell.column.getSize()
+                : undefined,
+              minWidth: 0,
+            }}
+          >
+            <Flex align="center" style={{ height: '100%' }}>
+              <Text component="div" size="xs">
+                {flexRender(cell.column.columnDef.cell, cell.getContext())}
+              </Text>
+            </Flex>
+          </Box>
+        ))}
+      </Box>
+    );
+  },
+  (prev, next) =>
+    prev.row.original === next.row.original && prev.index === next.index
+);
 
-export const getLogoOptions = (channelLogos) => {
-  const options = [
-    {
-      value: 'null',
-      label: 'Default',
-      logo: null,
-    },
-  ];
+// Stats category display component
+const StatsCategory = ({ categoryName, stats }) => {
+  if (!stats || Object.keys(stats).length === 0) return null;
 
-  // Convert channelLogos object to array and sort by name
-  const logosArray = Object.values(channelLogos).sort((a, b) =>
-    (a.name || '').localeCompare(b.name || '')
+  const audioStreams = Array.isArray(stats.audio_streams)
+    ? stats.audio_streams
+    : null;
+  const otherEntries = Object.entries(stats).filter(
+    ([key]) => key !== 'audio_streams'
   );
 
-  logosArray.forEach((logo) => {
-    options.push({
-      value: String(logo.id),
-      label: logo.name || `Logo ${logo.id}`,
-      logo: logo,
-    });
-  });
-
-  return options;
+  return (
+    <Box key={categoryName} mb="xs">
+      <Text size="xs" fw={600} mb={4} tt="uppercase" c="dimmed">
+        {categoryName}
+      </Text>
+      {otherEntries.length > 0 && (
+        <Group gap={4} mb={audioStreams?.length ? 6 : 'xs'}>
+          {otherEntries.map(([key, value]) => (
+            <Tooltip key={key} label={`${key}: ${formatStatValue(key, value)}`}>
+              <Badge size="xs" variant="light" color="gray">
+                {formatStatKey(key)}: {formatStatValue(key, value)}
+              </Badge>
+            </Tooltip>
+          ))}
+        </Group>
+      )}
+      {audioStreams && audioStreams.length > 0 && (
+        <Flex direction="column" gap={6} mb="xs">
+          {groupAudioStreamsByLanguage(audioStreams).map(
+            ({ language, tracks }) => (
+              <Box key={language}>
+                <Text size="xs" fw={600} mb={2}>
+                  {language}
+                </Text>
+                <Flex direction="column" gap={2} pl={8}>
+                  {tracks.map((track, index) => {
+                    const fields = getAudioTrackFields(track, {
+                      omitLanguage: true,
+                    });
+                    if (fields.length === 0) return null;
+                    return (
+                      <Text
+                        key={track.index ?? track.pid ?? `${language}-${index}`}
+                        size="xs"
+                        style={{ lineHeight: 1.45 }}
+                      >
+                        {fields.map((field, fieldIndex) => (
+                          <Text
+                            key={field.key}
+                            component="span"
+                            size="xs"
+                            mr={fieldIndex < fields.length - 1 ? 10 : 0}
+                          >
+                            <Text component="span" c="dimmed">
+                              {field.label}:
+                            </Text>{' '}
+                            {field.value}
+                          </Text>
+                        ))}
+                      </Text>
+                    );
+                  })}
+                </Flex>
+              </Box>
+            )
+          )}
+        </Flex>
+      )}
+    </Box>
+  );
 };
 
-export const m3uUrlBase = `${window.location.protocol}//${window.location.host}/output/m3u`;
-export const epgUrlBase = `${window.location.protocol}//${window.location.host}/output/epg`;
-export const hdhrUrlBase = `${window.location.protocol}//${window.location.host}/hdhr`;
+// Extracted stream info cell — reads expandedAdvancedStats from a ref
+// so toggling advanced stats doesn't recreate the columns array.
+const StreamInfoCell = React.memo(
+  ({
+    stream,
+    accountName,
+    expandedAdvancedStatsRef,
+    toggleAdvancedStats,
+    handleWatchStream,
+    handleRefreshStreamInfo,
+    canRefreshStreamInfo,
+  }) => {
+    const [, forceUpdate] = useState(0);
+    const [isRefreshing, setIsRefreshing] = useState(false);
+    const isExpanded = expandedAdvancedStatsRef.current.has(stream.id);
 
-export const reorderChannel = (channelId, insertAfterId) => {
-  return API.reorderChannel(channelId, insertAfterId);
-};
-export const deleteChannel = (id, options = {}) => {
-  return API.deleteChannel(id, options);
-};
-export const deleteChannels = (channelIds, options = {}) => {
-  return API.deleteChannels(channelIds, options);
-};
-export const queryChannels = (params) => {
-  return API.queryChannels(params);
-};
-export const getAllChannelIds = (params) => {
-  return API.getAllChannelIds(params);
-};
-export const updateProfileChannels = (channelIds, profileId, enabled) => {
-  return API.updateProfileChannels(channelIds, profileId, enabled);
-};
-export const updateProfileChannel = (channelId, profileId, enabled) => {
-  return API.updateProfileChannel(channelId, profileId, enabled);
-};
-export const addChannelProfile = (values) => {
-  return API.addChannelProfile(values);
-};
-export const deleteChannelProfile = (id) => {
-  return API.deleteChannelProfile(id);
-};
+    const categorizedStats = useMemo(
+      () => categorizeStreamStats(stream.stream_stats),
+      [stream.stream_stats]
+    );
+    const hasAdvancedStats = useMemo(
+      () =>
+        Object.values(categorizedStats).some(
+          (category) => Object.keys(category).length > 0
+        ),
+      [categorizedStats]
+    );
 
-const getSortParam = (sorting) => {
-  let sortField = sorting[0].id;
-  // Map frontend column ids to backend ordering field names
-  const fieldMapping = {
-    channel_group: 'group_order',
-    epg: 'epg_data__name',
-  };
-  if (fieldMapping[sortField]) {
-    sortField = fieldMapping[sortField];
+    const onToggle = useCallback(() => {
+      toggleAdvancedStats(stream.id);
+      forceUpdate((n) => n + 1);
+    }, [stream.id, toggleAdvancedStats]);
+
+    const onRefreshStreamInfo = async () => {
+      setIsRefreshing(true);
+      try {
+        await handleRefreshStreamInfo(stream.id);
+      } finally {
+        setIsRefreshing(false);
+      }
+    };
+
+    return (
+      <Box>
+        <Group gap="xs" align="center">
+          <Text fw={500} size="sm">
+            {stream.name}
+          </Text>
+          <Badge size="xs" variant="light" color="teal">
+            {accountName}
+          </Badge>
+          <CatchupIndicator
+            isCatchup={stream.is_catchup}
+            catchupDays={stream.catchup_days}
+            variant="badge"
+          />
+          {stream.quality && (
+            <Badge size="xs" variant="light" color="gray">
+              {stream.quality}
+            </Badge>
+          )}
+          {stream.url && (
+            <Tooltip label={stream.url}>
+              <Badge
+                size="xs"
+                variant="light"
+                color="indigo"
+                style={{ cursor: 'pointer' }}
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  await copyToClipboard(stream.url, {
+                    successTitle: 'URL Copied',
+                    successMessage: 'Stream URL copied to clipboard',
+                  });
+                }}
+              >
+                URL
+              </Badge>
+            </Tooltip>
+          )}
+          <Tooltip label="Preview Stream">
+            <ActionIcon
+              size="xs"
+              color="blue"
+              variant="transparent"
+              aria-label="Preview Stream"
+              onClick={() =>
+                handleWatchStream(
+                  stream.stream_hash || stream.id,
+                  stream.name,
+                  stream.id
+                )
+              }
+              style={{ marginLeft: 2 }}
+            >
+              <Eye size={16} />
+            </ActionIcon>
+          </Tooltip>
+          {canRefreshStreamInfo && (
+            <Tooltip label="Refresh Stream Info">
+              <ActionIcon
+                size="xs"
+                color="blue"
+                variant="transparent"
+                aria-label="Refresh Stream Info"
+                loading={isRefreshing}
+                onClick={onRefreshStreamInfo}
+              >
+                <RefreshCw size={14} />
+              </ActionIcon>
+            </Tooltip>
+          )}
+        </Group>
+
+        {/* Basic Stream Stats (always shown) */}
+        {stream.stream_stats && (
+          <Group gap="xs" mt={4} align="center">
+            {(stream.stream_stats.video_codec ||
+              stream.stream_stats.resolution ||
+              stream.stream_stats.video_bitrate ||
+              stream.stream_stats.source_fps) && (
+              <>
+                <Text size="xs" c="dimmed" fw={500}>
+                  Video:
+                </Text>
+                {stream.stream_stats.resolution && (
+                  <Badge size="xs" variant="light" color="red">
+                    {stream.stream_stats.resolution}
+                  </Badge>
+                )}
+                {stream.stream_stats.video_bitrate && (
+                  <Badge
+                    size="xs"
+                    variant="light"
+                    color="orange"
+                    style={{ textTransform: 'none' }}
+                  >
+                    {stream.stream_stats.video_bitrate} kbps
+                  </Badge>
+                )}
+                {stream.stream_stats.source_fps && (
+                  <Badge size="xs" variant="light" color="orange">
+                    {stream.stream_stats.source_fps} FPS
+                  </Badge>
+                )}
+                {stream.stream_stats.video_codec && (
+                  <Badge size="xs" variant="light" color="blue">
+                    {stream.stream_stats.video_codec.toUpperCase()}
+                  </Badge>
+                )}
+              </>
+            )}
+
+            {(stream.stream_stats.audio_codec ||
+              stream.stream_stats.audio_channels) && (
+              <>
+                <Text size="xs" c="dimmed" fw={500}>
+                  Audio:
+                </Text>
+                <AudioStreamBadge stats={stream.stream_stats} size="xs" />
+              </>
+            )}
+
+            {stream.stream_stats.ffmpeg_output_bitrate && (
+              <>
+                <Text size="xs" c="dimmed" fw={500}>
+                  Output Bitrate:
+                </Text>
+                <Badge
+                  size="xs"
+                  variant="light"
+                  color="orange"
+                  style={{ textTransform: 'none' }}
+                >
+                  {stream.stream_stats.ffmpeg_output_bitrate} kbps
+                </Badge>
+              </>
+            )}
+          </Group>
+        )}
+
+        {hasAdvancedStats && (
+          <Group gap="xs" mt={6}>
+            <Button
+              variant="subtle"
+              size="xs"
+              leftSection={
+                isExpanded ? (
+                  <ChevronDown size={12} />
+                ) : (
+                  <ChevronRight size={12} />
+                )
+              }
+              onClick={onToggle}
+              c="dimmed"
+            >
+              {isExpanded ? 'Hide' : 'Show'} Advanced Stats
+            </Button>
+          </Group>
+        )}
+
+        <Collapse in={isExpanded}>
+          <Box
+            mt="sm"
+            p="xs"
+            style={{
+              backgroundColor: 'rgba(0,0,0,0.1)',
+              borderRadius: '4px',
+            }}
+          >
+            <StatsCategory
+              categoryName="Video"
+              stats={categorizedStats.video}
+            />
+            <StatsCategory
+              categoryName="Audio"
+              stats={categorizedStats.audio}
+            />
+            <StatsCategory
+              categoryName="Technical"
+              stats={categorizedStats.technical}
+            />
+            <StatsCategory
+              categoryName="Other"
+              stats={categorizedStats.other}
+            />
+
+            {stream.stream_stats_updated_at && (
+              <Text size="xs" c="dimmed" mt="xs">
+                Last updated:{' '}
+                {new Date(stream.stream_stats_updated_at).toLocaleString()}
+              </Text>
+            )}
+          </Box>
+        </Collapse>
+      </Box>
+    );
   }
-  const sortDirection = sorting[0].desc ? '-' : '';
-  return { sortField, sortDirection };
-};
+);
 
-const applyDebouncedFilters = (debouncedFilters, params) => {
-  // Apply debounced filters
-  Object.entries(debouncedFilters).forEach(([key, value]) => {
-    if (value) {
-      if (Array.isArray(value)) {
-        // Convert null values to "null" string for URL parameter
-        const processedValue = value
-          .map((v) => (v === null ? 'null' : v))
-          .join(',');
-        params.append(key, processedValue);
-      } else {
-        params.append(key, value);
+// ── Main component ───────────────────────────────────────────────────────────
+
+const ChannelStreams = ({ channel }) => {
+  const theme = useMantineTheme();
+
+  const channelStreams = useChannelsTableStore(
+    (state) => state.getChannelStreams(channel.id),
+    shallow
+  );
+  const patchChannelStreamStats = useChannelsTableStore(
+    (s) => s.patchChannelStreamStats
+  );
+  const playlists = usePlaylistsStore((s) => s.playlists);
+  const authUser = useAuthStore((s) => s.user);
+  const showVideo = useVideoStore((s) => s.showVideo);
+  const isVideoVisible = useVideoStore((s) => s.isVisible);
+  const env_mode = useSettingsStore((s) => s.environment.env_mode);
+
+  const handleWatchStream = useCallback(
+    (streamHash, streamName, streamId) => {
+      let vidUrl = buildLiveStreamUrl(`/proxy/ts/stream/${streamHash}`);
+      if (env_mode === 'dev') {
+        vidUrl = `${window.location.protocol}//${window.location.hostname}:5656${vidUrl}`;
+      }
+      const meta = {};
+      if (streamName) meta.name = streamName;
+      if (streamId != null) meta.streamId = streamId;
+      showVideo(vidUrl, 'live', Object.keys(meta).length ? meta : null);
+    },
+    [env_mode, showVideo]
+  );
+
+  const [data, setData] = useState(channelStreams || []);
+
+  useEffect(() => {
+    setData(channelStreams);
+  }, [channelStreams]);
+
+  // Refs so stable callbacks always see the latest values without being in deps
+  const channelRef = useRef(channel);
+  channelRef.current = channel;
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
+  const dataIds = useMemo(() => data?.map(({ id }) => id), [data]);
+
+  // Fire-and-forget refresh of stream stats. Cursor is the newest
+  // stream_stats_updated_at already in the store; server returns only
+  // entries strictly newer than that (empty array when nothing changed).
+  const refreshStats = useCallback(
+    (opts) => {
+      const channelId = channelRef.current?.id;
+      if (!channelId) return;
+      const streams = dataRef.current || [];
+      let since = null;
+      for (const s of streams) {
+        const t = s.stream_stats_updated_at;
+        if (t && (since === null || t > since)) since = t;
+      }
+      const ids = opts && opts.ids;
+      getChannelStreamStats(channelId, since, ids).then((updates) => {
+        if (!updates || updates.length === 0) return;
+        patchChannelStreamStats(channelId, updates);
+      });
+    },
+    [patchChannelStreamStats]
+  );
+
+  // Manual refresh: probes the stream on the server, then updates the row.
+  const handleRefreshStreamInfo = useCallback(
+    async (streamId) => {
+      const update = await refreshStreamStats(streamId);
+      if (update) {
+        patchChannelStreamStats(channelRef.current.id, [update]);
+      }
+    },
+    [patchChannelStreamStats]
+  );
+
+  // Refresh once when the row is expanded.
+  useEffect(() => {
+    refreshStats();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Refresh just the previewed stream when the floating player closes.
+  // Metadata is captured while visible because hideVideo clears it.
+  const prevVisibleRef = useRef(isVideoVisible);
+  const lastPreviewMetaRef = useRef(null);
+  useEffect(() => {
+    if (isVideoVisible) {
+      lastPreviewMetaRef.current = useVideoStore.getState().metadata;
+    }
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = isVideoVisible;
+    if (wasVisible && !isVideoVisible) {
+      const meta = lastPreviewMetaRef.current;
+      lastPreviewMetaRef.current = null;
+      const channelId = channelRef.current?.id;
+      const previewedStreamId = meta && meta.streamId;
+      const previewedChannelId = meta && meta.channelId;
+      if (
+        previewedStreamId != null &&
+        (dataRef.current || []).some((s) => s.id === previewedStreamId)
+      ) {
+        refreshStats({ ids: [previewedStreamId] });
+      } else if (
+        previewedChannelId != null &&
+        previewedChannelId === channelId
+      ) {
+        refreshStats();
       }
     }
+  }, [isVideoVisible, refreshStats]);
+
+  const removeStream = useCallback(async (stream) => {
+    const newStreamList = dataRef.current.filter((s) => s.id !== stream.id);
+    setData(newStreamList);
+    await reorderChannelStreams(
+      channelRef.current.id,
+      newStreamList.map((s) => s.id)
+    );
+  }, []);
+
+  // M3U account map for quick lookup
+  const m3uAccountsMap = useMemo(() => {
+    const map = {};
+    if (playlists && Array.isArray(playlists)) {
+      playlists.forEach((account) => {
+        if (account.id) {
+          map[account.id] = account.name;
+        }
+      });
+    }
+    return map;
+  }, [playlists]);
+
+  // Track expanded advanced stats via ref so toggling doesn't recreate columns
+  const expandedAdvancedStatsRef = useRef(new Set());
+
+  const toggleAdvancedStats = useCallback((streamId) => {
+    const current = expandedAdvancedStatsRef.current;
+    if (current.has(streamId)) {
+      current.delete(streamId);
+    } else {
+      current.add(streamId);
+    }
+  }, []);
+
+  // Columns are now stable — they don't depend on data or expandedAdvancedStats.
+  // Cell renderers receive the row from TanStack at render time.
+  // StreamInfoCell reads the expanded stats ref directly.
+  const columns = useMemo(
+    () => [
+      {
+        id: 'drag-handle',
+        header: 'Move',
+        cell: ({ row }) => <RowDragHandleCell rowId={row.id} />,
+        size: 30,
+      },
+      {
+        id: 'name',
+        header: 'Stream Info',
+        accessorKey: 'name',
+        cell: ({ row }) => {
+          const stream = row.original;
+          const accountName = m3uAccountsMap[stream.m3u_account] || 'Unknown';
+
+          return (
+            <StreamInfoCell
+              stream={stream}
+              accountName={accountName}
+              expandedAdvancedStatsRef={expandedAdvancedStatsRef}
+              toggleAdvancedStats={toggleAdvancedStats}
+              handleWatchStream={handleWatchStream}
+              handleRefreshStreamInfo={handleRefreshStreamInfo}
+              canRefreshStreamInfo={authUser.user_level == USER_LEVELS.ADMIN}
+            />
+          );
+        },
+      },
+      {
+        id: 'actions',
+        header: '',
+        size: 30,
+        cell: ({ row }) => (
+          <Center>
+            <ActionIcon variant="transparent" size="xs">
+              <SquareMinus
+                color={theme.tailwind.red[6]}
+                onClick={() => removeStream(row.original)}
+                disabled={authUser.user_level != USER_LEVELS.ADMIN}
+              />
+            </ActionIcon>
+          </Center>
+        ),
+      },
+    ],
+    [
+      m3uAccountsMap,
+      theme,
+      authUser.user_level,
+      toggleAdvancedStats,
+      handleWatchStream,
+      handleRefreshStreamInfo,
+    ]
+  );
+
+  const table = useReactTable({
+    columns,
+    data,
+    defaultColumn: defaultColumnConfig,
+    manualPagination: true,
+    manualSorting: true,
+    manualFiltering: true,
+    enableRowSelection: true,
+    getRowId: (row) => row.id,
+    getCoreRowModel: coreRowModel,
   });
+
+  const handleDragEnd = useCallback(
+    (event) => {
+      if (authUser.user_level != USER_LEVELS.ADMIN) {
+        return;
+      }
+
+      const { active, over } = event;
+      if (active && over && active.id !== over.id) {
+        setData((prevData) => {
+          const currentIds = prevData.map(({ id }) => id);
+          const oldIndex = currentIds.indexOf(active.id);
+          const newIndex = currentIds.indexOf(over.id);
+          const retval = arrayMove(prevData, oldIndex, newIndex);
+
+          reorderChannelStreams(
+            channel.id,
+            retval.map((row) => row.id)
+          );
+
+          return retval;
+        });
+      }
+    },
+    [authUser.user_level, channel]
+  );
+
+  const sensors = useSensors(
+    useSensor(MouseSensor, {}),
+    useSensor(TouchSensor, {}),
+    useSensor(KeyboardSensor, {})
+  );
+
+  const rows = table.getRowModel().rows;
+
+  return (
+    <Box
+      className="channel-streams-container"
+      style={{ width: '100%', padding: 10, backgroundColor: '#163632' }}
+    >
+      <DndContext
+        collisionDetection={closestCenter}
+        modifiers={[restrictToVerticalAxis]}
+        onDragEnd={handleDragEnd}
+        sensors={sensors}
+      >
+        <Box
+          className="divTable table-striped"
+          style={{
+            width: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
+          <Box className="tbody">
+            <SortableContext
+              items={dataIds}
+              strategy={verticalListSortingStrategy}
+            >
+              {rows.length === 0 && (
+                <Box
+                  className="tr"
+                  style={{
+                    display: 'flex',
+                    width: '100%',
+                  }}
+                >
+                  <Box
+                    className="td"
+                    style={{
+                      flex: '1 1 0',
+                      minWidth: 0,
+                    }}
+                  >
+                    <Flex
+                      align="center"
+                      justify="center"
+                      style={{ height: '100%' }}
+                    >
+                      <Text size="xs">No Data</Text>
+                    </Flex>
+                  </Box>
+                </Box>
+              )}
+              {rows.length > 0 &&
+                rows.map((row, index) => (
+                  <DraggableRow key={row.id} row={row} index={index} />
+                ))}
+            </SortableContext>
+          </Box>
+        </Box>
+      </DndContext>
+    </Box>
+  );
 };
 
-// Build URLs with parameters
-export const buildM3UUrl = (m3uParams, m3uUrl) => {
-  const params = new URLSearchParams();
-  if (!m3uParams.cachedlogos) params.append('cachedlogos', 'false');
-  if (m3uParams.direct) params.append('direct', 'true');
-  if (m3uParams.tvg_id_source !== 'channel_number')
-    params.append('tvg_id_source', m3uParams.tvg_id_source);
-  if (m3uParams.output_format)
-    params.append('output_format', m3uParams.output_format);
-  if (m3uParams.output_profile)
-    params.append('output_profile', m3uParams.output_profile);
-
-  const baseUrl = m3uUrl;
-  return params.toString() ? `${baseUrl}?${params.toString()}` : baseUrl;
-};
-
-export const buildEPGUrl = (epgParams, epgUrl) => {
-  const params = new URLSearchParams();
-  if (!epgParams.cachedlogos) params.append('cachedlogos', 'false');
-  if (epgParams.tvg_id_source !== 'channel_number')
-    params.append('tvg_id_source', epgParams.tvg_id_source);
-  if (epgParams.days > 0) params.append('days', epgParams.days.toString());
-  if (epgParams.prev_days > 0)
-    params.append('prev_days', epgParams.prev_days.toString());
-
-  const baseUrl = epgUrl;
-  return params.toString() ? `${baseUrl}?${params.toString()}` : baseUrl;
-};
-
-export const buildFetchParams = ({
-  pagination,
-  sorting,
-  debouncedFilters,
-  selectedProfileId,
-  showDisabled,
-  showOnlyStreamlessChannels,
-  showOnlyStaleChannels,
-  showOnlyOverriddenChannels,
-  visibilityFilter,
-  showOnlyCatchupChannels,
-}) => {
-  const params = new URLSearchParams();
-  params.append('page', pagination.pageIndex + 1);
-  params.append('page_size', pagination.pageSize);
-  params.append('include_streams', 'true');
-
-  if (selectedProfileId !== '0')
-    params.append('channel_profile_id', selectedProfileId);
-  if (showDisabled) params.append('show_disabled', true);
-  if (showOnlyStreamlessChannels) params.append('only_streamless', true);
-  if (showOnlyStaleChannels) params.append('only_stale', true);
-  if (showOnlyOverriddenChannels) params.append('only_has_overrides', true);
-  if (showOnlyCatchupChannels) params.append('only_catchup', true);
-  if (visibilityFilter && visibilityFilter !== 'active')
-    params.append('visibility_filter', visibilityFilter);
-  if (sorting.length > 0) {
-    const { sortField, sortDirection } = getSortParam(sorting);
-    params.append('ordering', `${sortDirection}${sortField}`);
-  }
-
-  applyDebouncedFilters(debouncedFilters, params);
-  return params;
-};
-
-export const buildHDHRUrl = (hdhrOutputProfileId, hdhrUrl) => {
-  if (!hdhrOutputProfileId) return hdhrUrl;
-  // Insert output_profile segment before the trailing slash (or at end)
-  const base = hdhrUrl.replace(/\/$/, '');
-  return `${base}/output_profile/${hdhrOutputProfileId}`;
-};
+export default ChannelStreams;
