@@ -22,6 +22,7 @@ from .input.manager import StreamManager
 from .input.buffer import StreamBuffer
 from .client_manager import ClientManager
 from .output.fmp4.manager import FMP4RemuxManager
+from .output.hls.events import log_hls_disconnects
 from .output.hls.manager import HLSOutputManager
 from .output.hls.waiters import notify_playlist_ready
 from .output.profile.manager import OutputProfileManager, PROFILE_STATE_ACTIVE
@@ -1289,6 +1290,7 @@ class ProxyServer:
         """Remove all client entries from Redis for a wedged channel."""
         if not self.redis_client:
             return 0
+        log_hls_disconnects(self.redis_client, channel_id)
         removed = ClientManager.clear_all_clients(self.redis_client, channel_id)
         if removed:
             logger.warning(f"Force-cleared {removed} client(s) from channel {channel_id}")
@@ -2505,6 +2507,7 @@ class ProxyServer:
             self._release_stream_resources(channel_id)
 
             if self.redis_client:
+                log_hls_disconnects(self.redis_client, channel_id)
                 try:
                     patterns = [
                         f"live:channel:{channel_id}:*",
