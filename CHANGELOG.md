@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-23
+
 ### Fixed
 
 - **An unusable M3U Hash Key no longer collapses the stream library.** With no hash field selected, every stream got the same identity, so a refresh kept a single stream and a rehash deleted all but one, while reporting success. Stream settings can no longer be saved without at least one real field, or with a field the hash key does not recognize. If a stored key names none, refresh and rehash stop before changing any streams. (Fixes #2086)
