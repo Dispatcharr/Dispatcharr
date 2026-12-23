@@ -373,6 +373,55 @@ _IP_LOCK_KEY = "dispatcharr:ip_lookup_lock"
 _IP_VERIFY_INTERVAL = 60  # re-verify the public IP at most once per minute
 
 
+def _lookup_ip_geo(public_ip, headers):
+    """Resolve country_code, country_name, and city for public_ip with fallbacks."""
+    try:
+        r = requests.get(
+            f"https://ipapi.co/{public_ip}/json/",
+            headers=headers,
+            timeout=5,
+        )
+        if r.status_code == requests.codes.ok:
+            geo = r.json()
+            if geo.get("country_code"):
+                return geo.get("country_code"), geo.get("country_name"), geo.get("city")
+    except Exception as e:
+        logger.warning(f"ipapi.co geo lookup failed: {e}")
+
+    try:
+        r = requests.get(
+            "http://ip-api.com/json/",
+            headers=headers,
+            timeout=5,
+        )
+        if r.status_code == requests.codes.ok:
+            geo = r.json()
+            if geo.get("countryCode"):
+                return geo.get("countryCode"), geo.get("country"), geo.get("city")
+    except Exception as e:
+        logger.warning(f"ip-api.com geo lookup failed: {e}")
+
+    try:
+        params = {"ip": public_ip}
+        api_key = os.environ.get("IP2LOCATION_API_KEY", "").strip()
+        if api_key:
+            params["key"] = api_key
+        r = requests.get(
+            "https://api.ip2location.io/",
+            params=params,
+            headers=headers,
+            timeout=5,
+        )
+        if r.status_code == requests.codes.ok:
+            geo = r.json()
+            if geo.get("country_code"):
+                return geo.get("country_code"), geo.get("country_name"), geo.get("city_name")
+    except Exception as e:
+        logger.error(f"Error during geo lookup: {e}")
+
+    return None, None, None
+
+
 def _perform_ip_lookup():
     """Run IP and geolocation lookups in a background thread and cache the result."""
     public_ip = None
@@ -410,30 +459,7 @@ def _perform_ip_lookup():
         public_ip = None
 
     if public_ip:
-        try:
-            r = requests.get(
-                f"https://ipapi.co/{public_ip}/json/",
-                headers=ip_headers,
-                timeout=5,
-            )
-            if r.status_code == requests.codes.ok:
-                geo = r.json()
-                country_code = geo.get("country_code")
-                country_name = geo.get("country_name")
-                city = geo.get("city")
-            else:
-                r = requests.get(
-                    "http://ip-api.com/json/",
-                    headers=ip_headers,
-                    timeout=5,
-                )
-                if r.status_code == requests.codes.ok:
-                    geo = r.json()
-                    country_code = geo.get("countryCode")
-                    country_name = geo.get("country")
-                    city = geo.get("city")
-        except Exception as e:
-            logger.error(f"Error during geo lookup: {e}")
+        country_code, country_name, city = _lookup_ip_geo(public_ip, ip_headers)
 
     result = {
         "public_ip": public_ip,
