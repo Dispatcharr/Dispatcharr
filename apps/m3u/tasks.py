@@ -40,6 +40,7 @@ from core.xtream_codes import Client as XCClient
 from core.utils import send_websocket_update
 from apps.m3u.credentials import get_transformed_credentials
 from .utils import (
+    UNUSABLE_M3U_HASH_KEY_MESSAGE,
     convert_js_numbered_backreferences,
     normalize_stream_url,
     parse_is_adult,
@@ -3432,6 +3433,25 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
         if continuation is not None and account.account_type == M3UAccount.Types.XC:
             continuation["profiles"] = True
 
+        # Use this account's own hash key override when set, otherwise fall
+        # back to the global M3U Hash Key setting.
+        hash_keys = account.get_effective_hash_keys()
+        if not hash_keys:
+            logger.error(
+                "Refusing M3U refresh for account %s: %s",
+                account_id,
+                UNUSABLE_M3U_HASH_KEY_MESSAGE,
+            )
+            _set_m3u_account_status(
+                account_id,
+                M3UAccount.Status.ERROR,
+                UNUSABLE_M3U_HASH_KEY_MESSAGE,
+                account_name=account.name,
+                notify_error=True,
+                ws_error=UNUSABLE_M3U_HASH_KEY_MESSAGE,
+            )
+            return "Failed to update m3u account, M3U Hash Key is unusable"
+
         # Set status to fetching and replace stale completion messages.
         _set_m3u_account_status(
             account_id,
@@ -3608,10 +3628,6 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
                 ws_error=error_msg,
             )
         return "Failed to update m3u account, no data available"
-
-    # Use this account's own hash key override when set, otherwise fall
-    # back to the global M3U Hash Key setting.
-    hash_keys = account.get_effective_hash_keys()
 
     existing_groups = {
         group.name: group.id

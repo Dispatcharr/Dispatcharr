@@ -24,6 +24,7 @@ from apps.channels.models import (
 )
 from apps.m3u.models import M3UAccount
 from apps.m3u.tasks import _refresh_single_m3u_account_impl, refresh_single_m3u_account
+from core.models import STREAM_SETTINGS_KEY, CoreSettings
 
 
 class XCEmptyFetchGuardTests(TransactionTestCase):
@@ -48,6 +49,9 @@ class XCEmptyFetchGuardTests(TransactionTestCase):
         enqueue.assert_called_once_with(account.id, False)
 
     def _setup_xc_account_with_auto_channel(self):
+        CoreSettings._update_group(
+            STREAM_SETTINGS_KEY, "Stream Settings", {"m3u_hash_key": "url"}
+        )
         account = M3UAccount.objects.create(
             name="Test XC Provider",
             server_url="http://example.com",

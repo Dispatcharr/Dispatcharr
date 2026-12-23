@@ -16,6 +16,7 @@ from core.utils import (
 )
 from apps.proxy.live_proxy.channel_status import build_live_channel_stats_data
 from apps.m3u.models import M3UAccount
+from apps.m3u.utils import UNUSABLE_M3U_HASH_KEY_MESSAGE
 from apps.epg.models import EPGSource
 from apps.m3u.tasks import refresh_single_m3u_account
 from apps.epg.tasks import refresh_epg_data
@@ -668,6 +669,12 @@ def rehash_streams(
     from apps.channels.models import Stream
 
     logger.info("Starting stream rehash process")
+
+    if not keys:
+        logger.error("Refusing stream rehash: %s", UNUSABLE_M3U_HASH_KEY_MESSAGE)
+        if locks_preacquired:
+            release_rehash_locks(preacquired_lock_ids, preacquired_lock_token)
+        return f"Rehash refused: {UNUSABLE_M3U_HASH_KEY_MESSAGE}"
 
     # Per-account hash key overrides, resolved once up front. Streams whose
     # m3u_account isn't in this map fall back to the global `keys` default.

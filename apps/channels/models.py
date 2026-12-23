@@ -209,7 +209,10 @@ class Stream(models.Model):
         ``get_effective_hash_keys()``). When omitted, the global M3U Hash
         Key CSV is parsed once here.
         """
-        from apps.m3u.utils import parse_m3u_hash_keys
+        from apps.m3u.utils import (
+            UNUSABLE_M3U_HASH_KEY_MESSAGE,
+            parse_m3u_hash_keys,
+        )
 
         if keys is None:
             keys = parse_m3u_hash_keys(CoreSettings.get_m3u_hash_key())
@@ -229,6 +232,9 @@ class Stream(models.Model):
         # collisions across different XC accounts (stream_id is only unique per account)
         if use_stream_id and 'm3u_id' not in hash_parts:
             hash_parts['m3u_id'] = m3u_id
+
+        if not hash_parts:
+            raise ValueError(UNUSABLE_M3U_HASH_KEY_MESSAGE)
 
         # Serialize and hash the dictionary
         serialized_obj = json.dumps(

@@ -67,6 +67,15 @@ class ParseM3UHashKeysTests(TestCase):
         with self.assertRaises(TypeError):
             parse_m3u_hash_keys(["name", "url"])
 
+    def test_non_string_runtime_values_name_no_field(self):
+        self.assertEqual(parse_m3u_hash_keys({"fields": "name,url,group"}), [])
+        self.assertEqual(parse_m3u_hash_keys(1), [])
+        self.assertEqual(parse_m3u_hash_keys(True), [])
+
+    def test_strict_mode_rejects_non_string_values(self):
+        with self.assertRaises(ValueError):
+            parse_m3u_hash_keys({"fields": "name,url"}, strict=True)
+
 
 class GetEffectiveHashKeysTests(TestCase):
     def setUp(self):
@@ -855,6 +864,22 @@ class GlobalHashKeySavePathTests(TestCase):
                 response = self._patch_hash_key("tvg_id")
 
             self.assertEqual(response.status_code, 409)
+            mock_delay.assert_not_called()
+            self.settings.refresh_from_db()
+            self.assertEqual(self.settings.value.get("m3u_hash_key"), "name,url")
+        finally:
+            release_task_lock("refresh_single_m3u_account", self.plain.id)
+
+    def test_unknown_hash_field_is_rejected_before_refresh_lock_check(self):
+        self.assertTrue(
+            acquire_task_lock("refresh_single_m3u_account", self.plain.id)
+        )
+        try:
+            with patch("core.api_views.rehash_streams.delay") as mock_delay:
+                response = self._patch_hash_key("name,bogus")
+
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("bogus", str(response.data))
             mock_delay.assert_not_called()
             self.settings.refresh_from_db()
             self.assertEqual(self.settings.value.get("m3u_hash_key"), "name,url")

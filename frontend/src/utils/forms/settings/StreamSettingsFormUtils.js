@@ -16,5 +16,9 @@ export const getStreamSettingsFormValidation = () => {
   return {
     default_user_agent: isNotEmpty('Select a user agent'),
     default_stream_profile: isNotEmpty('Select a stream profile'),
+    m3u_hash_key: (value) =>
+      Array.isArray(value) && value.length > 0
+        ? null
+        : 'Select at least one hash key field',
   };
 };
