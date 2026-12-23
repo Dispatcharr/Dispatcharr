@@ -10,6 +10,7 @@ import logging
 import os
 import re
 
+from django.db.models import F
 from rapidfuzz import fuzz
 
 from apps.epg.models import EPGData
@@ -234,6 +235,33 @@ def _ml_cosine_similarities(st_model, util, query_text, candidate_texts):
     return [float(s) for s in sim_scores]
 
 
+def preferred_epg_data_queryset(queryset):
+    """
+    Order EPG entries so the preferred match for a shared tvg_id comes first:
+    enabled sources, then higher source priority, then the oldest entry.
+
+    Entries from disabled sources (or with no source) sort last, so they are
+    only picked when nothing else has the tvg_id.
+    """
+    return queryset.order_by(
+        F("epg_source__is_active").desc(nulls_last=True),
+        F("epg_source__priority").desc(nulls_last=True),
+        "id",
+    )
+
+
+def preferred_epg_by_tvg_id(queryset):
+    """
+    Map each tvg_id in queryset to its preferred EPGData row.
+
+    The rows are loaded with only id and tvg_id, for assigning to channels.
+    """
+    by_tvg_id = {}
+    for epg in preferred_epg_data_queryset(queryset).only("id", "tvg_id"):
+        by_tvg_id.setdefault(epg.tvg_id, epg)
+    return by_tvg_id
+
+
 def _active_epg_lookup_queryset():
     """Lightweight queryset for exact EPG lookups (includes nameless entries)."""
     return (
@@ -269,7 +297,9 @@ def lookup_epg_by_tvg_id(tvg_id):
     """Exact tvg_id lookup without loading the full EPG catalog into memory."""
     if not tvg_id:
         return None
-    values_row = _active_epg_lookup_queryset().filter(tvg_id__iexact=tvg_id.strip()).first()
+    values_row = preferred_epg_data_queryset(
+        _active_epg_lookup_queryset().filter(tvg_id__iexact=tvg_id.strip())
+    ).first()
     return _row_from_epg_values(values_row) if values_row else None
 
 
@@ -279,14 +309,14 @@ def build_epg_matching_catalog():
 
     Returns (epg_data, tvg_id_index): the full catalog plus an O(1) in-memory
     tvg_id lookup table (no extra DB queries). The index prefers the first entry
-    per tvg_id after priority sorting.
+    per tvg_id after sorting by source priority, then oldest entry.
     """
     epg_data = []
     for values_row in _active_epg_fuzzy_queryset().iterator(chunk_size=500):
         row = _row_from_epg_values(values_row)
         row['norm_name'] = normalize_name(row['name'])
         epg_data.append(row)
-    epg_data.sort(key=lambda x: x['epg_source_priority'], reverse=True)
+    epg_data.sort(key=lambda x: (-x['epg_source_priority'], x['id']))
     return epg_data, build_epg_tvg_id_index(epg_data)
 
 

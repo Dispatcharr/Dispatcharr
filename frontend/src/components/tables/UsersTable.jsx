@@ -38,7 +38,8 @@ import {
   TextInput,
   Tooltip,
 } from '@mantine/core';
-import { CustomTable, useTable } from './CustomTable';
+import { CustomTable } from './CustomTable';
+import { useTable } from './CustomTable/useTable';
 import ConfirmationDialog from '../ConfirmationDialog';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
 import { useDateTimeFormat, format } from '../../utils/dateTimeUtils.js';

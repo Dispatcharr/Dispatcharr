@@ -4,7 +4,25 @@ import secrets
 from urllib.parse import urlparse
 import inspect
 
+from core.utils import is_uuid, log_system_event as _log_system_event
+
 logger = logging.getLogger("live_proxy")
+
+
+def log_system_event(event_type, channel_id=None, channel_name=None, **details):
+    """Record a live-proxy event against a channel.
+
+    A stream preview worker is not a channel, so its id is not written to the
+    channel UUID column and does not dispatch a channel webhook.
+    """
+    if channel_id is not None and not is_uuid(channel_id):
+        return
+    _log_system_event(
+        event_type,
+        channel_id=channel_id,
+        channel_name=channel_name,
+        **details,
+    )
 
 
 def expand_random_user_agent(user_agent):

@@ -249,7 +249,7 @@ class CatchupRedirectViewTests(SimpleTestCase):
                 patch.object(
                     views,
                     "_try_reacquire_idle_pool",
-                    return_value=(descriptor, profile),
+                    return_value=(descriptor, profile, "test-hold"),
                 )
             )
             stack.enter_context(
@@ -283,7 +283,7 @@ class CatchupRedirectViewTests(SimpleTestCase):
                 patch.object(views, "reserve_profile_slot", return_value=(True, 1, None))
             )
             stack.enter_context(
-                patch.object(views, "_create_pool_session", return_value=True)
+                patch.object(views, "_create_pool_session", return_value="test-epoch")
             )
             stack.enter_context(
                 patch.object(views, "_make_release_once", return_value=lambda: None)

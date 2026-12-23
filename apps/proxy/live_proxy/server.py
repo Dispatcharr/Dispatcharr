@@ -14,7 +14,8 @@ import os
 import json
 import gevent
 from apps.proxy.config import TSConfig as Config
-from core.utils import RedisClient, log_system_event
+from core.utils import RedisClient, is_uuid
+from .utils import log_system_event
 from django.db import close_old_connections
 from redis.exceptions import ConnectionError, TimeoutError
 from .input.manager import StreamManager
@@ -67,8 +68,9 @@ class ProxyServer:
         self.profile_managers = {}  # {channel_id: {profile_id: OutputProfileManager}}
         self.profile_buffers = {}   # {channel_id: {profile_id: StreamBuffer}}
         self._channel_names = {}
-        self._stopping_channels = set()  # channels with an active stop_channel call in progress
-        self._stopping_since = {}  # channel_id -> time.time() when stop_channel began
+        self._stopping_channels = set()  # channels with a claimed stop in progress
+        self._stopping_since = {}  # channel_id -> time.time() of the current stop claim
+        self._stop_claim_lock = threading.Lock()  # makes claim and release atomic
         self._local_stop_locks = {}
         self._channel_init_locks = {}  # short critical sections for setup claims
         self._channels_setting_up = set()  # same-worker in-progress setup claims
@@ -785,7 +787,8 @@ class ProxyServer:
             logger.info(f"Created StreamManager for channel {channel_id} with stream ID {channel_stream_id}")
             self.stream_managers[channel_id] = stream_manager
 
-            # Log channel start event (names already resolved without ORM)
+            # Log channel start event (names already resolved without ORM). This only
+            # queues the event; the stream thread below must not wait on the database.
             try:
                 log_system_event(
                     'channel_start',
@@ -812,8 +815,8 @@ class ProxyServer:
                     "init_time": str(time.time()),
                     "owner": self.worker_id,
                     # Frozen at manager construction so non-owner workers match.
-                    ChannelMetadataField.EXPERIMENTAL_INGEST_BUFFER: (
-                        "1" if stream_manager.experimental_ingest_buffer else "0"
+                    ChannelMetadataField.ADVANCED_STREAM_ANALYSIS: (
+                        "1" if stream_manager.advanced_stream_analysis else "0"
                     ),
                 })
 
@@ -839,8 +842,8 @@ class ProxyServer:
             self._cleanup_failed_init(channel_id, f"Initialization failed: {e}")
             return False
         finally:
-            # StreamManager.__init__ and channel_start logging check out ORM on this
-            # greenlet; return the slot on every exit (success, early return, error).
+            # StreamManager.__init__ checks out ORM on this greenlet; return the slot
+            # on every exit (success, early return, error).
             close_old_connections()
 
     def check_if_channel_exists(self, channel_id):
@@ -1624,15 +1627,12 @@ class ProxyServer:
             'total_bytes': total_bytes,
         }
 
-    def _spawn_channel_stop_event(self, stop_event_data):
-        """Log channel_stop without blocking teardown (DB/connect dispatch can hang)."""
+    def _log_channel_stop_event(self, stop_event_data):
+        """Record channel_stop. log_system_event queues, so teardown never waits on the DB."""
         if not stop_event_data:
             return
 
-        def _log_stop():
-            log_system_event('channel_stop', **stop_event_data)
-
-        gevent.spawn(_log_stop)
+        log_system_event('channel_stop', **stop_event_data)
 
     def _get_stream_thread(self, channel_id):
         thread_name = f"stream-{channel_id}"
@@ -1729,6 +1729,29 @@ class ProxyServer:
             lock = threading.Lock()
             self._local_stop_locks[channel_id] = lock
         return lock
+
+    def claim_channel_stop(self, channel_id):
+        """Claim the stop for *channel_id* in this worker.
+
+        Returns None if a stop is already claimed. Otherwise returns the claim,
+        which is its start time and is needed to release it. A channel whose
+        stop is still running can only be claimed again after the stuck-stop
+        watchdog drops it (10 seconds or more later), so the two claims differ.
+        """
+        with self._stop_claim_lock:
+            if channel_id in self._stopping_channels:
+                return None
+            claim = time.time()
+            self._stopping_channels.add(channel_id)
+            self._stopping_since[channel_id] = claim
+            return claim
+
+    def release_channel_stop_claim(self, channel_id, claim):
+        """Release *claim*, unless the channel has since been claimed again."""
+        with self._stop_claim_lock:
+            if self._stopping_since.get(channel_id) == claim:
+                self._stopping_channels.discard(channel_id)
+                self._stopping_since.pop(channel_id, None)
 
     def _get_channel_init_lock(self, channel_id):
         """Per-channel gevent lock for short setup-claim critical sections."""
@@ -1829,8 +1852,7 @@ class ProxyServer:
                 f"Channel {channel_id} stop_channel stuck for {now - started:.0f}s "
                 f"- forcing local and Redis cleanup"
             )
-            self._stopping_channels.discard(channel_id)
-            self._stopping_since.pop(channel_id, None)
+            self.release_channel_stop_claim(channel_id, started)
 
             try:
                 self._stop_local_stream_activity(channel_id)
@@ -1838,13 +1860,18 @@ class ProxyServer:
             except Exception as e:
                 logger.error(f"Error during forced cleanup for channel {channel_id}: {e}")
 
-    def stop_channel(self, channel_id):
-        """Stop a channel with proper ownership handling"""
-        if channel_id in self._stopping_channels:
-            logger.debug(f"stop_channel already in progress for {channel_id}, ignoring duplicate call")
-            return
-        self._stopping_channels.add(channel_id)
-        self._stopping_since[channel_id] = time.time()
+    def stop_channel(self, channel_id, claim=None):
+        """Stop a channel with proper ownership handling.
+
+        Pass ``claim`` when the caller already holds it from
+        ``claim_channel_stop()``. Without it, this call claims the stop itself
+        and returns early if another stop holds it.
+        """
+        if claim is None:
+            claim = self.claim_channel_stop(channel_id)
+            if claim is None:
+                logger.debug(f"stop_channel already in progress for {channel_id}, ignoring duplicate call")
+                return
         stop_event_data = None
         redis_cleaned = False
         try:
@@ -1877,7 +1904,7 @@ class ProxyServer:
                 self.release_ownership(channel_id)
 
             self._stop_local_stream_activity(channel_id)
-            self._spawn_channel_stop_event(stop_event_data)
+            self._log_channel_stop_event(stop_event_data)
 
             return True
         except Exception as e:
@@ -1891,8 +1918,7 @@ class ProxyServer:
                     logger.error(
                         f"Error cleaning Redis keys for channel {channel_id} during finally: {e}"
                     )
-            self._stopping_channels.discard(channel_id)
-            self._stopping_since.pop(channel_id, None)
+            self.release_channel_stop_claim(channel_id, claim)
 
     def check_inactive_channels(self):
         """Check for inactive channels (no clients) and stop them"""
@@ -2379,8 +2405,6 @@ class ProxyServer:
         if not self.redis_client:
             return False
 
-        from uuid import UUID
-
         from apps.channels.models import Stream
 
         from .slot_release import claim_and_release_profile_slot
@@ -2418,14 +2442,7 @@ class ProxyServer:
             except (TypeError, ValueError):
                 stream_id = None
 
-        is_channel_uuid = False
-        try:
-            UUID(str(channel_id))
-            is_channel_uuid = True
-        except (ValueError, TypeError):
-            pass
-
-        if is_channel_uuid:
+        if is_uuid(channel_id):
             # Channel workers own bare stream_profile / channel_stream keys.
             if meta_channel_id:
                 self.redis_client.delete(f"channel_stream:{meta_channel_id}")

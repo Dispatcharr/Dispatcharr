@@ -380,7 +380,10 @@ def generate_epg(request, profile_name=None, user=None):
                                 if str(custom_data["episode"]).isdigit()
                                 else 0
                             )
-                            program_xml.append(f'    <episode-num system="xmltv_ns">{season}.{episode}.</episode-num>')
+                            # xmltv_ns counts from zero, so a season or episode 0 (a special) has no value
+                            # to write; the onscreen number above already carries it.
+                            if season >= 0 and episode >= 0:
+                                program_xml.append(f'    <episode-num system="xmltv_ns">{season}.{episode}.</episode-num>')
 
                         if "language" in custom_data:
                             program_xml.append(f'    <language>{html.escape(custom_data["language"])}</language>')
@@ -599,7 +602,8 @@ def generate_epg(request, profile_name=None, user=None):
         client_id, client_ip, user_agent = get_client_identifier(request)
         event_cache_key = f"epg_download:{user.username if user else 'anonymous'}:{profile_name or 'all'}:{client_id}"
 
-        def _log_epg_download():
+        # Recording the download must never fail a response that already streamed.
+        try:
             from django.core.cache import cache as event_cache
 
             if not event_cache.get(event_cache_key):
@@ -612,18 +616,8 @@ def generate_epg(request, profile_name=None, user=None):
                     user_agent=user_agent,
                 )
                 event_cache.set(event_cache_key, True, 2)
-
-        try:
-            from core.utils import _is_gevent_monkey_patched
-
-            if _is_gevent_monkey_patched():
-                import gevent
-
-                gevent.spawn(_log_epg_download)
-            else:
-                _log_epg_download()
-        except Exception:
-            _log_epg_download()
+        except Exception as e:
+            logger.warning(f"Could not record EPG download event: {e}")
 
     def build_epg_stream():
         try:

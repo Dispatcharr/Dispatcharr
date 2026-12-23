@@ -5,6 +5,10 @@ on:
     - cron: '0 */6 * * *'
   workflow_dispatch:
 
+concurrency:
+  group: pr-lifecycle
+  cancel-in-progress: false
+
 jobs:
   lifecycle:
     runs-on: ubuntu-latest
@@ -15,6 +19,7 @@ jobs:
           client-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
 
+      # Establish intake/review state before proposal eligibility is evaluated.
       - uses: Dispatcharr/repo-bot/actions/pr-intake@v1
         with:
           github-token: ${{ steps.app-token.outputs.token }}
@@ -30,6 +35,7 @@ jobs:
 
             Keep drafts local until they are actively being prepared for review. Open a pull request only when you intend to carry it through to a merge decision.
 
+      # Close ineligible proposals before posting compliance warnings.
       - uses: Dispatcharr/repo-bot/actions/proposal-guard@v1
         id: proposal-guard
         with:
@@ -46,6 +52,54 @@ jobs:
 
             Please read the [contribution guidelines](https://github.com/Dispatcharr/Dispatcharr/blob/dev/CONTRIBUTING.md), [open a proposal discussion](https://github.com/Dispatcharr/Dispatcharr/discussions/new?category=proposals), wait for maintainer signoff, then reopen or submit your pull request.
 
+      # Reconcile only action-owned warnings. Do not delete all bot comments:
+      # intake, proposal, and freshness comments carry persistent lifecycle state.
+      - uses: Dispatcharr/repo-bot/actions/template-enforcer@v1
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          event-type: pull_request
+          required-markers: "## How was it tested?, ## Checklist, - [x] I agree to the [Contributor License Agreement](../blob/dev/CONTRIBUTING.md#contributor-license-agreement)"
+          enforcement: comment-only
+          # Ignore legacy warnings that predate action-owned reconciliation.
+          # Keep this marker identical to the pr-freshness marker below.
+          compliance-marker: repo-bot:pr-compliance:v2
+          bypass-for-members: true
+          close-comment: |
+            ## PR requirements not met
+
+
+            Your PR description is missing one or more required sections. Please ensure all of the following are present and filled out exactly as they appear in the [PR template](../blob/dev/.github/pull_request_template.md).:
+
+            - **How was it tested?** Heading (describe how you verified your changes)
+            - **Checklist** Heading (completed from the [pull request template](../blob/dev/.github/pull_request_template.md))
+            - **Contributor License Agreement** Checklist Item (the following item must appear checked in your description):
+
+            > - [x] I agree to the [Contributor License Agreement](../blob/dev/CONTRIBUTING.md#contributor-license-agreement)
+
+
+            Edit your PR description to add any missing items. See [CONTRIBUTING.md](../blob/dev/CONTRIBUTING.md) for full contribution guidelines. Pull requests that do not follow the template, or that are wholly AI-generated or CLI-created, will be closed.
+
+      - uses: Dispatcharr/repo-bot/actions/branch-guard@v1
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          allowed-targets: "dev"
+          enforcement: comment-only
+          bypass-for-members: true
+          comment: |
+            ## Wrong target branch
+
+
+            This PR targets `{target-branch}`, but all contributions must target the `dev` branch.
+
+            > **To fix this:**
+            > 1. Open the PR and click **Edit** next to the title
+            > 2. Change the base branch from `{target-branch}` to `dev`
+            > 3. Save the change
+
+
+            Unsure about our contribution guidelines? See [CONTRIBUTING.md](../blob/dev/CONTRIBUTING.md).
+
+      # Evaluate inactivity only after current compliance warnings are reconciled.
       - uses: Dispatcharr/repo-bot/actions/pr-freshness@v1
         with:
           github-token: ${{ steps.app-token.outputs.token }}
@@ -56,7 +110,7 @@ jobs:
           check-changes-requested: true
           check-maintainer-responded-stale: true
           check-compliance: true
-          compliance-marker: repo-bot:pr-compliance
+          compliance-marker: repo-bot:pr-compliance:v2
           check-drafts: true
           enforcement: close
           bypass-for-members: true

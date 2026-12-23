@@ -2804,6 +2804,92 @@ class SDUtilsTests(TestCase):
         headers = sd_headers_for_source(source)
         self.assertNotIn('RouteTo', headers)
 
+    @patch('requests.get')
+    def test_authorized_get_omits_content_type(self, mock_get):
+        """Bodyless GET/HEAD must not advertise Content-Type: application/json."""
+        from apps.epg.sd_utils import sd_authorized_request
+        from core.utils import ACCEPT_JSON
+
+        source = EPGSource.objects.create(
+            name='SD GET Headers',
+            source_type='schedules_direct',
+            username='u',
+            password='p',
+        )
+        mock_get.return_value = MagicMock(
+            status_code=200,
+            headers={'Content-Type': 'application/json'},
+            content=b'{}',
+            json=MagicMock(return_value={}),
+        )
+
+        sd_authorized_request(
+            'GET',
+            'https://json.schedulesdirect.org/20141201/lineups',
+            source=source,
+            token='tok',
+            timeout=15,
+        )
+
+        headers = mock_get.call_args.kwargs.get('headers') or mock_get.call_args[1].get('headers')
+        self.assertNotIn('Content-Type', headers)
+        self.assertEqual(headers.get('Accept'), ACCEPT_JSON)
+        self.assertEqual(headers.get('token'), 'tok')
+
+    def _authorized_request_headers(self, method, patch_target, **request_kwargs):
+        """Send one SD request through a patched requests function and return its headers."""
+        from apps.epg.sd_utils import sd_authorized_request
+
+        source = EPGSource.objects.create(
+            name=f'SD {method} Headers',
+            source_type='schedules_direct',
+            username='u',
+            password='p',
+        )
+        with patch(patch_target) as mock_http:
+            mock_http.return_value = MagicMock(
+                status_code=200,
+                headers={'Content-Type': 'application/json'},
+                content=b'{}',
+                json=MagicMock(return_value={}),
+            )
+            sd_authorized_request(
+                method,
+                'https://json.schedulesdirect.org/20141201/lineups',
+                source=source,
+                token='tok',
+                timeout=15,
+                **request_kwargs,
+            )
+        return mock_http.call_args.kwargs['headers']
+
+    def test_authorized_head_omits_content_type(self):
+        headers = self._authorized_request_headers('HEAD', 'requests.head')
+        self.assertNotIn('Content-Type', headers)
+
+    def test_authorized_mutating_methods_default_to_json_content_type(self):
+        """PUT/POST/DELETE keep application/json unless the caller overrides it."""
+        for method, target in (
+            ('POST', 'requests.post'),
+            ('PUT', 'requests.put'),
+            ('DELETE', 'requests.delete'),
+        ):
+            with self.subTest(method=method):
+                headers = self._authorized_request_headers(method, target)
+                self.assertEqual(headers.get('Content-Type'), 'application/json')
+
+    def test_authorized_explicit_content_type_wins(self):
+        """An explicit value overrides the method default, including None."""
+        headers = self._authorized_request_headers(
+            'GET', 'requests.get', content_type='application/json',
+        )
+        self.assertEqual(headers.get('Content-Type'), 'application/json')
+
+        headers = self._authorized_request_headers(
+            'POST', 'requests.post', content_type=None,
+        )
+        self.assertNotIn('Content-Type', headers)
+
     def test_2055_disables_extra_debugging(self):
         from apps.epg.sd_utils import sd_handle_2055
 
@@ -3302,6 +3388,8 @@ class SDPosterProxyErrorHandlingTests(TestCase):
     @patch('requests.get')
     @patch('requests.post')
     def test_successful_image_pass_through(self, mock_post, mock_get):
+        from core.utils import ACCEPT_IMAGE
+
         mock_post.return_value = self._auth_ok()
         img = MagicMock()
         img.status_code = 200
@@ -3315,6 +3403,16 @@ class SDPosterProxyErrorHandlingTests(TestCase):
         self.assertEqual(resp['Content-Type'], 'image/jpeg')
         self.assertEqual(resp.content, b'\xff\xd8\xffjpeg-bytes')
         self.assertEqual(resp['Cache-Control'], 'public, max-age=86400')
+
+        # Outbound SD image fetch: image Accept, Dispatcharr UA, no Content-Type.
+        outbound = (
+            mock_get.call_args.kwargs.get('headers')
+            or mock_get.call_args[1].get('headers')
+        )
+        self.assertEqual(outbound.get('Accept'), ACCEPT_IMAGE)
+        self.assertTrue(outbound.get('User-Agent', '').startswith('Dispatcharr/'))
+        self.assertNotIn('Content-Type', outbound)
+        self.assertEqual(outbound.get('token'), 'poster-tok')
 
     @patch('requests.get')
     @patch('requests.post')

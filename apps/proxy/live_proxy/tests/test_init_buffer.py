@@ -1,4 +1,4 @@
-"""Experimental stream-time channel init buffer readiness."""
+"""Advanced stream analysis stream-time channel init buffer readiness."""
 
 from unittest.mock import patch
 
@@ -32,9 +32,9 @@ class EffectiveInitMinTests(SimpleTestCase):
 
 
 class EvaluateInitBufferReadyTests(SimpleTestCase):
-    def test_non_experimental_uses_chunk_count(self):
+    def test_advanced_stream_analysis_off_uses_chunk_count(self):
         ready, reached, status = evaluate_init_buffer_ready(
-            experimental=False,
+            advanced_stream_analysis=False,
             buffer_index=3,
             media_depth=None,
             behind_seconds=6,
@@ -49,7 +49,7 @@ class EvaluateInitBufferReadyTests(SimpleTestCase):
         self.assertEqual(status.progress_label(), "3/4 chunks")
 
         ready, reached, status = evaluate_init_buffer_ready(
-            experimental=False,
+            advanced_stream_analysis=False,
             buffer_index=4,
             media_depth=None,
             behind_seconds=6,
@@ -63,11 +63,11 @@ class EvaluateInitBufferReadyTests(SimpleTestCase):
         self.assertIsNone(reached)
         self.assertEqual(status.progress_label(), "4/4 chunks")
 
-    def test_non_experimental_requires_chunks_needed(self):
+    def test_advanced_stream_analysis_off_requires_chunks_needed(self):
         """The function reads no settings, so the chunk gate must be passed in."""
         with self.assertRaises(ValueError):
             evaluate_init_buffer_ready(
-                experimental=False,
+                advanced_stream_analysis=False,
                 buffer_index=4,
                 media_depth=None,
                 behind_seconds=6,
@@ -77,9 +77,9 @@ class EvaluateInitBufferReadyTests(SimpleTestCase):
                 now=100.0,
             )
 
-    def test_experimental_ignores_chunks_needed(self):
+    def test_advanced_stream_analysis_ignores_chunks_needed(self):
         ready, _reached, _status = evaluate_init_buffer_ready(
-            experimental=True,
+            advanced_stream_analysis=True,
             buffer_index=99,
             media_depth=1.0,
             behind_seconds=6,
@@ -91,9 +91,9 @@ class EvaluateInitBufferReadyTests(SimpleTestCase):
         )
         self.assertFalse(ready)
 
-    def test_experimental_waits_without_scores(self):
+    def test_advanced_stream_analysis_waits_without_scores(self):
         ready, reached, status = evaluate_init_buffer_ready(
-            experimental=True,
+            advanced_stream_analysis=True,
             buffer_index=10,
             media_depth=None,
             behind_seconds=6,
@@ -106,9 +106,9 @@ class EvaluateInitBufferReadyTests(SimpleTestCase):
         self.assertIsNone(reached)
         self.assertEqual(status.progress_label(), "no media scores yet")
 
-    def test_experimental_ready_when_full_behind_met(self):
+    def test_advanced_stream_analysis_ready_when_full_behind_met(self):
         ready, reached, status = evaluate_init_buffer_ready(
-            experimental=True,
+            advanced_stream_analysis=True,
             buffer_index=10,
             media_depth=6.0,
             behind_seconds=6,
@@ -121,9 +121,9 @@ class EvaluateInitBufferReadyTests(SimpleTestCase):
         self.assertIsNone(reached)
         self.assertEqual(status.progress_label(), "6.0/6.0s stream")
 
-    def test_experimental_below_min_never_ready(self):
+    def test_advanced_stream_analysis_below_min_never_ready(self):
         ready, reached, status = evaluate_init_buffer_ready(
-            experimental=True,
+            advanced_stream_analysis=True,
             buffer_index=10,
             media_depth=1.5,
             behind_seconds=6,
@@ -136,9 +136,9 @@ class EvaluateInitBufferReadyTests(SimpleTestCase):
         self.assertIsNone(reached)
         self.assertIn("min 2.0s", status.progress_label())
 
-    def test_experimental_min_met_starts_max_wait(self):
+    def test_advanced_stream_analysis_min_met_starts_max_wait(self):
         ready, reached, status = evaluate_init_buffer_ready(
-            experimental=True,
+            advanced_stream_analysis=True,
             buffer_index=10,
             media_depth=2.5,
             behind_seconds=6,
@@ -152,7 +152,7 @@ class EvaluateInitBufferReadyTests(SimpleTestCase):
         self.assertIn("max-wait 3.0s left", status.progress_label())
 
         ready, reached, status = evaluate_init_buffer_ready(
-            experimental=True,
+            advanced_stream_analysis=True,
             buffer_index=10,
             media_depth=2.5,
             behind_seconds=6,
@@ -166,7 +166,7 @@ class EvaluateInitBufferReadyTests(SimpleTestCase):
         self.assertIn("max-wait 1.0s left", status.progress_label())
 
         ready, reached, status = evaluate_init_buffer_ready(
-            experimental=True,
+            advanced_stream_analysis=True,
             buffer_index=10,
             media_depth=2.5,
             behind_seconds=6,
@@ -178,9 +178,9 @@ class EvaluateInitBufferReadyTests(SimpleTestCase):
         self.assertTrue(ready)
         self.assertEqual(reached, 100.0)
 
-    def test_experimental_behind_zero_ready_at_min(self):
+    def test_advanced_stream_analysis_behind_zero_ready_at_min(self):
         ready, reached, status = evaluate_init_buffer_ready(
-            experimental=True,
+            advanced_stream_analysis=True,
             buffer_index=10,
             media_depth=2.0,
             behind_seconds=0,
@@ -195,7 +195,7 @@ class EvaluateInitBufferReadyTests(SimpleTestCase):
 
     def test_max_wait_zero_promotes_at_min(self):
         ready, reached, _status = evaluate_init_buffer_ready(
-            experimental=True,
+            advanced_stream_analysis=True,
             buffer_index=10,
             media_depth=2.0,
             behind_seconds=6,
@@ -304,7 +304,7 @@ class ChannelInitBufferReadyTests(SimpleTestCase):
     def _patches(self):
         return (
             patch(
-                "apps.proxy.live_proxy.init_buffer.ConfigHelper.experimental_ingest_buffer",
+                "apps.proxy.live_proxy.init_buffer.ConfigHelper.advanced_stream_analysis",
                 return_value=True,
             ),
             patch(
@@ -504,16 +504,16 @@ class ChannelInitBufferReadyTests(SimpleTestCase):
         )
 
     def test_frozen_metadata_flag_overrides_live_setting(self):
-        # Live setting off, but this channel started with experimental on.
+        # Live setting off, but this channel started with advanced_stream_analysis on.
         redis = self._redis_with_scores(4, {1: 100.0, 2: 102.0, 3: 104.0, 4: 106.0})
         redis.hset(
             RedisKeys.channel_metadata(CHANNEL_ID),
-            ChannelMetadataField.EXPERIMENTAL_INGEST_BUFFER,
+            ChannelMetadataField.ADVANCED_STREAM_ANALYSIS,
             "1",
         )
         with (
             patch(
-                "apps.proxy.live_proxy.init_buffer.ConfigHelper.experimental_ingest_buffer",
+                "apps.proxy.live_proxy.init_buffer.ConfigHelper.advanced_stream_analysis",
                 return_value=False,
             ),
             patch(
@@ -537,20 +537,20 @@ class ChannelInitBufferReadyTests(SimpleTestCase):
                 CHANNEL_ID, redis, stream_manager=None, now=50.0
             )
         self.assertTrue(ready)
-        self.assertTrue(status.experimental)
+        self.assertTrue(status.advanced_stream_analysis)
         self.assertEqual(status.progress_label(), "6.0/6.0s stream")
 
     def test_frozen_metadata_off_keeps_chunk_gate(self):
-        # Live setting on, but this channel started with experimental off.
+        # Live setting on, but this channel started with advanced_stream_analysis off.
         redis = self._redis_with_scores(4, {1: 100.0, 2: 102.0, 3: 104.0, 4: 106.0})
         redis.hset(
             RedisKeys.channel_metadata(CHANNEL_ID),
-            ChannelMetadataField.EXPERIMENTAL_INGEST_BUFFER,
+            ChannelMetadataField.ADVANCED_STREAM_ANALYSIS,
             "0",
         )
         with (
             patch(
-                "apps.proxy.live_proxy.init_buffer.ConfigHelper.experimental_ingest_buffer",
+                "apps.proxy.live_proxy.init_buffer.ConfigHelper.advanced_stream_analysis",
                 return_value=True,
             ),
             patch(
@@ -562,7 +562,7 @@ class ChannelInitBufferReadyTests(SimpleTestCase):
                 CHANNEL_ID, redis, stream_manager=None, now=50.0
             )
         self.assertTrue(ready)
-        self.assertFalse(status.experimental)
+        self.assertFalse(status.advanced_stream_analysis)
         self.assertEqual(status.progress_label(), "4/4 chunks")
 
 

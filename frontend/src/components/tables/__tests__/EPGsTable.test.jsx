@@ -119,6 +119,9 @@ vi.mock('../CustomTable', () => ({
       ))}
     </div>
   ),
+}));
+
+vi.mock('../CustomTable/useTable', () => ({
   useTable: vi.fn(),
 }));
 
@@ -248,7 +251,8 @@ import useEPGsStore from '../../../store/epgs';
 import useWarningsStore from '../../../store/warnings';
 import { showNotification } from '../../../utils/notificationUtils.js';
 import * as EPGsTableUtils from '../../../utils/tables/EPGsTableUtils.js';
-import { useTable, CustomTable } from '../CustomTable';
+import { CustomTable } from '../CustomTable';
+import { useTable } from '../CustomTable/useTable';
 import useBrowserStorage from '../../../hooks/useBrowserStorage';
 import { makeSortingChangeHandler } from '../tableSortingUtils.jsx';
 

@@ -37,10 +37,6 @@ class TimeshiftRedisKeys:
         return f"timeshift:pool:{session_id}:lock"
 
     @staticmethod
-    def pool_superseded(session_id):
-        return f"timeshift:pool:{session_id}:superseded"
-
-    @staticmethod
     def pool_scan_pattern():
         return "timeshift:pool:*"
 

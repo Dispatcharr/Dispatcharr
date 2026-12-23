@@ -12,13 +12,13 @@ from django.utils import timezone
 from apps.channels.models import Channel
 from apps.epg.models import EPGSource, EPGData, ProgramData
 from apps.epg.tasks import (
-    EPG_XMLTV_FETCH_ACCEPT,
     _xmltv_file_is_complete,
     _XMLTV_COMPLETENESS_TAIL_BYTES,
     fetch_xmltv,
     parse_programs_for_source,
     parse_programs_for_tvg_id,
 )
+from core.utils import ACCEPT_XMLTV
 
 
 TRUNCATED_XML = (
@@ -162,10 +162,10 @@ class FetchXmltvCompletenessTests(TestCase):
         self.assertTrue(fetch_xmltv(self.source))
 
         headers = mock_get.call_args.kwargs['headers']
-        self.assertEqual(headers['Accept'], EPG_XMLTV_FETCH_ACCEPT)
-        self.assertIn('application/xml', EPG_XMLTV_FETCH_ACCEPT)
-        self.assertIn('application/x-xz', EPG_XMLTV_FETCH_ACCEPT)
-        self.assertIn('*/*;q=0.1', EPG_XMLTV_FETCH_ACCEPT)
+        self.assertEqual(headers['Accept'], ACCEPT_XMLTV)
+        self.assertIn('application/xml', ACCEPT_XMLTV)
+        self.assertIn('application/x-xz', ACCEPT_XMLTV)
+        self.assertIn('*/*;q=0.1', ACCEPT_XMLTV)
         self.assertIn('User-Agent', headers)
 
     @patch('apps.epg.tasks.send_epg_update')

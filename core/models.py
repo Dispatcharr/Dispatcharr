@@ -286,6 +286,8 @@ def scrub_output_profile_id(profile_id):
 
 # Setting group keys
 STREAM_SETTINGS_KEY = "stream_settings"
+# Upper bound for an explicit HDHR TunerCount setting.
+HDHR_TUNER_COUNT_MAX = 99
 DVR_SETTINGS_KEY = "dvr_settings"
 BACKUP_SETTINGS_KEY = "backup_settings"
 PROXY_SETTINGS_KEY = "proxy_settings"
@@ -549,6 +551,7 @@ class CoreSettings(models.Model):
             "default_output_format": "mpegts",
             "hdhr_output_profile_id": None,
             "hdhr_output_format": "mpegts",
+            "hdhr_tuner_count": 0,
         })
 
     @classmethod
@@ -847,26 +850,42 @@ class CoreSettings(models.Model):
         return clean
 
     # Proxy Settings
+    PROXY_SETTING_DEFAULTS = {
+        "buffering_timeout": 15,
+        "buffering_speed": 1.0,
+        "advanced_stream_analysis": True,
+        "redis_chunk_ttl": 60,
+        "channel_shutdown_delay": 0,
+        "channel_init_grace_period": 60,
+        "channel_client_wait_period": 5,
+        "new_client_behind_seconds": 6,
+        "init_min_buffer_seconds": 2,
+        "init_buffer_max_wait_seconds": 3,
+        "stream_startup_timeout": 8,
+        "connection_timeout": 10,
+        "validate_redirect_urls": True,
+        "max_retries": 3,
+        "stream_retry_timeout": 3,
+    }
+
+    @classmethod
+    def with_proxy_setting_defaults(cls, value):
+        """Return proxy settings with defaults filled in for missing keys.
+
+        Stored values win, including an explicit false. The input is not
+        modified, and this does not write the filled values back to the database.
+        """
+        merged = dict(cls.PROXY_SETTING_DEFAULTS)
+        if isinstance(value, dict):
+            merged.update(value)
+        return merged
+
     @classmethod
     def get_proxy_settings(cls):
-        """Get proxy settings."""
-        return cls._get_group(PROXY_SETTINGS_KEY, {
-            "buffering_timeout": 15,
-            "buffering_speed": 1.0,
-            "experimental_ingest_buffer": True,
-            "redis_chunk_ttl": 60,
-            "channel_shutdown_delay": 0,
-            "channel_init_grace_period": 60,
-            "channel_client_wait_period": 5,
-            "new_client_behind_seconds": 6,
-            "init_min_buffer_seconds": 2,
-            "init_buffer_max_wait_seconds": 3,
-            "stream_startup_timeout": 8,
-            "connection_timeout": 10,
-            "validate_redirect_urls": True,
-            "max_retries": 3,
-            "stream_retry_timeout": 3,
-        })
+        """Get proxy settings, filling defaults for keys the stored row omits."""
+        return cls.with_proxy_setting_defaults(
+            cls._get_group(PROXY_SETTINGS_KEY, cls.PROXY_SETTING_DEFAULTS)
+        )
 
     @classmethod
     def get_network_access_settings(cls):
@@ -922,6 +941,19 @@ class CoreSettings(models.Model):
             return int(raw) if raw is not None else None
         except (ValueError, TypeError):
             return None
+
+    @classmethod
+    def get_hdhr_tuner_count(cls):
+        """Tuner count reported to HDHR clients, or 0 for automatic.
+
+        Missing, invalid, or non-positive values mean automatic. Positive values
+        are clamped to ``HDHR_TUNER_COUNT_MAX``.
+        """
+        raw = cls.get_stream_settings().get("hdhr_tuner_count")
+        # bool is an int subclass, so int(True) is 1. Treat it as unset.
+        if raw is None or isinstance(raw, bool):
+            return 0
+        return clamp_int(raw, 0, 0, HDHR_TUNER_COUNT_MAX)
 
     @classmethod
     def get_hdhr_output_format(cls):
@@ -995,7 +1027,7 @@ class SystemEvent(models.Model):
     details = models.JSONField(default=dict, blank=True)
 
     class Meta:
-        ordering = ['-timestamp']
+        ordering = ['-timestamp', '-id']
         indexes = [
             models.Index(fields=['-timestamp']),
             models.Index(fields=['event_type', '-timestamp']),

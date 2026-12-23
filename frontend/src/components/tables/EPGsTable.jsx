@@ -35,7 +35,8 @@ import { format, useDateTimeFormat } from '../../utils/dateTimeUtils.js';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
 import ConfirmationDialog from '../../components/ConfirmationDialog';
 import useWarningsStore from '../../store/warnings';
-import { CustomTable, useTable } from './CustomTable';
+import { CustomTable } from './CustomTable';
+import { useTable } from './CustomTable/useTable';
 import { showNotification } from '../../utils/notificationUtils.js';
 import {
   deleteEpg,

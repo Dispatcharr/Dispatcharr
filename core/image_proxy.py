@@ -13,7 +13,7 @@ from rest_framework.negotiation import BaseContentNegotiation
 
 from core.http_security import get_with_validated_redirects
 from core.models import CoreSettings
-from core.utils import resolve_safe_local_data_path
+from core.utils import ACCEPT_IMAGE, dispatcharr_http_headers, resolve_safe_local_data_path
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,9 @@ def _fetch_remote_image(
     user_agent: str,
 ) -> tuple[bytes, str, dict]:
     """Fetch *url* with SSRF checks on every hop. Returns body, type, upstream headers."""
-    headers = {"User-Agent": user_agent}
+    # Shared Accept assembly; override UA with the caller's configured agent.
+    headers = dispatcharr_http_headers(content_type=None, accept=ACCEPT_IMAGE)
+    headers["User-Agent"] = user_agent
 
     try:
         remote_response = get_with_validated_redirects(

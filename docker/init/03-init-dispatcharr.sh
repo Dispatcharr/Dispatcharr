@@ -38,6 +38,13 @@ APP_DIRS=(
     "/app/static"
 )
 
+# Checked for ownership with APP_DIRS, but not created here. Refresh creates
+# them as PUID:PGID, and a parent /app/media check can miss a wrong owner.
+CACHE_DIRS=(
+    "/app/media/cached_epg"
+    "/app/media/cached_m3u"
+)
+
 # Create app directories (image layer — always writable)
 for dir in "${APP_DIRS[@]}"; do
     mkdir -p "$dir"
@@ -87,13 +94,18 @@ if [ "$(id -u)" = "0" ]; then
         fi
     done
 
-    # Fix app directories (recursive since they're managed by the app)
-    for dir in "${APP_DIRS[@]}"; do
-        if [ -d "$dir" ] && [ "$(stat -c '%u:%g' "$dir")" != "$PUID:$PGID" ]; then
+    # Fix app and cache directories (recursive since they're managed by the app).
+    # One find checks every existing path. Missing cache dirs are left for refresh.
+    _owned_dirs=()
+    for dir in "${APP_DIRS[@]}" "${CACHE_DIRS[@]}"; do
+        [ -d "$dir" ] && _owned_dirs+=("$dir")
+    done
+    if [ ${#_owned_dirs[@]} -gt 0 ]; then
+        while IFS= read -r dir; do
             echo "Fixing ownership for $dir (recursive)"
             chown -R "$PUID:$PGID" "$dir"
-        fi
-    done
+        done < <(find "${_owned_dirs[@]}" -maxdepth 0 \( ! -uid "$PUID" -o ! -gid "$PGID" \))
+    fi
 
     # /data/db ownership is handled by 02-postgres.sh (sentinel-based reconciliation).
     # No secondary check needed here — duplicating it could chown without updating

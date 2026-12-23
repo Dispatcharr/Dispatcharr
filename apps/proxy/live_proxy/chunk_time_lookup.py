@@ -5,7 +5,7 @@ fMP4) live in one sorted set: chunk index (member) to media seconds (score).
 The join runs as a single Lua script (one EVALSHA round trip) instead of a
 chain of GET / ZSCORE / ZRANGE calls from Python.
 
-The wall-clock join used when experimental ingest is off is unchanged and lives
+The wall-clock join used when Advanced stream analysis is off is unchanged and lives
 in ``StreamBuffer``.
 """
 

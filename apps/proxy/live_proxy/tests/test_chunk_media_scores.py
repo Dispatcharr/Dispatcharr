@@ -1,4 +1,4 @@
-"""Stream-time join positioning via chunk_media_scores (experimental ingest)."""
+"""Stream-time join positioning via chunk_media_scores (Advanced stream analysis)."""
 
 from unittest.mock import MagicMock, patch
 
@@ -22,7 +22,7 @@ from apps.proxy.live_proxy.ts_clock import (
 
 
 CHANNEL_ID = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
-SETTING = "apps.proxy.live_proxy.input.buffer.ConfigHelper.experimental_ingest_buffer"
+SETTING = "apps.proxy.live_proxy.input.buffer.ConfigHelper.advanced_stream_analysis"
 
 
 def _chunk_with_pts(pts_seconds, packets=4):
@@ -46,7 +46,7 @@ def _ingest_hook(buf):
 
 class ChunkMediaScoreJoinTests(SimpleTestCase):
     def setUp(self):
-        # Default: experimental off. Readers on other workers consult this.
+        # Default: advanced_stream_analysis off. Readers on other workers consult this.
         patcher = patch(SETTING, return_value=False)
         self.setting = patcher.start()
         self.addCleanup(patcher.stop)
@@ -111,7 +111,7 @@ class ChunkMediaScoreJoinTests(SimpleTestCase):
         self.assertEqual(reader.find_chunk_index_behind(2.0), 2)
 
     def test_default_join_costs_only_the_wall_clock_script(self):
-        """Experimental off: no media lookup and no extra Redis round trip."""
+        """Advanced stream analysis off: no media lookup and no extra Redis round trip."""
         _writer, redis = self._buffer(media_index=False)
         reader = StreamBuffer(CHANNEL_ID, redis_client=redis)
         reader._find_chunk_behind_sha = MagicMock()

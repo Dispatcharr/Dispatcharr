@@ -72,6 +72,9 @@ vi.mock('../../ConfirmationDialog', () => ({
 
 vi.mock('../CustomTable', () => ({
   CustomTable: () => <div data-testid="custom-table" />,
+}));
+
+vi.mock('../CustomTable/useTable', () => ({
   useTable: vi.fn(),
 }));
 
@@ -182,7 +185,7 @@ import useAuthStore from '../../../store/auth';
 import useWarningsStore from '../../../store/warnings';
 import useSettingsStore from '../../../store/settings';
 import { useDateTimeFormat, format } from '../../../utils/dateTimeUtils.js';
-import { useTable } from '../CustomTable';
+import { useTable } from '../CustomTable/useTable';
 import API from '../../../api';
 import { copyToClipboard } from '../../../utils';
 import { USER_LEVELS, USER_LEVEL_LABELS } from '../../../constants';

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 from typing import Optional, Dict, Any, NamedTuple
 from django.http import StreamingHttpResponse, HttpResponse
-from core.utils import RedisClient
+from core.utils import ACCEPT_MEDIA, RedisClient
 from apps.vod.models import Movie, Episode
 from apps.m3u.models import M3UAccountProfile
 from apps.proxy.vod_proxy.utils import UNKNOWN_CLIENT, vod_error_response
@@ -1365,14 +1365,15 @@ class MultiWorkerVODConnectionManager:
                 modified_stream_url = self._apply_timeshift_parameters(stream_url, utc_start, utc_end, offset)
 
                 # Prepare headers for provider request
-                headers = {}
+                headers = {'Accept': ACCEPT_MEDIA}
                 # Use M3U account's user-agent for provider requests, not client's user-agent
                 headers['User-Agent'] = m3u_profile.m3u_account.get_user_agent_string()
                 logger.info(
                     f"[{client_id}] Using M3U account user-agent: {headers['User-Agent']}"
                 )
-                # Forward important headers from request
-                important_headers = ['authorization', 'referer', 'origin', 'accept']
+                # Forward auth and origin hints. Keep our media Accept; a player
+                # Accept (often */* or text/html) would undo it.
+                important_headers = ['authorization', 'referer', 'origin']
                 for header_name in important_headers:
                     django_header = f'HTTP_{header_name.upper().replace("-", "_")}'
                     if hasattr(request, 'META') and django_header in request.META:

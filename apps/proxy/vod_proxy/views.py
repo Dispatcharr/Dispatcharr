@@ -33,7 +33,7 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from apps.accounts.authentication import ApiKeyAuthentication, QueryParamJWTAuthentication
 from apps.proxy.utils import check_user_stream_limits, user_limit_evicts_oldest_stream
 from dispatcharr.utils import network_access_allowed
-from core.utils import dispatcharr_user_agent, RedisClient
+from core.utils import ACCEPT_MEDIA, dispatcharr_user_agent, RedisClient
 
 logger = logging.getLogger(__name__)
 
@@ -1119,8 +1119,8 @@ def head_vod(request, content_type, content_id, session_id=None, profile_id=None
         )
         headers = {
             'User-Agent': m3u_user_agent or client_user_agent or dispatcharr_user_agent(),
-            'Accept': '*/*',
-            'Range': 'bytes=0-1'  # Request only first 2 bytes
+            'Accept': ACCEPT_MEDIA,
+            'Range': 'bytes=0-1',  # Request only first 2 bytes
         }
 
         logger.info(f"[VOD-HEAD] Making small range GET request to provider: {final_stream_url}")

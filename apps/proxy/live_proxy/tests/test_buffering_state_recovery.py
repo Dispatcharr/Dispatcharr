@@ -43,7 +43,7 @@ def _make_stream_manager(redis_client, buffering_timeout=1.0):
     sm.buffering = True
     sm.buffering_timeout = buffering_timeout
     sm.buffering_speed = 1.0
-    sm.experimental_ingest_buffer = False
+    sm.advanced_stream_analysis = False
     sm.buffering_start_time = 0.0
     sm.buffering_timeout_error_stream_id = StreamManager._NO_BUFFERING_TIMEOUT_ERROR
     sm.current_stream_id = None
@@ -162,7 +162,7 @@ class BufferingTimeoutFailoverStateTests(TestCase):
             )
 
     @patch.object(StreamManager, "_try_next_stream", return_value=True)
-    def test_experimental_ingest_timeout_clears_redis_buffering(self, _try_next):
+    def test_advanced_stream_analysis_timeout_clears_redis_buffering(self, _try_next):
         # Same timeout path as FFmpeg mode: after a successful switch Redis
         # must leave BUFFERING so mid-session clients are not stuck.
         redis = _DictRedis()
@@ -171,7 +171,7 @@ class BufferingTimeoutFailoverStateTests(TestCase):
             ChannelMetadataField.STATE: ChannelState.BUFFERING,
         }
         sm = _make_stream_manager(redis)
-        sm.experimental_ingest_buffer = True
+        sm.advanced_stream_analysis = True
 
         with patch("apps.proxy.live_proxy.input.manager.time") as mock_time:
             mock_time.time.return_value = 10.0
@@ -199,7 +199,7 @@ class FfmpegStatsBufferingWiringTests(TestCase):
     """The default path still ties FFmpeg ``speed=`` to buffering."""
 
     @patch.object(StreamManager, "_update_ffmpeg_stats_in_redis")
-    def test_slow_ffmpeg_speed_starts_buffering_when_experimental_is_off(self, _stats):
+    def test_slow_ffmpeg_speed_starts_buffering_when_advanced_stream_analysis_is_off(self, _stats):
         redis = _DictRedis()
         metadata_key = RedisKeys.channel_metadata(CHANNEL_ID)
         sm = _make_stream_manager(redis, buffering_timeout=1000.0)
@@ -218,7 +218,7 @@ class FfmpegStatsBufferingWiringTests(TestCase):
         self.assertEqual(_stats.call_args.args[0], 0.5)
 
     @patch.object(StreamManager, "_update_ffmpeg_stats_in_redis")
-    def test_healthy_ffmpeg_speed_clears_buffering_when_experimental_is_off(self, _stats):
+    def test_healthy_ffmpeg_speed_clears_buffering_when_advanced_stream_analysis_is_off(self, _stats):
         redis = _DictRedis()
         metadata_key = RedisKeys.channel_metadata(CHANNEL_ID)
         sm = _make_stream_manager(redis)
@@ -233,10 +233,10 @@ class FfmpegStatsBufferingWiringTests(TestCase):
         )
 
     @patch.object(StreamManager, "_update_ffmpeg_stats_in_redis")
-    def test_experimental_mode_ignores_ffmpeg_speed_for_buffering_and_badge(self, _stats):
+    def test_advanced_stream_analysis_mode_ignores_ffmpeg_speed_for_buffering_and_badge(self, _stats):
         redis = _DictRedis()
         sm = _make_stream_manager(redis, buffering_timeout=1000.0)
-        sm.experimental_ingest_buffer = True
+        sm.advanced_stream_analysis = True
         sm.buffering = False
         sm.buffering_start_time = None
 

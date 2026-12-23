@@ -33,7 +33,7 @@ def _stale_entry():
     return {**OLD_RESULT, "verified_at": time.time() - _IP_VERIFY_INTERVAL - 1}
 
 
-def _ok_requests_get(url, timeout=5):
+def _ok_requests_get(url, timeout=5, **_kwargs):
     response = MagicMock(status_code=200)
     if "ipify" in url:
         response.json.return_value = {"ip": "5.6.7.8"}

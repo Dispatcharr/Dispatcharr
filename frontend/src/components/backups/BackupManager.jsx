@@ -27,7 +27,8 @@ import {
 import ConfirmationDialog from '../ConfirmationDialog';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
 import useWarningsStore from '../../store/warnings';
-import { CustomTable, useTable } from '../tables/CustomTable';
+import { CustomTable } from '../tables/CustomTable';
+import { useTable } from '../tables/CustomTable/useTable';
 import { validateCronExpression } from '../../utils/cronUtils';
 import ScheduleInput from '../forms/ScheduleInput';
 import { showNotification } from '../../utils/notificationUtils.js';

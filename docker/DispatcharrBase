@@ -134,8 +134,9 @@ COPY --from=builder /dispatcharrpy /dispatcharrpy
 COPY --from=builder /opt/numpy-*.whl /opt/
 COPY --from=builder /usr/local/bin/comskip /usr/local/bin/comskip
 
-# --- Set up Redis 7.x ---
-RUN curl -fsSL https://packages.redis.io/gpg | gpg --dearmor -o /usr/share/keyrings/redis-archive-keyring.gpg && \
+# --- Set up Redis ---
+RUN curl -fsSL https://packages.redis.io/keys/deb | gpg --dearmor --yes -o /usr/share/keyrings/redis-archive-keyring.gpg && \
+    chmod 644 /usr/share/keyrings/redis-archive-keyring.gpg && \
     echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs) main" | \
     tee /etc/apt/sources.list.d/redis.list && \
     apt-get update && apt-get install -y redis-server && \

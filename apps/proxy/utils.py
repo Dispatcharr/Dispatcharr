@@ -111,11 +111,6 @@ def stop_timeshift_client(redis_client, stats_channel_id, client_id):
         _unregister_stats_client(redis_client, stats_channel_id, client_id)
         _cleanup_all_stream_generations(redis_client, client_id)
         _finalize_playback_session_auth(redis_client, client_id)
-        try:
-            from apps.timeshift.views import _superseded_pool_key
-            redis_client.delete(_superseded_pool_key(client_id))
-        except Exception:
-            pass
     except Exception as exc:
         logger.error(
             "Timeshift admin stop failed for %s on %s: %s",
@@ -433,28 +428,3 @@ def check_user_stream_limits(user, client_id, media_id=None):
                 return False
 
     return True
-
-
-_TS_PACKET_SIZE = 188
-_TS_SYNC_BYTE = 0x47
-
-
-def find_ts_sync(buf):
-    """Return byte offset of the first valid MPEG-TS sync chain in *buf*, or -1.
-
-    Args:
-        buf: Raw bytes from an upstream HTTP response (typically the first 1 KB).
-
-    Returns:
-        Offset of the first 0x47 byte that starts three consecutive 188-byte
-        packets, or -1. Used to strip PHP/HTML preamble before streaming.
-    """
-    end = len(buf) - 2 * _TS_PACKET_SIZE
-    for i in range(0, end):
-        if (
-            buf[i] == _TS_SYNC_BYTE
-            and buf[i + _TS_PACKET_SIZE] == _TS_SYNC_BYTE
-            and buf[i + 2 * _TS_PACKET_SIZE] == _TS_SYNC_BYTE
-        ):
-            return i
-    return -1

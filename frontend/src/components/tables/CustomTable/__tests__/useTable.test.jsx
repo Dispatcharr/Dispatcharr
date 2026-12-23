@@ -20,15 +20,6 @@ vi.mock('../../../../hooks/useTablePreferences', () => ({
   default: vi.fn(),
 }));
 
-// ── Child component mocks ──────────────────────────────────────────────────────
-vi.mock('../CustomTable', () => ({
-  default: () => <div data-testid="custom-table" />,
-}));
-
-vi.mock('../CustomTableHeader', () => ({
-  default: () => <div data-testid="custom-table-header" />,
-}));
-
 // ── Mantine core ───────────────────────────────────────────────────────────────
 vi.mock('@mantine/core', () => ({
   Center: ({ children, style, onClick }) => (
@@ -53,7 +44,7 @@ vi.mock('lucide-react', () => ({
 }));
 
 // ── Imports after mocks ────────────────────────────────────────────────────────
-import { useTable } from '../';
+import { useTable } from '../useTable';
 import { useReactTable, flexRender } from '@tanstack/react-table';
 import useTablePreferences from '../../../../hooks/useTablePreferences';
 

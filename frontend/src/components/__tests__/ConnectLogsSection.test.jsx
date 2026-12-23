@@ -26,6 +26,9 @@ vi.mock('../../constants', () => ({
 // ── CustomTable mock ───────────────────────────────────────────────────────────
 vi.mock('../tables/CustomTable', () => ({
   CustomTable: () => <div data-testid="custom-table" />,
+}));
+
+vi.mock('../tables/CustomTable/useTable', () => ({
   useTable: vi.fn(() => ({})),
 }));
 

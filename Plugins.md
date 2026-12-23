@@ -417,7 +417,7 @@ Leader services may call `context["dispatch_scheduled_task"](action_id, params)`
 
 If a service exits unexpectedly or raises, the leader loop reports its state and releases leadership. The local process waits before attempting to reacquire leadership, with backoff on repeated failures. Another worker may take over sooner. A service that ignores its stop event can outlive the stop timeout, so plugins must make external effects safe against overlap; the lease does not provide fencing.
 
-The admin-only `GET /api/plugins/plugins/<key>/service-health/` endpoint reports the latest lease-owned service state and failure count when available. Records expire, and `unknown` means no current health information is available, not necessarily that the service is stopped. If the Redis client is unavailable, the existing fallback can elect a leader in every process; a Redis command failure instead causes acquisition or renewal to fail.
+The admin-only `GET /api/plugins/plugins/<key>/service-health/` endpoint reports the latest lease-owned service state and failure count when available. Records expire, and `unknown` means no current health information is available, not necessarily that the service is stopped. If Redis is unavailable, acquisition and renewal fail rather than allowing every worker to start a competing service. A running leader stops its service when it detects loss of its lease.
 
 Use `context["start_service"](target, name=None)` to start exactly one persistent service. Dispatcharr owns its native OS thread and gives `target` one argument, a `threading.Event` named `stop_event`. Check or wait on that event frequently and release sockets and external resources promptly when it is set. Dispatcharr signals it and waits briefly for the thread whenever leadership is lost, the plugin is disabled or reloaded, or the worker shuts down.
 
@@ -425,10 +425,12 @@ Do not call `gevent.spawn`, `gevent.spawn_later`, or instantiate `threading.Thre
 
 Things every service plugin must handle:
 - **Bind failures on takeover.** The previous leader's socket may still be closing (`TIME_WAIT`) when a new leader binds. Set `SO_REUSEADDR`, and give `on_leader_acquired` its own short bind retry.
-- **Redis being unavailable.** Every process becomes leader in that case (same as today's behavior), so `on_leader_acquired` should be safe to run concurrently if your deployment doesn't run Redis.
+- **Redis being unavailable.** Persistent services require Redis for leadership. They stop on detected lease loss and can resume after Redis recovers.
 - **Being called again after `on_leader_lost`.** Don't assume state survived a loss; restart your service from scratch on reacquisition.
 - **A brief overlap window is possible.** This is a lease, not a strict lock: a stalled leader (e.g. a GC pause past the TTL) can briefly overlap with a new leader. Account for that if dual-leadership has unsafe side effects.
 - **Disable/reload releases immediately**, not just on TTL expiry, so `on_leader_lost` can fire outside of a timeout too.
+
+Changing one plugin refreshes only that plugin across workers. Explicit reload-all and recovery from missing or invalid revision state can still require full discovery. All workers must share the plugin directory and have access to its permanent reload-lock files; never delete a lock file that may be in use.
 
 ### Actions
 Each action is a dict:

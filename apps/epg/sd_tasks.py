@@ -906,13 +906,14 @@ def fetch_schedules_direct(
 
     def _sd_req(method, url, **kwargs):
         nonlocal token
-        content_type = kwargs.pop('content_type', 'application/json')
+        # content_type / accept come from kwargs when set; otherwise
+        # sd_authorized_request omits Content-Type on GET/HEAD and defaults
+        # Accept to JSON.
         resp, token = sd_authorized_request(
             method,
             url,
             source=source,
             token=token,
-            content_type=content_type,
             **kwargs,
         )
         return resp

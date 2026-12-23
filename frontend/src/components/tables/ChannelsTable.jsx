@@ -81,7 +81,8 @@ import LazyLogo from '../LazyLogo';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
 import useEPGsStore from '../../store/epgs';
 import { useChannelLogoSelection } from '../../hooks/useSmartLogos';
-import { CustomTable, useTable } from './CustomTable';
+import { CustomTable } from './CustomTable';
+import { useTable } from './CustomTable/useTable';
 import ChannelsTableOnboarding from './ChannelsTable/ChannelsTableOnboarding';
 import ChannelTableHeader from './ChannelsTable/ChannelTableHeader';
 import useOutputProfilesStore from '../../store/outputProfiles';
@@ -353,6 +354,20 @@ const ChannelsTable = ({ onReady }) => {
   const pagination = useChannelsTableStore((s) => s.pagination);
   const setPagination = useChannelsTableStore((s) => s.setPagination);
   const sorting = useChannelsTableStore((s) => s.sorting);
+  const isGroupOrder =
+    sorting[0]?.id === 'channel_group' || sorting[0]?.id === 'group_order';
+  const groupRankSignature = useMemo(() => {
+    if (!isGroupOrder) return '';
+    return Object.values(channelGroups)
+      .filter((group) => group.sort_order != null)
+      .map((group) => `${group.id}:${group.sort_order}`)
+      .sort()
+      .join(',');
+  }, [isGroupOrder, channelGroups]);
+  const prevGroupOrderRef = useRef({
+    isGroupOrder,
+    signature: groupRankSignature,
+  });
   const setSorting = useChannelsTableStore((s) => s.setSorting);
   const totalCount = useChannelsTableStore((s) => s.totalCount);
   const allRowIds = useChannelsTableStore((s) => s.allQueryIds);
@@ -575,7 +590,7 @@ const ChannelsTable = ({ onReady }) => {
     [pagination.pageSize, setTablePrefs, setAllRowIds, onReady, tvgsLoaded]
   );
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async ({ force = false } = {}) => {
     const params = buildFetchParams({
       pagination,
       sorting,
@@ -591,6 +606,7 @@ const ChannelsTable = ({ onReady }) => {
     const paramsString = params.toString();
 
     if (
+      !force &&
       fetchInProgressRef.current &&
       lastFetchParamsRef.current === paramsString
     )
@@ -606,13 +622,13 @@ const ChannelsTable = ({ onReady }) => {
         queryChannels(params),
         getAllChannelIds(params),
       ]);
-      fetchInProgressRef.current = false;
       if (currentFetchVersion !== fetchVersionRef.current) return;
+      fetchInProgressRef.current = false;
       setIsLoading(false);
       handleFetchSuccess(ids);
     } catch (error) {
-      fetchInProgressRef.current = false;
       if (currentFetchVersion !== fetchVersionRef.current) return;
+      fetchInProgressRef.current = false;
       setIsLoading(false);
       throw error;
     }
@@ -892,7 +908,7 @@ const ChannelsTable = ({ onReady }) => {
   const handleDragEnd = async (event) => {
     const { active, over } = event;
 
-    if (!over || active.id === over.id) {
+    if (isGroupOrder || !over || active.id === over.id) {
       return;
     }
 
@@ -936,6 +952,25 @@ const ChannelsTable = ({ onReady }) => {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  useEffect(() => {
+    const prev = prevGroupOrderRef.current;
+    prevGroupOrderRef.current = {
+      isGroupOrder,
+      signature: groupRankSignature,
+    };
+    if (
+      prev.isGroupOrder &&
+      isGroupOrder &&
+      prev.signature !== groupRankSignature
+    ) {
+      if (pagination.pageIndex !== 0) {
+        setPagination({ ...pagination, pageIndex: 0 });
+      } else {
+        fetchData({ force: true });
+      }
+    }
+  }, [isGroupOrder, groupRankSignature, fetchData, pagination, setPagination]);
 
   // Store still has a nullish entry beyond just this render; refetch to clear it.
   useEffect(() => {
@@ -1298,7 +1333,7 @@ const ChannelsTable = ({ onReady }) => {
     manualSorting: true,
     manualFiltering: true,
     enableRowSelection: true,
-    enableDragDrop: true,
+    enableDragDrop: !isGroupOrder,
     onRowSelectionChange: onRowSelectionChange,
     onRowExpansionChange: onRowExpansionChange,
     state: {

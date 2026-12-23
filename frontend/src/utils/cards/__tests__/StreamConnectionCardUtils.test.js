@@ -59,7 +59,7 @@ describe('StreamConnectionCardUtils', () => {
   describe('getSpeedBadgeColor', () => {
     const defaultMode = { value: { buffering_speed: 1.0 } };
     const ingestMode = {
-      value: { buffering_speed: 1.0, experimental_ingest_buffer: true },
+      value: { buffering_speed: 1.0, advanced_stream_analysis: true },
     };
 
     it('is hard green/red at the threshold in classic mode', () => {
@@ -71,7 +71,7 @@ describe('StreamConnectionCardUtils', () => {
       ).toBe('red');
     });
 
-    it('uses 2% green and 5% orange bands in experimental mode', () => {
+    it('uses 2% green and 5% orange bands with advanced stream analysis on', () => {
       expect(
         StreamConnectionCardUtils.getSpeedBadgeColor(1.0, ingestMode)
       ).toBe('green');
@@ -91,7 +91,7 @@ describe('StreamConnectionCardUtils', () => {
 
     it('scales the bands with a custom buffering speed', () => {
       const setting = {
-        value: { buffering_speed: 2.0, experimental_ingest_buffer: true },
+        value: { buffering_speed: 2.0, advanced_stream_analysis: true },
       };
       expect(StreamConnectionCardUtils.getSpeedBadgeColor(1.96, setting)).toBe(
         'green'
@@ -113,7 +113,7 @@ describe('StreamConnectionCardUtils', () => {
       );
     });
 
-    it('stays green above the threshold in experimental mode', () => {
+    it('stays green above the threshold with advanced stream analysis on', () => {
       expect(
         StreamConnectionCardUtils.getSpeedBadgeColor(1.2, ingestMode)
       ).toBe('green');

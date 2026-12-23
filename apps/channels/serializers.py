@@ -25,7 +25,7 @@ from django.urls import reverse
 from rest_framework import serializers
 from django.utils import timezone
 from core.utils import validate_flexible_url, build_absolute_uri_with_port, truncate_with_warning
-from apps.channels.access import user_can_access_channel
+from apps.channels.access import channels_queryset_for_user, user_can_access_channel
 from apps.channels.utils import coerce_channel_profile_ids
 
 
@@ -111,7 +111,14 @@ class LogoSerializer(serializers.ModelSerializer):
         annotated = getattr(obj, "channel_count", None)
         if annotated is not None:
             return annotated
-        return obj.channels.count()
+        return self._channels(obj).count()
+
+    def _channels(self, obj):
+        channels = obj.channels.all()
+        user = getattr(self.context.get("request"), "user", None)
+        if user is not None:
+            channels = channels_queryset_for_user(channels, user)
+        return channels
 
     def get_is_used(self, obj):
         """Check if this logo is used by any channels"""
@@ -123,7 +130,10 @@ class LogoSerializer(serializers.ModelSerializer):
 
         # When LogoViewSet.get_queryset() prefetches `channels`, iterating
         # obj.channels.all() reuses the cached set; slicing happens in Python.
-        channels = list(obj.channels.all()[:5])
+        if getattr(obj, "channel_count", None) is not None:
+            channels = list(obj.channels.all()[:5])
+        else:
+            channels = list(self._channels(obj)[:5])
         for channel in channels:
             names.append(f"Channel: {channel.name}")
 
@@ -291,8 +301,20 @@ class ChannelGroupM3UAccountSerializer(serializers.ModelSerializer):
 #
 # Channel Group
 #
+class ChannelGroupReorderSerializer(serializers.Serializer):
+    group_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+    )
+
+    def validate_group_ids(self, value):
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError("Group IDs must be unique.")
+        return value
+
+
 class ChannelGroupSerializer(serializers.ModelSerializer):
     channel_count = serializers.SerializerMethodField()
+    min_channel_number = serializers.FloatField(read_only=True, allow_null=True)
     is_custom = serializers.SerializerMethodField()
     m3u_account_count = serializers.SerializerMethodField()
     m3u_accounts = ChannelGroupM3UAccountSerializer(
@@ -301,11 +323,15 @@ class ChannelGroupSerializer(serializers.ModelSerializer):
         source="provider_m3u_account_relations",
     )
 
+    sort_order = serializers.IntegerField(read_only=True, allow_null=True)
+
     class Meta:
         model = ChannelGroup
         fields = [
             "id",
             "name",
+            "sort_order",
+            "min_channel_number",
             "channel_count",
             "is_custom",
             "m3u_account_count",
@@ -648,7 +674,7 @@ class ChannelSerializer(serializers.ModelSerializer):
         return [cs.stream_id for cs in obj.channelstream_set.all()]
 
     def get_logo(self, obj):
-        return LogoSerializer(obj.logo).data
+        return LogoSerializer(obj.logo, context=self.context).data
 
     def get_streams(self, obj):
         """Retrieve ordered streams for GET requests using prefetched channelstream_set."""
@@ -856,6 +882,9 @@ class RecordingSerializer(serializers.ModelSerializer):
             "file_name",
             "file_url",
             "output_file_url",
+            # End time chosen by extending the recording or by editing its end.
+            # The TV Guide uses it to tell that extra time from padding.
+            "extended_end_time",
         }
     )
 
@@ -921,6 +950,7 @@ class RecordingSerializer(serializers.ModelSerializer):
         except Exception:
             is_epg_based = False
 
+        requested_end = end_time
         if is_epg_based and start_time and end_time:
             try:
                 pre_min = int(CoreSettings.get_dvr_pre_offset_minutes())
@@ -952,9 +982,33 @@ class RecordingSerializer(serializers.ModelSerializer):
 
         if start_time < now:
             # Optional: Adjust start_time if it's in the past but end_time is in the future
-            data["start_time"] = now  # or: timezone.now() + timedelta(seconds=1)
-        if end_time <= data["start_time"]:
+            # A recording that has already started keeps its start time, so an
+            # edit while it runs does not move the start to the time of the edit.
+            if self.instance is not None and self.instance.start_time < now:
+                if "start_time" in data:
+                    data["start_time"] = self.instance.start_time
+            else:
+                data["start_time"] = now  # or: timezone.now() + timedelta(seconds=1)
+        saved_start = data["start_time"] if "start_time" in data else start_time
+        if end_time <= saved_start:
             raise serializers.ValidationError("End time must be after start time.")
+
+        # An edit that moves the end later is a choice to record longer, unlike
+        # the post recording padding. Remember that end for the TV Guide.
+        # The end is compared before padding is added, so padding added again
+        # by an update that sends the program does not count.
+        if (
+            self.instance is not None
+            and "end_time" in self.initial_data
+            and requested_end is not None
+            and requested_end > self.instance.end_time
+        ):
+            if "custom_properties" in data:
+                cp = dict(data["custom_properties"] or {})
+            else:
+                cp = dict(self.instance.custom_properties or {})
+            cp["extended_end_time"] = data["end_time"].isoformat()
+            data["custom_properties"] = cp
 
         return data
 

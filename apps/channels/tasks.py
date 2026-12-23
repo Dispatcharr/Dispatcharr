@@ -26,18 +26,26 @@ from apps.channels.epg_matching import (
     cleanup_after_matching,
     match_channels_to_epg,
     normalize_name,
+    preferred_epg_by_tvg_id,
     run_single_channel_epg_match,
 )
 from apps.channels.models import Channel
 from apps.epg.models import EPGData
 from core.models import CoreSettings
-from core.utils import acquire_task_lock, release_task_lock
+from core.utils import (
+    ACCEPT_IMAGE,
+    ACCEPT_JSON,
+    acquire_task_lock,
+    dispatcharr_http_headers,
+    release_task_lock,
+)
 
 from django.db import (
     DataError,
     InterfaceError,
     OperationalError,
     close_old_connections,
+    connection,
     transaction,
 )
 from channels.layers import get_channel_layer
@@ -67,11 +75,13 @@ _url_validation_cache = {}
 _URL_CACHE_TTL = 300  # seconds
 
 
-def _validate_url(url, timeout=4):
-    """Validate that an HTTP(S) URL is reachable via a restricted request.
-    Returns True for non-HTTP URLs (skip validation) or 2xx/3xx responses.
-    Results are cached per-worker for 5 minutes to avoid redundant requests
-    when multiple recordings reference the same dead URL.
+def _validate_image_url(url, timeout=4):
+    """Probe whether a poster/icon HTTP(S) URL is reachable.
+
+    Sends image Accept and the Dispatcharr User-Agent so CDNs/WAFs see a
+    real client. Returns True for non-HTTP URLs (skip validation) or
+    2xx/3xx responses. Results are cached per-worker for 5 minutes to
+    avoid redundant requests when multiple recordings share a dead URL.
     """
     if not url or not isinstance(url, str):
         return False
@@ -86,14 +96,23 @@ def _validate_url(url, timeout=4):
     try:
         from core.http_security import get_with_validated_redirects
 
+        headers = dispatcharr_http_headers(content_type=None, accept=ACCEPT_IMAGE)
         with get_with_validated_redirects(
-            url, timeout=timeout, method="HEAD", allow_private=True,
+            url,
+            timeout=timeout,
+            method="HEAD",
+            allow_private=True,
+            headers=headers,
         ) as resp:
             status_code = resp.status_code
         if status_code == 405:
+            get_headers = {**headers, "Range": "bytes=0-0"}
             with get_with_validated_redirects(
-                url, timeout=timeout, headers={"Range": "bytes=0-0"},
-                stream=True, allow_private=True,
+                url,
+                timeout=timeout,
+                headers=get_headers,
+                stream=True,
+                allow_private=True,
             ) as resp:
                 status_code = resp.status_code
         result = status_code < 400
@@ -1380,7 +1399,63 @@ def _programme_broadcast_start(program, start_time):
     return candidate
 
 
+# One recording at a time chooses and saves its output path. The thread lock
+# covers the DVR worker's threads on any database, and the advisory lock also
+# covers other worker processes on PostgreSQL.
+_output_path_lock = threading.Lock()
+_OUTPUT_PATH_ADVISORY_LOCK_KEY = 0x44565250415448
+
+
 def _build_output_paths(channel, program, start_time, end_time, recording_id):
+    """Choose the output paths and save them on the recording before returning.
+
+    Recordings that start together, such as the same program recorded on two
+    channels, choose their paths at the same time. The lock and the immediate
+    save make the second one see the path the first one took, so it gets a
+    numbered name instead of writing to the same file.
+    """
+    from apps.channels.models import Recording
+
+    try:
+        with _output_path_lock, transaction.atomic():
+            if connection.vendor == "postgresql":
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT pg_advisory_xact_lock(%s)",
+                        [_OUTPUT_PATH_ADVISORY_LOCK_KEY],
+                    )
+            final_path, hls_dir, filename = _choose_output_paths(
+                channel, program, start_time, end_time, recording_id
+            )
+            row = (
+                Recording.objects.select_for_update()
+                .filter(id=recording_id)
+                .only("custom_properties")
+                .first()
+            )
+            if row is not None:
+                Recording.objects.filter(id=recording_id).update(
+                    custom_properties={
+                        **(row.custom_properties or {}),
+                        "file_name": filename,
+                        "file_path": final_path,
+                        "_hls_dir": hls_dir,
+                    }
+                )
+        return final_path, hls_dir, filename
+    except Exception as e:
+        # A recording without output paths cannot run, so a failure to reserve
+        # the name must not stop it.
+        logger.warning(
+            f"DVR recording {recording_id}: could not reserve the output path "
+            f"({type(e).__name__}: {e}), continuing without the reservation"
+        )
+        return _choose_output_paths(
+            channel, program, start_time, end_time, recording_id
+        )
+
+
+def _choose_output_paths(channel, program, start_time, end_time, recording_id):
     """
     Build (final_path, hls_dir, final_filename) using DVR templates.
 
@@ -3563,11 +3638,11 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
             if epg_program and epg_program.custom_properties:
                 epg_props = epg_program.custom_properties or {}
                 poster_url = _pick_best_image_from_epg_props(epg_props)
-                if poster_url and not _validate_url(poster_url):
+                if poster_url and not _validate_image_url(poster_url):
                     poster_url = None
                 if not poster_url:
                     icon = epg_props.get("icon")
-                    if isinstance(icon, str) and icon and _validate_url(icon):
+                    if isinstance(icon, str) and icon and _validate_image_url(icon):
                         poster_url = icon
     except Exception:
         pass
@@ -3605,11 +3680,15 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
                     year = str(d)[:4]
                 imdb_id = epg_props.get('imdb.com_id')
 
+            artwork_headers = dispatcharr_http_headers(
+                content_type=None, accept=ACCEPT_JSON,
+            )
+
             # TMDB: by IMDb ID
             if not poster_url and tmdb_key and imdb_id:
                 try:
                     url = f"https://api.themoviedb.org/3/find/{quote(imdb_id)}?api_key={tmdb_key}&external_source=imdb_id"
-                    resp = requests.get(url, timeout=5)
+                    resp = requests.get(url, headers=artwork_headers, timeout=5)
                     if resp.ok:
                         data = resp.json() or {}
                         picks = []
@@ -3628,7 +3707,7 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
                     q = quote(title)
                     extra = f"&year={year}" if year else ""
                     url = f"https://api.themoviedb.org/3/search/multi?api_key={tmdb_key}&query={q}{extra}"
-                    resp = requests.get(url, timeout=5)
+                    resp = requests.get(url, headers=artwork_headers, timeout=5)
                     if resp.ok:
                         data = resp.json() or {}
                         results = data.get('results') or []
@@ -3651,7 +3730,7 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
                     else:
                         url = None
                     if url:
-                        resp = requests.get(url, timeout=5)
+                        resp = requests.get(url, headers=artwork_headers, timeout=5)
                         if resp.ok:
                             data = resp.json() or {}
                             p = data.get('Poster')
@@ -3666,10 +3745,13 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
     if not poster_url and not poster_logo_id and _title and not _title_is_channel_name:
         try:
             title = _title
+            artwork_headers = dispatcharr_http_headers(
+                content_type=None, accept=ACCEPT_JSON,
+            )
             # TVMaze
             try:
                 url = f"https://api.tvmaze.com/singlesearch/shows?q={quote(title)}"
-                resp = requests.get(url, timeout=5)
+                resp = requests.get(url, headers=artwork_headers, timeout=5)
                 if resp.ok:
                     data = resp.json() or {}
                     img = (data.get('image') or {})
@@ -3683,7 +3765,7 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
                 try:
                     for media in ('movie', 'tvShow'):
                         url = f"https://itunes.apple.com/search?term={quote(title)}&media={media}&limit=1"
-                        resp = requests.get(url, timeout=5)
+                        resp = requests.get(url, headers=artwork_headers, timeout=5)
                         if resp.ok:
                             data = resp.json() or {}
                             results = data.get('results') or []
@@ -3703,10 +3785,10 @@ def _resolve_poster_for_program(channel_name, program, channel_logo_id=None):
             val = program.get(key)
             if isinstance(val, dict):
                 candidate = val.get("url")
-                if candidate and _validate_url(candidate):
+                if candidate and _validate_image_url(candidate):
                     poster_url = candidate
                     break
-            elif isinstance(val, str) and val and _validate_url(val):
+            elif isinstance(val, str) and val and _validate_image_url(val):
                 poster_url = val
                 break
 
@@ -3926,6 +4008,13 @@ def bulk_create_channels_from_streams(self, stream_ids, channel_profile_ids=None
                 'message': f'Processing streams {processed + 1}-{min(processed + batch_size, total_streams)} of {total_streams}...'
             })
 
+            # One EPG lookup per batch rather than one per stream
+            epg_by_tvg_id = preferred_epg_by_tvg_id(
+                EPGData.objects.filter(
+                    tvg_id__in={s.tvg_id for s in batch_streams if s.tvg_id}
+                )
+            )
+
             for stream in batch_streams:
                 try:
                     name = stream.name
@@ -3972,10 +4061,10 @@ def bulk_create_channels_from_streams(self, stream_ids, channel_profile_ids=None
                     if channel_group:
                         channel_data["channel_group_id"] = channel_group.id
 
-                    # Attempt to find existing EPGs with the same tvg-id
-                    epgs = EPGData.objects.filter(tvg_id=stream.tvg_id)
-                    if epgs:
-                        channel_data["epg_data_id"] = epgs.first().id
+                    # Attempt to find an existing EPG entry with the same tvg-id
+                    epg = epg_by_tvg_id.get(stream.tvg_id)
+                    if epg:
+                        channel_data["epg_data_id"] = epg.id
 
                     channel = Channel(**channel_data)
                     channels_to_create.append(channel)

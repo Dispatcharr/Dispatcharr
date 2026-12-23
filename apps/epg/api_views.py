@@ -1,6 +1,7 @@
 import logging
 import os
 from collections import defaultdict
+import django_filters
 from rest_framework import viewsets, status, serializers
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
@@ -136,6 +137,21 @@ class ProgramSearchPagination(PageNumberPagination):
     max_page_size = 500
 
 
+class ProgramFilter(django_filters.FilterSet):
+    # epg_data, not epg: that is what every other FK to EPGData in the API is
+    # called (Channel.epg_data, ChannelOverride.epg_data, epg_data_ids).
+    # decimal_places=0 so a fractional id is rejected rather than truncated.
+    epg_data = django_filters.NumberFilter(
+        field_name="epg",
+        decimal_places=0,
+        help_text="EPG data id to return programs for.",
+    )
+
+    class Meta:
+        model = ProgramData
+        fields = ["epg_data"]
+
+
 class ProgramViewSet(
     RawImageContentNegotiationMixin, SchedulesDirectPosterMixin, viewsets.ModelViewSet
 ):
@@ -143,6 +159,7 @@ class ProgramViewSet(
 
     queryset = ProgramData.objects.select_related("epg").all()
     serializer_class = ProgramDataSerializer
+    filterset_class = ProgramFilter
 
     # Short process-local cooldown for transient poster errors (auth/network).
     # Image download limits are persisted on the EPG source (shared across workers).
@@ -238,7 +255,15 @@ class ProgramViewSet(
         responses={200: ProgramSearchResultSerializer(many=True)},
         tags=['EPG'],
     )
-    @action(detail=False, methods=['get'], url_path='search', permission_classes=[IsStandardUser])
+    # filter_backends=[]: this action builds its own queryset and never calls
+    # filter_queryset, so ProgramFilter must not be advertised here.
+    @action(
+        detail=False,
+        methods=['get'],
+        url_path='search',
+        permission_classes=[IsStandardUser],
+        filter_backends=[],
+    )
     def search(self, request):
         params = request.query_params
 

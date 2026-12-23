@@ -8,6 +8,8 @@ import {
   Heart,
   HelpCircle,
   LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { getVisibleSettingsGroups } from '../config/settingsNav';
 import { buildPluginsNavEntries } from '../config/pluginsNav';
@@ -533,15 +535,13 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
         flexDirection: 'column',
       }}
     >
-      {/* Brand: click to toggle collapse */}
       <Group
-        onClick={toggleDrawer}
+        wrap="nowrap"
         style={{
-          cursor: 'pointer',
           display: 'flex',
           alignItems: 'center',
           gap: 12,
-          padding: '16px 12px',
+          padding: collapsed ? '16px 0' : '16px 4px 16px 12px',
           fontSize: 18,
           fontWeight: 600,
           color: '#FFFFFF',
@@ -549,19 +549,43 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
           whiteSpace: 'nowrap',
         }}
       >
-        <img width={30} src={logo} alt="Dispatcharr" />
         {!collapsed && (
-          <Text
-            style={{
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              minWidth: 150,
-            }}
-          >
-            Dispatcharr
-          </Text>
+          <>
+            <img width={30} src={logo} alt="Dispatcharr" />
+            <Text
+              style={{
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                flex: 1,
+                minWidth: 0,
+              }}
+            >
+              Dispatcharr
+            </Text>
+          </>
         )}
+        <Tooltip
+          label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          position="right"
+          withArrow
+        >
+          <UnstyledButton
+            className={`sidebar-toggle${collapsed ? ' sidebar-toggle-collapsed' : ''}`}
+            onClick={toggleDrawer}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!collapsed}
+          >
+            {collapsed ? (
+              <>
+                <img className="sidebar-toggle-logo" width={30} src={logo} alt="" />
+                <PanelLeftOpen className="sidebar-toggle-expand" size={20} />
+              </>
+            ) : (
+              <PanelLeftClose size={20} style={{ opacity: 0.5 }} />
+            )}
+          </UnstyledButton>
+        </Tooltip>
       </Group>
 
       <SafeModeSidebar collapsed={collapsed} />

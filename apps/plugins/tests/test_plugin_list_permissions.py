@@ -5,8 +5,8 @@ from django.test import SimpleTestCase
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.accounts.models import User
-from apps.plugins.api_views import PluginsListAPIView
-from apps.plugins.loader import PluginManager
+from apps.plugins.api_views import PluginSingleReloadAPIView, PluginsListAPIView
+from apps.plugins.loader import PluginManager, PluginReloadLockError
 
 
 class PluginListPermissionTests(SimpleTestCase):
@@ -46,3 +46,16 @@ class PluginListPermissionTests(SimpleTestCase):
     def test_streamer_is_denied(self):
         response = self.get_plugins(User.UserLevel.STREAMER)
         self.assertEqual(response.status_code, 403)
+
+    def test_inaccessible_reload_lock_returns_actionable_error(self):
+        user = SimpleNamespace(is_authenticated=True, user_level=User.UserLevel.ADMIN)
+        request = self.factory.post("/api/plugins/plugins/example/reload/")
+        force_authenticate(request, user=user)
+        with patch("apps.accounts.permissions.network_access_allowed", return_value=True), \
+             patch.object(PluginManager, "get") as get_manager:
+            get_manager.return_value.reload_plugin.side_effect = PluginReloadLockError(
+                "Cannot access the reload lock for plugin 'example'"
+            )
+            response = PluginSingleReloadAPIView.as_view()(request, key="example")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("reload lock", response.data["error"])

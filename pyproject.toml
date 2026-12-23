@@ -7,7 +7,7 @@ requires-python = ">=3.13"
 dynamic = ["version"]
 dependencies = [
     # Stay on 6.0.x until django-celery-beat allows Django 6.1 (currently Django<6.1).
-    "Django==6.0.10",
+    "Django==6.0.11",
     "psycopg[binary]",
     "celery[redis]==5.7.0",
     # celery/kombu 5.7 allows redis-py 8; pin the floor so installs do not stay on 6.4.0.
@@ -27,7 +27,7 @@ dependencies = [
     "django-cors-headers",
     "djangorestframework-simplejwt",
     "m3u8",
-    "rapidfuzz==3.14.6",
+    "rapidfuzz==3.14.7",
     "regex",
     "tzlocal",
     "pytz",
@@ -38,7 +38,7 @@ dependencies = [
     "django-filter",
     "django-redis",
     "django-celery-beat>=2.9.0",
-    "lxml==6.1.3",
+    "lxml==6.2.1",
     "packaging",
 ]
 

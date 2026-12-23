@@ -6,7 +6,7 @@ from django.test import SimpleTestCase
 from rest_framework import viewsets
 
 from apps.channels.api_views import BulkDeleteLogosAPIView, CleanupUnusedLogosAPIView, LogoViewSet
-from apps.channels.tasks import _url_validation_cache, _validate_url
+from apps.channels.tasks import _url_validation_cache, _validate_image_url
 from core.utils import resolve_safe_local_data_path
 
 
@@ -65,14 +65,14 @@ class PosterValidationSecurityTests(SimpleTestCase):
     def test_unsafe_addresses_are_not_requested(self):
         for url in ("http://127.0.0.1/a", "http://169.254.169.254/a"):
             with self.subTest(url=url), patch("requests.Session.head") as head:
-                self.assertFalse(_validate_url(url))
+                self.assertFalse(_validate_image_url(url))
                 head.assert_not_called()
 
     def test_redirect_to_loopback_is_blocked(self):
         response = MagicMock(status_code=302, headers={"Location": "http://127.0.0.1/private"})
         with patch("core.http_security.validate_outbound_http_url", side_effect=[["8.8.8.8"], ValueError("blocked")]), \
              patch("requests.Session.head", return_value=response) as head:
-            self.assertFalse(_validate_url("http://example.com/poster"))
+            self.assertFalse(_validate_image_url("http://example.com/poster"))
             self.assertEqual(head.call_count, 1)
             response.close.assert_called_once()
 
@@ -80,20 +80,37 @@ class PosterValidationSecurityTests(SimpleTestCase):
         response = MagicMock(status_code=200)
         response.__enter__.return_value = response
         with patch("core.http_security.get_with_validated_redirects", return_value=response) as get:
-            self.assertTrue(_validate_url("https://example.com/poster"))
-            self.assertTrue(_validate_url("https://example.com/poster"))
-            get.assert_called_once_with("https://example.com/poster", timeout=4, method="HEAD", allow_private=True)
+            self.assertTrue(_validate_image_url("https://example.com/poster"))
+            self.assertTrue(_validate_image_url("https://example.com/poster"))
+            from core.utils import ACCEPT_IMAGE, dispatcharr_http_headers
+
+            expected_headers = dispatcharr_http_headers(
+                content_type=None, accept=ACCEPT_IMAGE,
+            )
+            get.assert_called_once_with(
+                "https://example.com/poster",
+                timeout=4,
+                method="HEAD",
+                allow_private=True,
+                headers=expected_headers,
+            )
             response.__exit__.assert_called_once()
 
     def test_head_405_uses_safe_ranged_get(self):
+        from core.utils import ACCEPT_IMAGE, dispatcharr_http_headers
+
         head, get_response = MagicMock(status_code=405), MagicMock(status_code=200)
         head.__enter__.return_value = head
         get_response.__enter__.return_value = get_response
         with patch("core.http_security.get_with_validated_redirects", side_effect=[head, get_response]) as fetch:
-            self.assertTrue(_validate_url("https://example.com/poster"))
+            self.assertTrue(_validate_image_url("https://example.com/poster"))
             self.assertEqual(fetch.call_count, 2)
+            expected_headers = {
+                **dispatcharr_http_headers(content_type=None, accept=ACCEPT_IMAGE),
+                "Range": "bytes=0-0",
+            }
             self.assertEqual(fetch.call_args.kwargs, {
-                "timeout": 4, "headers": {"Range": "bytes=0-0"},
+                "timeout": 4, "headers": expected_headers,
                 "stream": True, "allow_private": True,
             })
             head.__exit__.assert_called_once()
@@ -104,6 +121,6 @@ class PosterValidationSecurityTests(SimpleTestCase):
         response.__enter__.return_value = response
         response.__exit__.side_effect = lambda *args: response.close()
         with patch("requests.Session.head", return_value=response) as head:
-            self.assertTrue(_validate_url("http://192.168.1.1/poster"))
+            self.assertTrue(_validate_image_url("http://192.168.1.1/poster"))
             head.assert_called_once()
             response.close.assert_called_once()

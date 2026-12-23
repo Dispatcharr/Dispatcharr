@@ -180,7 +180,7 @@ class RunActionResponseNormalizationTests(SimpleTestCase):
         with patch("apps.plugins.loader.os.makedirs"), patch.object(pm, "get_plugin", return_value=lp), patch(
             "apps.plugins.loader.PluginConfig.objects.get", return_value=cfg
         ):
-            result = pm.run_action("my-plugin", "quick")
+            result = pm._run_action("my-plugin", "quick")
 
         self.assertEqual(result, {"status": "started", "task_id": "self-1"})
         instance.run.assert_called_once()

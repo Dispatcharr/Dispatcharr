@@ -25,7 +25,7 @@ class ChannelStatus:
 
     @staticmethod
     def _parse_cushion_remaining(metadata):
-        """Seconds of New Client Buffer runway left (experimental ingest), or None."""
+        """Seconds of New Client Buffer runway left (Advanced stream analysis), or None."""
         raw = metadata.get(ChannelMetadataField.CUSHION_REMAINING)
         if raw is None or raw == '':
             return None

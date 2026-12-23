@@ -9,8 +9,9 @@ import gevent
 import re
 from django.db import connection, close_old_connections
 from apps.proxy.config import TSConfig as Config
+from apps.proxy.ts_psi import find_ts_sync
 from apps.channels.models import Channel
-from core.utils import log_system_event
+from ..utils import log_system_event
 from .ingest_lag import (
     ADOPT_CUSHION_SECONDS,
     CLUSTER_GAP_SECONDS,
@@ -42,7 +43,7 @@ class StreamManager:
 
     # Distinct from a missing stream id (None), which can still time out once.
     _NO_BUFFERING_TIMEOUT_ERROR = object()
-    # Experimental ingest detection state. None means the feature is off, and
+    # Advanced stream analysis state. None means the feature is off, and
     # __init__ replaces it only when the setting is on.
     ingest_lag = None
     # VLC has no end-of-probe marker. Buffer its stream info and write the DB
@@ -84,7 +85,7 @@ class StreamManager:
         self.buffering = False
         self.buffering_timeout = ConfigHelper.buffering_timeout()
         self.buffering_speed = ConfigHelper.buffering_speed()
-        self.experimental_ingest_buffer = ConfigHelper.experimental_ingest_buffer()
+        self.advanced_stream_analysis = ConfigHelper.advanced_stream_analysis()
         self.buffering_start_time = None
         self._buffering_state_written_at = 0.0
         self._last_buffering_event_at = None
@@ -99,9 +100,9 @@ class StreamManager:
         self.buffering_timeout_error_stream_id = self._NO_BUFFERING_TIMEOUT_ERROR
         # Store worker_id for ownership checks
         self.worker_id = worker_id
-        # Tracker, timers, and the socket hook only when experimental detection
+        # Tracker, timers, and the socket hook only when advanced stream analysis
         # is on. The off path must not allocate or sample PTS.
-        if self.experimental_ingest_buffer:
+        if self.advanced_stream_analysis:
             self.new_client_behind_seconds = ConfigHelper.new_client_behind_seconds()
             self.cushion_trip_seconds = IngestLagTracker.cushion_trip_seconds(
                 self.new_client_behind_seconds
@@ -1528,14 +1529,19 @@ class StreamManager:
         after_gap = last is not None and (wall - last) >= CLUSTER_GAP_SECONDS
         armed_before = tracker.is_armed
         released_clock = False
+        # The buffer frames packets from the first byte received. A source that
+        # starts mid-packet or sends a text preamble stays off the real packet
+        # boundary, where payload bytes parse as clocks that never repeat.
+        skew = max(0, find_ts_sync(packet_data))
+        clock_data = packet_data[skew:] if skew else packet_data
         pid = tracker.locked_pid
         media_offset = None
         if pid is None:
-            media, kind, pid = sample_media_clock(packet_data)
+            media, kind, pid = sample_media_clock(clock_data)
         else:
             kind = tracker.locked_kind
             media, media_offset = last_clock_on_pid_with_offset(
-                packet_data, pid, kind
+                clock_data, pid, kind
             )
             # After a PTS jump the old PID may be gone. Relock onto whatever
             # clock this batch actually carries instead of sampling nothing
@@ -1543,7 +1549,7 @@ class StreamManager:
             if media is None and tracker.clock_loose:
                 former = pid
                 alt_media, alt_kind, alt_pid = sample_media_clock_for_relock(
-                    packet_data, former_pid=former
+                    clock_data, former_pid=former
                 )
                 if alt_media is not None:
                     if alt_pid != former or alt_kind != kind:
@@ -1574,6 +1580,8 @@ class StreamManager:
         # Hand this sample to the chunk buffer as the clock for the chunk it
         # lands in. It is already the locked clock, and already parsed.
         if self.buffer is not None:
+            if media_offset is not None:
+                media_offset += skew
             self.buffer.note_media_clock(
                 media,
                 append_len=len(packet_data),
@@ -1832,7 +1840,7 @@ class StreamManager:
         Shared by the FFmpeg stats path and MPEG-TS ingest detection.
         ``failover_async`` spawns the next-stream attempt so the reader
         greenlet is not blocked on URL switch work. ``empty_for`` is seconds
-        the New Client Buffer stayed empty before an experimental trip.
+        the New Client Buffer stayed empty before an advanced stream analysis trip.
         """
         switched_after_buffering_timeout = False
         was_buffering = self.buffering
@@ -1931,7 +1939,7 @@ class StreamManager:
             # discontinuity may have cleared it before this write.
             if not switched_after_buffering_timeout and self.buffering:
                 if not was_buffering:
-                    if self.experimental_ingest_buffer:
+                    if self.advanced_stream_analysis:
                         logger.debug(
                             f"Ingest cushion empty on channel {self.channel_id}"
                             " - buffering detected"
@@ -2078,9 +2086,9 @@ class StreamManager:
             actual_fps = None
             if ffmpeg_fps is not None and ffmpeg_speed is not None and ffmpeg_speed > 0:
                 actual_fps = ffmpeg_fps / ffmpeg_speed
-            # Experimental ingest detection owns buffering. Otherwise FFmpeg
+            # Advanced stream analysis owns buffering. Otherwise FFmpeg
             # speed= is still the signal, and its value is published.
-            publish_speed = None if self.experimental_ingest_buffer else ffmpeg_speed
+            publish_speed = None if self.advanced_stream_analysis else ffmpeg_speed
             if any(x is not None for x in [publish_speed, ffmpeg_fps, actual_fps, ffmpeg_output_bitrate]):
                 self._update_ffmpeg_stats_in_redis(
                     publish_speed, ffmpeg_fps, actual_fps, ffmpeg_output_bitrate
@@ -2112,10 +2120,10 @@ class StreamManager:
             logger.debug(f"FFmpeg stats for channel {self.channel_id}: - Speed: {ffmpeg_speed}x, FFmpeg FPS: {ffmpeg_fps}, "
                         f"Actual FPS: {actual_fps_str}, "
                         f"Output Bitrate: {ffmpeg_output_bitrate_str} kbps")
-            # Experimental ingest detection owns buffering. Otherwise FFmpeg
+            # Advanced stream analysis owns buffering. Otherwise FFmpeg
             # speed= is still the signal (including buffering-timeout failover,
             # stable-connection reset, and one-timeout retry spacing).
-            if not self.experimental_ingest_buffer:
+            if not self.advanced_stream_analysis:
                 if ffmpeg_speed is not None and ffmpeg_speed < self.buffering_speed:
                     self._update_buffering_state(
                         True, speed=ffmpeg_speed, failover_async=False
@@ -2553,7 +2561,7 @@ class StreamManager:
         self._clear_init_min_buffer_clock()
 
     def _clear_init_min_buffer_clock(self):
-        """Drop the shared experimental init max-wait anchor for this channel."""
+        """Drop the shared advanced stream analysis init max-wait anchor for this channel."""
         channel_id = getattr(self, "channel_id", None)
         redis_client = getattr(getattr(self, "buffer", None), "redis_client", None)
         if not channel_id or not redis_client:
@@ -2979,7 +2987,7 @@ class StreamManager:
             success = self.buffer.add_chunk(chunk)
             if (
                 success
-                and getattr(self, "experimental_ingest_buffer", False)
+                and getattr(self, "advanced_stream_analysis", False)
                 and not getattr(self, "_init_buffer_promoted", False)
                 and getattr(self.buffer, "index", 0) != index_before
             ):
@@ -3314,7 +3322,7 @@ class StreamManager:
 
                 # Get stream info including URL using the profile_id we already have
                 logger.info(f"Trying next stream ID {stream_id} with profile ID {profile_id} for channel {self.channel_id}")
-                stream_info = get_stream_info_for_switch(self.channel_id, stream_id)
+                stream_info = get_stream_info_for_switch(self.channel_id, stream_id, profile_id)
 
                 if 'error' in stream_info or not stream_info.get('url'):
                     logger.error(f"Error getting info for stream {stream_id} for channel {self.channel_id}: {stream_info.get('error', 'No URL')}")

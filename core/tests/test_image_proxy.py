@@ -8,6 +8,7 @@ from core.image_proxy import (
     serve_local_or_remote_image,
     sniff_image_content_type,
 )
+from core.utils import ACCEPT_IMAGE
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"fake-png-body"
 JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"fake-jpeg-body"
@@ -100,7 +101,10 @@ class ServeLocalOrRemoteImageTests(SimpleTestCase):
         self.assertEqual(args[0], "https://cdn.example.com/a.png")
         self.assertEqual(
             kwargs.get("headers"),
-            {"User-Agent": "Dispatcharr-Test/1.0"},
+            {
+                "User-Agent": "Dispatcharr-Test/1.0",
+                "Accept": ACCEPT_IMAGE,
+            },
         )
         self.assertTrue(kwargs.get("allow_private"))
         self.assertFalse(kwargs.get("allow_loopback"))

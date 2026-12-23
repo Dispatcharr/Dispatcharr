@@ -245,6 +245,7 @@ vi.mock('../../components/GuideRow', () => ({
     return (
       <div data-testid="guide-row">
         GuideRow for {channel?.name}
+        {data?.renderProgram?.(program, undefined, channel)}
         <button
           data-testid="guide-row-select"
           onClick={() => {
@@ -391,7 +392,7 @@ vi.mock('../../utils/notificationUtils.js', () => ({
 describe('Guide', () => {
   let mockChannelsState;
   let mockShowVideo;
-  let mockFetchRecordings;
+  let mockFetchGuideRecordings;
   let mockEnableLogoRendering;
   const now = dayjs('2024-01-15T12:00:00Z');
 
@@ -434,13 +435,13 @@ describe('Guide', () => {
     };
 
     mockShowVideo = vi.fn();
-    mockFetchRecordings = vi.fn().mockResolvedValue([]);
+    mockFetchGuideRecordings = vi.fn().mockResolvedValue([]);
     mockEnableLogoRendering = vi.fn();
 
     useChannelsStore.mockImplementation((selector) => {
       const state = {
         ...mockChannelsState,
-        fetchRecordings: mockFetchRecordings,
+        fetchGuideRecordings: mockFetchGuideRecordings,
       };
       return selector ? selector(state) : state;
     });
@@ -756,6 +757,149 @@ describe('Guide', () => {
       await waitFor(() => {
         expect(guideUtils.createRecording).toHaveBeenCalled();
       });
+    });
+
+    it('loads recordings after the guide data has loaded', async () => {
+      vi.useRealTimers();
+      let resolveChannels;
+      API.getChannelsSummary.mockReturnValue(
+        new Promise((resolve) => {
+          resolveChannels = resolve;
+        })
+      );
+
+      render(<Guide />);
+
+      await waitFor(() => expect(API.getChannelsSummary).toHaveBeenCalled());
+      expect(screen.getByText('Loading...')).toBeInTheDocument();
+      expect(mockFetchGuideRecordings).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveChannels(Object.values(mockChannelsState.channels));
+      });
+
+      await waitFor(() =>
+        expect(mockFetchGuideRecordings).toHaveBeenCalledTimes(1)
+      );
+      expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+    });
+
+    it('does not keep the guide loading while recordings are still loading', async () => {
+      vi.useRealTimers();
+      mockFetchGuideRecordings.mockReturnValue(new Promise(() => {}));
+
+      render(<Guide />);
+
+      await waitFor(() =>
+        expect(mockFetchGuideRecordings).toHaveBeenCalledTimes(1)
+      );
+      await waitFor(() =>
+        expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+      );
+      expect(
+        (await screen.findAllByText('Test Program 1')).length
+      ).toBeGreaterThan(0);
+    });
+
+    it('does not load recordings for a user who cannot view DVR', async () => {
+      vi.useRealTimers();
+      useAuthStore.mockImplementation((selector) => {
+        const state = {
+          user: {
+            id: 2,
+            user_level: USER_LEVELS.STANDARD,
+            custom_properties: { dvr_access: 'none' },
+          },
+        };
+        return selector ? selector(state) : state;
+      });
+
+      render(<Guide />);
+
+      await screen.findAllByText('Test Program 1');
+      await waitFor(() =>
+        expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+      );
+      expect(mockFetchGuideRecordings).not.toHaveBeenCalled();
+    });
+
+    it('does not reload recordings when a search reloads the guide', async () => {
+      vi.useRealTimers();
+      render(<Guide />);
+
+      await waitFor(() =>
+        expect(mockFetchGuideRecordings).toHaveBeenCalledTimes(1)
+      );
+      const channelRequests = API.getChannelsSummary.mock.calls.length;
+
+      fireEvent.change(screen.getByPlaceholderText('Search channels...'), {
+        target: { value: 'Test' },
+      });
+
+      await waitFor(() =>
+        expect(API.getChannelsSummary.mock.calls.length).toBeGreaterThan(
+          channelRequests
+        )
+      );
+      await waitFor(() =>
+        expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+      );
+      expect(mockFetchGuideRecordings).toHaveBeenCalledTimes(1);
+    });
+
+    it('loads recordings for a standard user who can view DVR', async () => {
+      vi.useRealTimers();
+      useAuthStore.mockImplementation((selector) => {
+        const state = {
+          user: {
+            id: 3,
+            user_level: USER_LEVELS.STANDARD,
+            custom_properties: { dvr_access: 'view' },
+          },
+        };
+        return selector ? selector(state) : state;
+      });
+
+      render(<Guide />);
+
+      await waitFor(() =>
+        expect(mockFetchGuideRecordings).toHaveBeenCalledTimes(1)
+      );
+    });
+
+    it('marks only the channel that will record a shared listing', async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2024-01-15T12:00:00Z'));
+      const slot = {
+        start_time: '2024-01-15T12:00:00Z',
+        end_time: '2024-01-15T13:00:00Z',
+      };
+      // Both mocked rows render the same program.
+      mockChannelsState.recordings = [
+        {
+          id: 9,
+          channel: 'channel-2',
+          ...slot,
+          custom_properties: {
+            status: 'scheduled',
+            program: { id: 'prog-1', title: 'Test Program 1', ...slot },
+          },
+        },
+      ];
+
+      render(<Guide />);
+
+      const rows = await screen.findAllByTestId('guide-row');
+      const hasDot = (row) =>
+        Array.from(row.querySelectorAll('[role="img"]')).some(
+          (el) =>
+            el.getAttribute('aria-label') === 'Set to record' &&
+            el.style.backgroundColor === 'red' &&
+            el.style.borderRadius === '50%'
+        );
+      await waitFor(() => expect(hasDot(rows[1])).toBe(true));
+      expect(hasDot(rows[0])).toBe(false);
     });
 
     it('uses selected channel for recordOne instead of tvg_id fallback', async () => {
@@ -1193,6 +1337,32 @@ describe('Guide', () => {
       expect(modal).toHaveTextContent('Searched Program');
       expect(modal).not.toHaveAttribute('data-channel-uuid');
       expect(screen.getByText('Record')).toBeInTheDocument();
+    });
+
+    it('keeps the hidden search props unchanged on a clock tick', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      // A new object per call, so the minute tick changes the guide clock.
+      dateTimeUtils.getNow.mockImplementation(() => dayjs(now));
+
+      render(<Guide />);
+      await screen.findAllByTestId('guide-row');
+      fireEvent.click(screen.getByText('Programs'));
+      await screen.findByTestId('program-search-panel');
+      fireEvent.click(screen.getByText('Channels'));
+
+      const panel = vi.mocked(ProgramSearchPanel);
+      const before = panel.mock.lastCall[0];
+      const renders = panel.mock.calls.length;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60000);
+      });
+
+      expect(panel.mock.calls.length).toBeGreaterThan(renders);
+      const after = panel.mock.lastCall[0];
+      Object.keys(after).forEach((key) => {
+        expect(after[key], key).toBe(before[key]);
+      });
     });
 
     it('passes the guide clock only while Programs is shown', async () => {

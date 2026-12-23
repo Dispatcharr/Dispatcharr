@@ -15,7 +15,8 @@ import {
   Text,
 } from '@mantine/core';
 import { SquareMinus, SquarePen, SquarePlus } from 'lucide-react';
-import { CustomTable, useTable } from './CustomTable';
+import { CustomTable } from './CustomTable';
+import { useTable } from './CustomTable/useTable';
 import './table.css';
 
 const TABLE_WIDTH = 360;

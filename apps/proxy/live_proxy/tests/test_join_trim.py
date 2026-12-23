@@ -44,7 +44,7 @@ from apps.proxy.live_proxy.ts_clock import (
 
 
 CHANNEL_ID = "cccccccc-dddd-eeee-ffff-000000000001"
-SETTING = "apps.proxy.live_proxy.input.buffer.ConfigHelper.experimental_ingest_buffer"
+SETTING = "apps.proxy.live_proxy.input.buffer.ConfigHelper.advanced_stream_analysis"
 
 
 class JoinTrimHelperTests(SimpleTestCase):

@@ -113,3 +113,14 @@ class UpdateChannelMembershipAuthTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.other_membership.refresh_from_db()
         self.assertTrue(self.other_membership.enabled)
+
+    def test_owner_cannot_modify_channel_above_user_level(self):
+        self.channel.user_level = User.UserLevel.ADMIN
+        self.channel.save(update_fields=["user_level"])
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.patch(
+            self._url(self.owner_profile.id), {"enabled": True}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.owner_membership.refresh_from_db()
+        self.assertFalse(self.owner_membership.enabled)

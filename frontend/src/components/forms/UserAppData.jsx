@@ -17,7 +17,8 @@ import { Eye, SquareMinus } from 'lucide-react';
 import API from '../../api';
 import ConfirmationDialog from '../ConfirmationDialog';
 import useWarningsStore from '../../store/warnings';
-import { CustomTable, useTable } from '../tables/CustomTable';
+import { CustomTable } from '../tables/CustomTable';
+import { useTable } from '../tables/CustomTable/useTable';
 import '../tables/table.css';
 
 const CLEAR_APP_DATA_KEY = 'clear-app-data';

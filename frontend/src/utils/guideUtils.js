@@ -12,6 +12,7 @@ import {
   getNowMs,
   roundToNearest,
 } from './dateTimeUtils.js';
+import { hasGuideIndicator } from './guideRecordingFilter.js';
 import API from '../api.js';
 
 export const PROGRAM_HEIGHT = 90;
@@ -293,25 +294,131 @@ export const mapChannelsById = (guideChannels) => {
   return map;
 };
 
-const _terminalStatuses = new Set([
-  'stopped',
-  'completed',
-  'interrupted',
-  'failed',
-]);
+// The end time is the one the user chose by extending the recording or by
+// moving its end later. It stops applying once something else, such as a
+// change to the padding settings, moves the end again.
+const hasExtendedEnd = (recording, recordedEnd) => {
+  const extendedEnd = recording.custom_properties?.extended_end_time;
+  return (
+    extendedEnd != null &&
+    Math.abs(convertToMs(extendedEnd) - recordedEnd) < 1000
+  );
+};
 
-export const mapRecordingsByProgramId = (recordings) => {
+// A recording's full window (recordedStart to recordedEnd), and the stretch of
+// it that is there for its program (start to end). The second has pre and post
+// recording padding trimmed off, unless the recording has been edited to a time
+// that no longer includes that program. An extended end is kept, because that
+// extra time is meant to be recorded.
+const recordingSlot = (recording) => {
+  const recordedStart = convertToMs(recording.start_time);
+  const recordedEnd = convertToMs(recording.end_time);
+  let start = recordedStart;
+  let end = recordedEnd;
+  const program = recording.custom_properties?.program;
+  if (program?.start_time && program?.end_time) {
+    const trimmedStart = Math.max(start, convertToMs(program.start_time));
+    const trimmedEnd = hasExtendedEnd(recording, recordedEnd)
+      ? end
+      : Math.min(end, convertToMs(program.end_time));
+    if (trimmedEnd > trimmedStart) {
+      start = trimmedStart;
+      end = trimmedEnd;
+    }
+  }
+  return { recording, start, end, recordedStart, recordedEnd };
+};
+
+// Recordings that get an indicator, grouped by the channel that records them.
+export const mapRecordingsByChannel = (recordings) => {
   const map = new Map();
   (recordings || []).forEach((recording) => {
-    const programId = recording?.custom_properties?.program?.id;
-    const status = recording?.custom_properties?.status;
-    // Only show indicator for pending/active recordings, not terminal ones
-    if (programId != null && !_terminalStatuses.has(status)) {
-      map.set(programId, recording);
-    }
+    if (!hasGuideIndicator(recording)) return;
+    const channelId = String(recording.channel);
+    const slots = map.get(channelId);
+    if (slots) slots.push(recordingSlot(recording));
+    else map.set(channelId, [recordingSlot(recording)]);
   });
+  // Shortest first, so on a tie a one-off recording wins over a longer block.
+  map.forEach((slots) =>
+    slots.sort((a, b) => a.end - a.start - (b.end - b.start))
+  );
   return map;
 };
+
+// A partial overlap shorter than this gets no indicator.
+const MIN_PARTIAL_OVERLAP_MS = 2 * 60 * 1000;
+// Missing this much or less still counts as the whole program.
+const FULL_COVERAGE_TOLERANCE_MS = 1000;
+
+// How much of this program the recordings on this channel will record.
+// Returns null when nothing worth marking overlaps it. Otherwise returns the
+// recording that covers the most of it, the covered fraction of the program,
+// and whether that coverage is partial. Padding alone never marks a program,
+// but it counts towards covering one that is marked, so a listing that moves a
+// few minutes can still be covered in full. Several recordings are combined.
+export const getProgramRecordingCoverage = (
+  recordingsByChannel,
+  channelId,
+  program
+) => {
+  const slots = recordingsByChannel.get(String(channelId));
+  if (!slots) return null;
+  const startMs = program.startMs ?? convertToMs(program.start_time);
+  const endMs = program.endMs ?? convertToMs(program.end_time);
+  const duration = endMs - startMs;
+  if (!(duration > 0)) return null;
+
+  // A program shorter than the minimum has to be covered in full.
+  const minOverlap = Math.min(
+    MIN_PARTIAL_OVERLAP_MS,
+    duration - FULL_COVERAGE_TOLERANCE_MS
+  );
+  const overlaps = [];
+  let recording = null;
+  let bestOverlap = 0;
+  for (const slot of slots) {
+    const overlap = Math.min(slot.end, endMs) - Math.max(slot.start, startMs);
+    if (overlap <= 0 || overlap < minOverlap) continue;
+    overlaps.push([
+      Math.max(slot.recordedStart, startMs),
+      Math.min(slot.recordedEnd, endMs),
+    ]);
+    if (overlap > bestOverlap) {
+      bestOverlap = overlap;
+      recording = slot.recording;
+    }
+  }
+  if (!overlaps.length) return null;
+
+  let covered = 0;
+  if (overlaps.length === 1) {
+    covered = overlaps[0][1] - overlaps[0][0];
+  } else {
+    overlaps.sort((a, b) => a[0] - b[0]);
+    let [from, to] = overlaps[0];
+    for (let i = 1; i < overlaps.length; i++) {
+      const [nextFrom, nextTo] = overlaps[i];
+      if (nextFrom > to) {
+        covered += to - from;
+        from = nextFrom;
+        to = nextTo;
+      } else if (nextTo > to) {
+        to = nextTo;
+      }
+    }
+    covered += to - from;
+  }
+
+  const partial = covered < duration - FULL_COVERAGE_TOLERANCE_MS;
+  return { recording, coverage: partial ? covered / duration : 1, partial };
+};
+
+// The recording on this channel that will record this program, in full or in
+// part, or null.
+export const getProgramRecording = (recordingsByChannel, channelId, program) =>
+  getProgramRecordingCoverage(recordingsByChannel, channelId, program)
+    ?.recording ?? null;
 
 export const formatTime = (time, dateFormat) => {
   const today = startOfDay(getNow());

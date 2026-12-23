@@ -20,7 +20,7 @@ from django.core.cache import cache
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from core.utils import dispatcharr_http_headers
+from core.utils import ACCEPT_JSON, dispatcharr_http_headers
 
 logger = logging.getLogger(__name__)
 
@@ -559,6 +559,9 @@ def sd_obtain_token(source, username=None, password=None, *, timeout=30):
     )
 
 
+_CONTENT_TYPE_UNSET = object()
+
+
 def sd_authorized_request(
     method,
     url,
@@ -568,11 +571,15 @@ def sd_authorized_request(
     username=None,
     password=None,
     timeout=30,
-    content_type='application/json',
+    content_type=_CONTENT_TYPE_UNSET,
+    accept=ACCEPT_JSON,
     **kwargs,
 ):
     """
     Perform an authenticated Schedules Direct HTTP request.
+
+    GET/HEAD omit Content-Type by default (bodyless). Other methods default to
+    application/json. Pass content_type=None or a type explicitly to override.
 
     On HTTP 401/403 (SD documents TOKEN_EXPIRED as 403 + code 4006), clears the
     Redis token cache, obtains a fresh token, and retries the request once.
@@ -585,6 +592,10 @@ def sd_authorized_request(
     Returns ``(response, token)`` where ``token`` may have been refreshed.
     """
     method_upper = (method or 'GET').upper()
+    if content_type is _CONTENT_TYPE_UNSET:
+        content_type = (
+            None if method_upper in ('GET', 'HEAD') else 'application/json'
+        )
     http_fn = {
         'GET': requests.get,
         'POST': requests.post,
@@ -599,6 +610,7 @@ def sd_authorized_request(
             source,
             token=current_token,
             content_type=content_type,
+            accept=accept,
         )
         if http_fn is not None:
             return http_fn(url, headers=headers, timeout=timeout, **kwargs)
@@ -652,7 +664,13 @@ def sd_next_midnight_utc():
     )
 
 
-def sd_headers_for_source(source, *, token=None, content_type='application/json'):
+def sd_headers_for_source(
+    source,
+    *,
+    token=None,
+    content_type='application/json',
+    accept=ACCEPT_JSON,
+):
     """
     Build outbound headers for Schedules Direct requests for this source.
 
@@ -664,6 +682,7 @@ def sd_headers_for_source(source, *, token=None, content_type='application/json'
     return dispatcharr_http_headers(
         token=token,
         content_type=content_type,
+        accept=accept,
         route_to=route_to,
     )
 

@@ -295,30 +295,48 @@ class DispatcharrUserAgentTests(TestCase):
 
     @patch('version.__version__', '1.2.3')
     def test_dispatcharr_http_headers_with_token(self):
-        from core.utils import dispatcharr_http_headers
+        from core.utils import ACCEPT_JSON, dispatcharr_http_headers
         headers = dispatcharr_http_headers(token='tok123')
         self.assertEqual(headers, {
             'User-Agent': 'Dispatcharr/1.2.3',
             'Content-Type': 'application/json',
+            'Accept': ACCEPT_JSON,
             'token': 'tok123',
         })
 
     @patch('version.__version__', '1.2.3')
     def test_dispatcharr_http_headers_without_content_type(self):
-        from core.utils import dispatcharr_http_headers
+        from core.utils import ACCEPT_JSON, dispatcharr_http_headers
         self.assertEqual(
             dispatcharr_http_headers(content_type=None),
-            {'User-Agent': 'Dispatcharr/1.2.3'},
+            {
+                'User-Agent': 'Dispatcharr/1.2.3',
+                'Accept': ACCEPT_JSON,
+            },
         )
 
     @patch('version.__version__', '1.2.3')
     def test_dispatcharr_http_headers_with_route_to(self):
-        from core.utils import dispatcharr_http_headers
+        from core.utils import ACCEPT_JSON, dispatcharr_http_headers
         headers = dispatcharr_http_headers(content_type=None, route_to='debug')
         self.assertEqual(headers, {
             'User-Agent': 'Dispatcharr/1.2.3',
+            'Accept': ACCEPT_JSON,
             'RouteTo': 'debug',
         })
+
+    @patch('version.__version__', '1.2.3')
+    def test_dispatcharr_http_headers_image_accept(self):
+        from core.utils import ACCEPT_IMAGE, dispatcharr_http_headers
+        headers = dispatcharr_http_headers(
+            content_type=None,
+            accept=ACCEPT_IMAGE,
+        )
+        self.assertEqual(headers, {
+            'User-Agent': 'Dispatcharr/1.2.3',
+            'Accept': ACCEPT_IMAGE,
+        })
+        self.assertNotIn('Content-Type', headers)
 
 
 class DefaultUserAgentCacheTests(TestCase):

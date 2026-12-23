@@ -55,7 +55,7 @@ class BaseConfig:
             return {
                 "buffering_timeout": 15,
                 "buffering_speed": 1.0,
-                "experimental_ingest_buffer": True,
+                "advanced_stream_analysis": True,
                 "redis_chunk_ttl": 60,
                 "channel_shutdown_delay": 0,
                 "channel_init_grace_period": 60,
@@ -107,7 +107,7 @@ class TSConfig(BaseConfig):
     INITIAL_BEHIND_CHUNKS = 4  # How many chunks behind to start a client (4 chunks = ~1MB)
     CHUNK_BATCH_SIZE = 5       # How many chunks to fetch in one batch
     NEW_CLIENT_BEHIND_SECONDS = 6  # Start new clients this many seconds behind live (0 = start at live)
-    # Experimental init: wait for at least this much stream time before promoting.
+    # Advanced stream analysis init: wait for at least this much stream time before promoting.
     INIT_MIN_BUFFER_SECONDS = 2
     # After min is met, wait this long (wall clock) for the full New Client Buffer.
     INIT_BUFFER_MAX_WAIT_SECONDS = 3
@@ -170,10 +170,10 @@ class TSConfig(BaseConfig):
         return settings.get("buffering_speed", 1.0)
 
     @classmethod
-    def get_experimental_ingest_buffer(cls):
-        """Use MPEG-TS ingest buffer detection instead of FFmpeg speed."""
+    def get_advanced_stream_analysis(cls):
+        """Use MPEG-TS stream analysis instead of FFmpeg speed."""
         settings = cls.get_proxy_settings()
-        return bool(settings.get("experimental_ingest_buffer", True))
+        return bool(settings.get("advanced_stream_analysis", True))
 
     @classmethod
     def get_channel_init_grace_period(cls):
@@ -189,7 +189,7 @@ class TSConfig(BaseConfig):
 
     @classmethod
     def get_init_min_buffer_seconds(cls):
-        """Minimum stream-time seconds before experimental channel init may promote."""
+        """Minimum stream-time seconds before advanced stream analysis channel init may promote."""
         settings = cls.get_proxy_settings()
         return settings.get("init_min_buffer_seconds", cls.INIT_MIN_BUFFER_SECONDS)
 

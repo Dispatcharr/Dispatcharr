@@ -38,7 +38,8 @@ can replace a trickle prebuffer for the stream stat.
 A gapless join does not arm when the open cluster hits five seconds. That
 roll only keeps the rate window bounded. The join ends on a real quiet, or
 once a two-second ratio sits near realtime (the provider has finished
-catching up), or at a two-minute fallback if the ratio never settles.
+catching up), or once ten seconds of delivery have averaged under realtime
+(the source cannot keep up), or at a two-minute fallback.
 """
 
 from bisect import bisect_left, bisect_right
@@ -65,8 +66,12 @@ JOIN_STABLE_WINDOW_SECONDS = 2.0
 # a head-start buffer and not stalled.
 JOIN_STABLE_SPEED_MIN = 0.95
 JOIN_STABLE_SPEED_MAX = 1.10
-# If a gapless join never settles (slow link, odd clock), arm anyway so
-# debt can run. Long enough for a multi-tens-of-seconds catch-up.
+# Below the band the join is judged on this longer window. Dips between a
+# provider's batches are short and a head start lifts the average, while a
+# source that cannot keep up stays under realtime for all of it.
+JOIN_SLOW_WINDOW_SECONDS = 10.0
+# If a gapless join never settles (still running fast, odd clock), arm anyway
+# so debt can run. Long enough for a multi-tens-of-seconds catch-up.
 JOIN_ARM_FALLBACK_SECONDS = 120.0
 # Single-sample clusters wait this many gaps before settling (first 8KB guard).
 SINGLE_SAMPLE_GAP_MULTIPLIER = 2
@@ -350,36 +355,40 @@ class IngestLagTracker:
             return None
         return max(0.0, float(wall) - self._first_wall)
 
-    def _recent_join_ratio(self):
-        """Raw Δmedia/Δwall over the recent join window, or None.
+    def _recent_join_ratio(self, window_seconds):
+        """Raw Δmedia/Δwall over a recent join window, with its origin sample.
 
-        Ignores the badge window's idle stretch toward 1.0x. A catch-up dump
-        has to stay visibly fast until it is actually over.
+        Returns ``(None, None)`` when there is not enough to measure. Ignores
+        the badge window's idle stretch toward 1.0x. A catch-up dump has to
+        stay visibly fast until it is actually over.
         """
         samples = self._samples
         count = len(samples)
         if count < 2:
-            return None
+            return None, None
         last_wall, last_media = samples[count - 1]
-        cutoff = last_wall - JOIN_STABLE_WINDOW_SECONDS
+        cutoff = last_wall - window_seconds
         first_index = bisect_right(samples, cutoff, hi=count, key=_sample_wall) - 1
         if first_index < 0:
             first_index = 0
         first_wall, first_media = samples[first_index]
         wall_delta = last_wall - first_wall
         if wall_delta < 1.0:
-            return None
+            return None, None
         media_delta = wrap_delta_seconds(last_media, first_media)
         if media_delta < 0:
-            return None
-        return media_delta / wall_delta
+            return None, None
+        return media_delta / wall_delta, samples[first_index]
 
     def _try_arm_join(self, wall):
-        """Arm a gapless join once it looks live, or at the fallback cutoff.
+        """Arm a gapless join once it looks live, proves slow, or times out.
 
         Quiet joins still arm through ``_close_open`` (gap or settle). This
-        path is for a socket that never goes quiet: wait out the head-start
-        download, then arm when the recent ratio is near realtime.
+        path is for a socket that never goes quiet. Above the band the provider
+        is still sending its head start, so wait. In the band, arm. Below it,
+        arm only when ``JOIN_SLOW_WINDOW_SECONDS`` also averaged below it, and
+        count debt from the start of that window so the shortfall already seen
+        is not forgiven.
         """
         if self._armed or self._open is None or self._first_wall is None:
             return False
@@ -389,12 +398,19 @@ class IngestLagTracker:
             return self._armed
         if elapsed < JOIN_STABLE_MIN_SECONDS:
             return False
-        ratio = self._recent_join_ratio()
-        if ratio is None:
+        ratio, _origin = self._recent_join_ratio(JOIN_STABLE_WINDOW_SECONDS)
+        if ratio is None or ratio > JOIN_STABLE_SPEED_MAX:
             return False
-        if ratio < JOIN_STABLE_SPEED_MIN or ratio > JOIN_STABLE_SPEED_MAX:
+        if ratio >= JOIN_STABLE_SPEED_MIN:
+            self._close_open()
+            return self._armed
+        if elapsed < JOIN_SLOW_WINDOW_SECONDS:
+            return False
+        ratio, origin = self._recent_join_ratio(JOIN_SLOW_WINDOW_SECONDS)
+        if ratio is None or ratio >= JOIN_STABLE_SPEED_MIN:
             return False
         self._close_open()
+        self._debt_anchor_wall, self._debt_anchor_media = origin
         return self._armed
 
     def settle(self, now):

@@ -7,6 +7,7 @@ from django.test import RequestFactory, SimpleTestCase
 
 from apps.channels.models import Channel
 from apps.proxy.live_proxy.url_utils import validate_stream_url
+from core.utils import ACCEPT_HLS, ACCEPT_MPEGTS
 
 
 class ValidateStreamUrlTests(SimpleTestCase):
@@ -15,8 +16,24 @@ class ValidateStreamUrlTests(SimpleTestCase):
             session.return_value.head.return_value.status_code = 200
             validate_stream_url('http://example.com/stream', 'Player/{rand}')
         session.return_value.headers.update.assert_called_once_with({
-            'User-Agent': 'Player/0123456789abcdef', 'Connection': 'close',
+            'User-Agent': 'Player/0123456789abcdef',
+            'Accept': ACCEPT_MPEGTS,
+            'Connection': 'close',
         })
+
+    def test_accept_matches_url_shape(self):
+        cases = [
+            ('http://example.com/live/1.ts', ACCEPT_MPEGTS),
+            ('http://example.com/live/1', ACCEPT_MPEGTS),
+            ('http://example.com/live/index.m3u8', ACCEPT_HLS),
+            ('http://example.com/live/index.m3u8?token=abc', ACCEPT_HLS),
+        ]
+        for url, expected in cases:
+            with self.subTest(url=url), patch('apps.proxy.live_proxy.url_utils.requests.Session') as session:
+                session.return_value.head.return_value.status_code = 200
+                validate_stream_url(url, 'Player/1.0')
+                sent = session.return_value.headers.update.call_args.args[0]
+                self.assertEqual(sent['Accept'], expected)
 
 
 class StreamTsRedirectValidationTests(SimpleTestCase):
