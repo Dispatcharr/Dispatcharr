@@ -1282,6 +1282,18 @@ export default class API {
     }
   }
 
+  static async refreshStreamStats(streamId) {
+    try {
+      return await request(
+        `${host}/api/channels/streams/${streamId}/refresh-stats/`,
+        { method: 'POST' }
+      );
+    } catch (e) {
+      errorNotification('Failed to refresh stream info', e, { rethrow: false });
+      return null;
+    }
+  }
+
   static async queryStreams(params) {
     try {
       const response = await request(
