@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Eye,
   GripHorizontal,
+  RefreshCw,
   SquareMinus,
 } from 'lucide-react';
 import {
@@ -64,6 +65,7 @@ import {
   formatStatKey,
   formatStatValue,
   getChannelStreamStats,
+  refreshStreamStats,
   reorderChannelStreams,
 } from '../../utils/tables/ChannelTableStreamsUtils.js';
 import AudioStreamBadge from '../AudioStreamBadge.jsx';
@@ -242,8 +244,11 @@ const StreamInfoCell = React.memo(
     expandedAdvancedStatsRef,
     toggleAdvancedStats,
     handleWatchStream,
+    handleRefreshStreamInfo,
+    canRefreshStreamInfo,
   }) => {
     const [, forceUpdate] = useState(0);
+    const [isRefreshing, setIsRefreshing] = useState(false);
     const isExpanded = expandedAdvancedStatsRef.current.has(stream.id);
 
     const categorizedStats = useMemo(
@@ -262,6 +267,15 @@ const StreamInfoCell = React.memo(
       toggleAdvancedStats(stream.id);
       forceUpdate((n) => n + 1);
     }, [stream.id, toggleAdvancedStats]);
+
+    const onRefreshStreamInfo = async () => {
+      setIsRefreshing(true);
+      try {
+        await handleRefreshStreamInfo(stream.id);
+      } finally {
+        setIsRefreshing(false);
+      }
+    };
 
     return (
       <Box>
@@ -319,6 +333,20 @@ const StreamInfoCell = React.memo(
               <Eye size={16} />
             </ActionIcon>
           </Tooltip>
+          {canRefreshStreamInfo && (
+            <Tooltip label="Refresh Stream Info">
+              <ActionIcon
+                size="xs"
+                color="blue"
+                variant="transparent"
+                aria-label="Refresh Stream Info"
+                loading={isRefreshing}
+                onClick={onRefreshStreamInfo}
+              >
+                <RefreshCw size={14} />
+              </ActionIcon>
+            </Tooltip>
+          )}
         </Group>
 
         {/* Basic Stream Stats (always shown) */}
@@ -515,6 +543,17 @@ const ChannelStreams = ({ channel }) => {
     [patchChannelStreamStats]
   );
 
+  // Manual refresh: probes the stream on the server, then updates the row.
+  const handleRefreshStreamInfo = useCallback(
+    async (streamId) => {
+      const update = await refreshStreamStats(streamId);
+      if (update) {
+        patchChannelStreamStats(channelRef.current.id, [update]);
+      }
+    },
+    [patchChannelStreamStats]
+  );
+
   // Refresh once when the row is expanded.
   useEffect(() => {
     refreshStats();
@@ -611,6 +650,8 @@ const ChannelStreams = ({ channel }) => {
               expandedAdvancedStatsRef={expandedAdvancedStatsRef}
               toggleAdvancedStats={toggleAdvancedStats}
               handleWatchStream={handleWatchStream}
+              handleRefreshStreamInfo={handleRefreshStreamInfo}
+              canRefreshStreamInfo={authUser.user_level == USER_LEVELS.ADMIN}
             />
           );
         },
@@ -638,6 +679,7 @@ const ChannelStreams = ({ channel }) => {
       authUser.user_level,
       toggleAdvancedStats,
       handleWatchStream,
+      handleRefreshStreamInfo,
     ]
   );
 
