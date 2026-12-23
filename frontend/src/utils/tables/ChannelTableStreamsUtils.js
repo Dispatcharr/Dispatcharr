@@ -110,6 +110,9 @@ export const formatStatKey = (key) => {
 export const getChannelStreamStats = (channelId, since, ids) => {
   return API.getChannelStreamStats(channelId, since, ids);
 };
+export const refreshStreamStats = (streamId) => {
+  return API.refreshStreamStats(streamId);
+};
 export const reorderChannelStreams = (channelId, streamIds) => {
   return API.reorderChannelStreams(channelId, streamIds);
 };
