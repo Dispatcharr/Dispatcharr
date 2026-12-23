@@ -29,6 +29,7 @@ import {
   SquareMinus,
   SquarePen,
   RefreshCcw,
+  Film,
   RotateCcw,
   SquarePlus,
   Filter,
@@ -55,7 +56,8 @@ import {
   getStatusColor,
   getStatusContent,
   formatStatusText,
-  refreshPlaylist,
+  refreshLivePlaylist,
+  refreshVODContent,
   updatePlaylist,
 } from '../../utils/tables/M3UsTableUtils.js';
 import {
@@ -84,6 +86,7 @@ const RowActions = ({
   handleDeletePlaylist,
   row,
   handleRefreshPlaylist,
+  handleRefreshVOD,
 }) => {
   const iconSize =
     tableSize == 'default' ? 'sm' : tableSize == 'compact' ? 'xs' : 'md';
@@ -108,15 +111,30 @@ const RowActions = ({
       >
         <SquareMinus size={tableSize === 'compact' ? 16 : 18} />
       </ActionIcon>
-      <ActionIcon
-        variant="transparent"
-        size={iconSize}
-        color="blue.5"
-        onClick={() => handleRefreshPlaylist(row.original.id)}
-        disabled={!row.original.is_active}
-      >
-        <RefreshCcw size={tableSize === 'compact' ? 16 : 18} />
-      </ActionIcon>
+      <Tooltip label="Refresh Live TV">
+        <ActionIcon
+          variant="transparent"
+          size={iconSize}
+          color="blue.5"
+          onClick={() => handleRefreshPlaylist(row.original.id)}
+          disabled={!row.original.is_active}
+        >
+          <RefreshCcw size={tableSize === 'compact' ? 16 : 18} />
+        </ActionIcon>
+      </Tooltip>
+      {row.original.account_type === 'XC' && (
+        <Tooltip label="Refresh VOD">
+          <ActionIcon
+            variant="transparent"
+            size={iconSize}
+            color="blue.5"
+            onClick={() => handleRefreshVOD(row.original.id)}
+            disabled={!row.original.is_active || !row.original.enable_vod}
+          >
+            <Film size={tableSize === 'compact' ? 16 : 18} />
+          </ActionIcon>
+        </Tooltip>
+      )}
     </>
   );
 };
@@ -238,7 +256,7 @@ const M3UTable = () => {
     });
 
     try {
-      await refreshPlaylist(id);
+      await refreshLivePlaylist(id);
       // No need to set again since WebSocket will update us once the task starts
     } catch {
       // If the API call fails, show an error state
@@ -248,6 +266,28 @@ const M3UTable = () => {
         account: id,
         type: 'm3u_refresh',
         error: 'Failed to start refresh task',
+        status: 'error',
+      });
+    }
+  };
+
+  const handleRefreshVOD = async (id) => {
+    setRefreshProgress(id, {
+      action: 'vod_refresh',
+      progress: 0,
+      account: id,
+      type: 'm3u_refresh',
+    });
+
+    try {
+      await refreshVODContent(id);
+    } catch {
+      setRefreshProgress(id, {
+        action: 'error',
+        progress: 0,
+        account: id,
+        type: 'm3u_refresh',
+        error: 'Failed to start VOD refresh task',
         status: 'error',
       });
     }
@@ -653,6 +693,7 @@ const M3UTable = () => {
             handleDeletePlaylist={handleDeletePlaylist}
             row={row}
             handleRefreshPlaylist={handleRefreshPlaylist}
+            handleRefreshVOD={handleRefreshVOD}
           />
         );
     }
