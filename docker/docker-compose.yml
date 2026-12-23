@@ -206,6 +206,9 @@ services:
     image: postgres:17
     container_name: dispatcharr_db
     restart: unless-stopped
+    # PostgreSQL parallel queries use POSIX shared memory in /dev/shm.
+    # Docker's default is 64MB, which can fail with "No space left on device".
+    shm_size: 256mb
     environment:
       - POSTGRES_DB=dispatcharr
       - POSTGRES_USER=dispatch

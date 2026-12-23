@@ -94,6 +94,23 @@ containers to resume normal operation.
 Manual refreshes remain available. Safe mode does not stop work already running
 or non-periodic refresh jobs queued before startup.
 
+### PostgreSQL shared memory (`No space left on device`)
+
+If the UI or logs show `could not resize shared memory segment` and
+`No space left on device`, the container `/dev/shm` is too small for
+PostgreSQL parallel queries. The failing resource is that shared memory
+filesystem. Disk space can still be free.
+
+Docker defaults `/dev/shm` to 64MB. Recreate the container with a larger
+limit:
+
+- `docker run`: add `--shm-size=256m`
+- Compose: set `shm_size: 256mb` on the service that runs PostgreSQL
+  (the Dispatcharr service in AIO, or the `db` service in modular mode)
+
+The official Compose files already set this. Existing containers keep the
+old limit until they are recreated.
+
 - **General help?** Visit [Dispatcharr Docs](https://dispatcharr.github.io/Dispatcharr-Docs/)
 - **Community support?** Join our [Discord](https://discord.gg/Sp45V5BcxU)
 
@@ -108,11 +125,13 @@ docker pull ghcr.io/dispatcharr/dispatcharr:latest
 docker run -d \
   -p 9191:9191 \
   --name dispatcharr \
+  --shm-size=256m \
   -v dispatcharr_data:/data \
   ghcr.io/dispatcharr/dispatcharr:latest
 ```
 
-> Customize ports and volumes to fit your setup.
+> Customize ports and volumes to fit your setup. `--shm-size=256m` gives
+> PostgreSQL enough `/dev/shm` for parallel queries. Docker's default is 64MB.
 
 First-time web setup is limited to local/private networks by default. If you are installing on a VPS or otherwise reaching the UI from a public IP, either create the admin with `docker exec <container> python manage.py createsuperuser`, or set `DISPATCHARR_SETUP_ALLOWED_IP` to your client IP (see comments in the compose files). The setup page also shows the IP Dispatcharr sees.
 
