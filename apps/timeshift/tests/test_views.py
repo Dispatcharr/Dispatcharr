@@ -13,7 +13,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from apps.timeshift import views
 from apps.timeshift.redis_keys import TimeshiftRedisKeys
 from apps.proxy.utils import check_user_stream_limits as _check_user_stream_limits
-from apps.proxy.utils import find_ts_sync as _find_ts_sync
+from apps.proxy.ts_psi import find_ts_sync as _find_ts_sync
 
 TEST_SESSION_ID = "testsession1"
 TEST_MEDIA_ID = "8_2026-06-08-17-00"

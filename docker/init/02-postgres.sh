@@ -3,6 +3,18 @@
 # Skip internal PostgreSQL setup in modular mode (using external database)
 if [[ "$DISPATCHARR_ENV" != "modular" ]]; then
 
+    # Docker defaults /dev/shm to 64MB. PostgreSQL POSIX DSM lives there, and
+    # parallel queries can fail with ENOSPC when that tmpfs is full.
+    warn_if_small_dev_shm() {
+        local shm_kb
+        shm_kb=$(df -k /dev/shm 2>/dev/null | awk 'NR==2 {print $2}')
+        if [ -n "$shm_kb" ] && [ "$shm_kb" -le 65536 ]; then
+            echo "WARNING: /dev/shm is ${shm_kb}K. Docker defaults this to 64MB, which is too small for PostgreSQL parallel queries."
+            echo "  Recreate the container with --shm-size=256m, or set shm_size: 256mb in docker-compose."
+        fi
+    }
+    warn_if_small_dev_shm
+
     # Record PUID:PGID in a sentinel file so subsequent startups can skip
     # the expensive recursive chown when ownership is already correct.
     write_ownership_sentinel() {

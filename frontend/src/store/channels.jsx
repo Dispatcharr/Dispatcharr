@@ -3,6 +3,7 @@ import api from '../api';
 import { showNotification } from '../utils/notificationUtils.js';
 import useUsersStore from './users';
 import { readStoredJSON, writeStoredJSON } from '../hooks/useBrowserStorage';
+import { hasGuideIndicator } from '../utils/guideRecordingFilter.js';
 
 const defaultProfiles = { 0: { id: '0', name: 'All', channels: new Set() } };
 const SELECTED_PROFILE_ID_KEY = 'channels-selected-profile-id';
@@ -16,6 +17,25 @@ const persistSelectedProfileId = (id) => {
 // Compared against client.connected_at (also in seconds) to distinguish connections
 // that were already active before the page loaded from ones that started after.
 const pageLoadTime = Date.now() / 1000;
+
+// Recording requests overlap (Guide, DVR page, websocket events) and can finish
+// out of order. A response is dropped once a newer full list has been applied.
+// The Guide's partial list never counts as newer, so it cannot cause a full
+// list that is still on its way to be dropped.
+let recordingsRequest = 0;
+let appliedFullRecordingsRequest = 0;
+let appliedGuideRecordingsRequest = 0;
+
+// The Guide list holds only recordings that get an indicator, so it replaces
+// those and keeps the rest of an already loaded list for the DVR page.
+const mergeGuideRecordings = (current, guideRecordings) => {
+  const ids = new Set(guideRecordings.map((r) => r.id));
+  const kept = current.filter((r) => !ids.has(r.id) && !hasGuideIndicator(r));
+  // Keep the same array when there is nothing to add or remove, so the guide
+  // does not re-render.
+  if (!guideRecordings.length && kept.length === current.length) return current;
+  return [...kept, ...guideRecordings];
+};
 
 // Returns true when a client connected after the page was loaded (genuinely new).
 // Falls back to true when connected_at is absent so we don't silently drop notifications.
@@ -630,10 +650,37 @@ const useChannelsStore = create((set, get) => ({
   },
 
   fetchRecordings: async () => {
+    const request = ++recordingsRequest;
     try {
-      set({ recordings: await api.getRecordings() });
+      const recordings = await api.getRecordings();
+      if (request < appliedFullRecordingsRequest) return;
+      appliedFullRecordingsRequest = request;
+      set({ recordings });
     } catch (error) {
       console.error('Failed to fetch recordings:', error);
+    }
+  },
+
+  fetchGuideRecordings: async () => {
+    const request = ++recordingsRequest;
+    try {
+      const guideRecordings = await api.getRecordings({ forGuide: true });
+      if (
+        request < appliedFullRecordingsRequest ||
+        request < appliedGuideRecordingsRequest
+      ) {
+        return;
+      }
+      appliedGuideRecordingsRequest = request;
+      set((state) => {
+        const recordings = mergeGuideRecordings(
+          state.recordings,
+          guideRecordings
+        );
+        return recordings === state.recordings ? state : { recordings };
+      });
+    } catch (error) {
+      console.error('Failed to fetch guide recordings:', error);
     }
   },
 

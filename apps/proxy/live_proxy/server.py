@@ -68,8 +68,9 @@ class ProxyServer:
         self.profile_managers = {}  # {channel_id: {profile_id: OutputProfileManager}}
         self.profile_buffers = {}   # {channel_id: {profile_id: StreamBuffer}}
         self._channel_names = {}
-        self._stopping_channels = set()  # channels with an active stop_channel call in progress
-        self._stopping_since = {}  # channel_id -> time.time() when stop_channel began
+        self._stopping_channels = set()  # channels with a claimed stop in progress
+        self._stopping_since = {}  # channel_id -> time.time() of the current stop claim
+        self._stop_claim_lock = threading.Lock()  # makes claim and release atomic
         self._local_stop_locks = {}
         self._channel_init_locks = {}  # short critical sections for setup claims
         self._channels_setting_up = set()  # same-worker in-progress setup claims
@@ -1729,6 +1730,29 @@ class ProxyServer:
             self._local_stop_locks[channel_id] = lock
         return lock
 
+    def claim_channel_stop(self, channel_id):
+        """Claim the stop for *channel_id* in this worker.
+
+        Returns None if a stop is already claimed. Otherwise returns the claim,
+        which is its start time and is needed to release it. A channel whose
+        stop is still running can only be claimed again after the stuck-stop
+        watchdog drops it (10 seconds or more later), so the two claims differ.
+        """
+        with self._stop_claim_lock:
+            if channel_id in self._stopping_channels:
+                return None
+            claim = time.time()
+            self._stopping_channels.add(channel_id)
+            self._stopping_since[channel_id] = claim
+            return claim
+
+    def release_channel_stop_claim(self, channel_id, claim):
+        """Release *claim*, unless the channel has since been claimed again."""
+        with self._stop_claim_lock:
+            if self._stopping_since.get(channel_id) == claim:
+                self._stopping_channels.discard(channel_id)
+                self._stopping_since.pop(channel_id, None)
+
     def _get_channel_init_lock(self, channel_id):
         """Per-channel gevent lock for short setup-claim critical sections."""
         lock = self._channel_init_locks.get(channel_id)
@@ -1828,8 +1852,7 @@ class ProxyServer:
                 f"Channel {channel_id} stop_channel stuck for {now - started:.0f}s "
                 f"- forcing local and Redis cleanup"
             )
-            self._stopping_channels.discard(channel_id)
-            self._stopping_since.pop(channel_id, None)
+            self.release_channel_stop_claim(channel_id, started)
 
             try:
                 self._stop_local_stream_activity(channel_id)
@@ -1837,13 +1860,18 @@ class ProxyServer:
             except Exception as e:
                 logger.error(f"Error during forced cleanup for channel {channel_id}: {e}")
 
-    def stop_channel(self, channel_id):
-        """Stop a channel with proper ownership handling"""
-        if channel_id in self._stopping_channels:
-            logger.debug(f"stop_channel already in progress for {channel_id}, ignoring duplicate call")
-            return
-        self._stopping_channels.add(channel_id)
-        self._stopping_since[channel_id] = time.time()
+    def stop_channel(self, channel_id, claim=None):
+        """Stop a channel with proper ownership handling.
+
+        Pass ``claim`` when the caller already holds it from
+        ``claim_channel_stop()``. Without it, this call claims the stop itself
+        and returns early if another stop holds it.
+        """
+        if claim is None:
+            claim = self.claim_channel_stop(channel_id)
+            if claim is None:
+                logger.debug(f"stop_channel already in progress for {channel_id}, ignoring duplicate call")
+                return
         stop_event_data = None
         redis_cleaned = False
         try:
@@ -1890,8 +1918,7 @@ class ProxyServer:
                     logger.error(
                         f"Error cleaning Redis keys for channel {channel_id} during finally: {e}"
                     )
-            self._stopping_channels.discard(channel_id)
-            self._stopping_since.pop(channel_id, None)
+            self.release_channel_stop_claim(channel_id, claim)
 
     def check_inactive_channels(self):
         """Check for inactive channels (no clients) and stop them"""

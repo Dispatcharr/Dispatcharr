@@ -64,6 +64,7 @@ import { deleteSeriesRuleByTvgId } from '../../../utils/guideUtils.js';
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 const makeProgram = (overrides = {}) => ({
+  id: 1,
   tvg_id: 'tvg-1',
   title: 'Test Show',
   ...overrides,
@@ -71,6 +72,8 @@ const makeProgram = (overrides = {}) => ({
 
 const makeRecording = (overrides = {}) => ({
   id: 'rec-1',
+  // A recording of the program from makeProgram.
+  custom_properties: { program: { id: 1 } },
   ...overrides,
 });
 
@@ -96,6 +99,86 @@ describe('ProgramRecordingModal', () => {
     vi.mocked(deleteRecordingById).mockResolvedValue(undefined);
     vi.mocked(deleteSeriesAndRule).mockResolvedValue(undefined);
     vi.mocked(deleteSeriesRuleByTvgId).mockResolvedValue(undefined);
+  });
+
+  const renderWithRecorded = (program) => {
+    const recording = makeRecording({ custom_properties: { program } });
+    render(<ProgramRecordingModal {...defaultProps({ recording })} />);
+  };
+
+  it('does not treat two missing program ids as the same program', () => {
+    const recording = makeRecording({
+      custom_properties: { program: { title: 'Nightly' } },
+    });
+    render(
+      <ProgramRecordingModal
+        {...defaultProps({
+          recording,
+          program: makeProgram({ id: undefined }),
+        })}
+      />
+    );
+
+    expect(screen.queryByText(/Remove this series/i)).not.toBeInTheDocument();
+  });
+
+  it('offers no series removal for a recording set by time', () => {
+    renderWithRecorded({ title: 'Nightly' });
+
+    expect(screen.getByText('Remove recording "Nightly"')).toBeInTheDocument();
+    expect(screen.queryByText(/Remove this series/i)).not.toBeInTheDocument();
+  });
+
+  it('names the recording of another show that overlaps the program', () => {
+    renderWithRecorded({ id: 2, tvg_id: 'tvg-1', title: 'Next Show' });
+
+    expect(
+      screen.getByText('Remove recording "Next Show"')
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Remove this series/i)).not.toBeInTheDocument();
+  });
+
+  const renderAiring = (start, end) => {
+    const recording = makeRecording({
+      custom_properties: {
+        program: {
+          id: 2,
+          tvg_id: 'tvg-1',
+          title: 'Test Show',
+          start_time: `2026-12-22T${start}:00Z`,
+          end_time: `2026-12-22T${end}:00Z`,
+        },
+      },
+    });
+    const program = makeProgram({
+      start_time: '2026-12-22T20:00:00Z',
+      end_time: '2026-12-22T20:30:00Z',
+    });
+    render(<ProgramRecordingModal {...defaultProps({ recording, program })} />);
+  };
+
+  it('treats a listing that moved a little as the same airing', () => {
+    renderAiring('19:58', '20:28');
+
+    expect(screen.getByText('Remove this recording')).toBeInTheDocument();
+    expect(screen.getByText(/Remove this series/i)).toBeInTheDocument();
+  });
+
+  it('says when the recording is for another airing of the series', () => {
+    renderAiring('19:30', '20:00');
+
+    expect(
+      screen.getByText('Remove recording of another airing')
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Remove this recording')).not.toBeInTheDocument();
+    expect(screen.getByText(/Remove this series/i)).toBeInTheDocument();
+  });
+
+  it('keeps series removal for a renamed recording of the program', () => {
+    renderWithRecorded({ id: 1, tvg_id: 'tvg-1', title: 'My Name For It' });
+
+    expect(screen.getByText('Remove this recording')).toBeInTheDocument();
+    expect(screen.getByText(/Remove this series/i)).toBeInTheDocument();
   });
 
   // ── Visibility ─────────────────────────────────────────────────────────────

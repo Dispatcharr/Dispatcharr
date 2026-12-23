@@ -428,28 +428,3 @@ def check_user_stream_limits(user, client_id, media_id=None):
                 return False
 
     return True
-
-
-_TS_PACKET_SIZE = 188
-_TS_SYNC_BYTE = 0x47
-
-
-def find_ts_sync(buf):
-    """Return byte offset of the first valid MPEG-TS sync chain in *buf*, or -1.
-
-    Args:
-        buf: Raw bytes from an upstream HTTP response (typically the first 1 KB).
-
-    Returns:
-        Offset of the first 0x47 byte that starts three consecutive 188-byte
-        packets, or -1. Used to strip PHP/HTML preamble before streaming.
-    """
-    end = len(buf) - 2 * _TS_PACKET_SIZE
-    for i in range(0, end):
-        if (
-            buf[i] == _TS_SYNC_BYTE
-            and buf[i + _TS_PACKET_SIZE] == _TS_SYNC_BYTE
-            and buf[i + 2 * _TS_PACKET_SIZE] == _TS_SYNC_BYTE
-        ):
-            return i
-    return -1

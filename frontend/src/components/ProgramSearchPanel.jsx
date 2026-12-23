@@ -22,11 +22,13 @@ import {
 } from '@mantine/core';
 import { Info, Search, X } from 'lucide-react';
 import API from '../api';
+import RecordingIndicator from './RecordingIndicator.jsx';
 import { formatApiError, useDebounce } from '../utils';
 import {
   buildProgramSearchParams,
   formatSeasonEpisode,
   formatTime,
+  getProgramRecordingCoverage,
   mapSearchResultToGuideProgram,
   PROGRAM_SEARCH_EXAMPLES,
   PROGRAM_SEARCH_FIELDS,
@@ -55,12 +57,37 @@ const NO_RESULTS_WINDOW_TEXT = {
 };
 
 const ProgramSearchResult = React.memo(
-  ({ result, index, recording, timeFormat, dateFormat, nowMs, onSelect }) => {
+  ({
+    result,
+    index,
+    recordingsByChannel,
+    timeFormat,
+    dateFormat,
+    nowMs,
+    onSelect,
+  }) => {
     // nowMs is the guide clock. The click uses this same program so
     // Watch and Record match the row badges.
     const program = mapSearchResultToGuideProgram(result, nowMs);
     const { programStart, programEnd, isLive } = program;
     const channels = program.channels || [];
+    const coverageByChannel = new Map();
+    channels.forEach((channel) => {
+      const coverage = getProgramRecordingCoverage(
+        recordingsByChannel,
+        channel.id,
+        program
+      );
+      if (coverage) coverageByChannel.set(channel, coverage);
+    });
+    const recordingChannels = [...coverageByChannel.keys()];
+    const fullChannel = recordingChannels.find(
+      (channel) => !coverageByChannel.get(channel).partial
+    );
+    // Open the result on a channel that is recording it, so the recording can
+    // be managed from there. Prefer a channel that records the whole program.
+    const defaultChannel = fullChannel ?? recordingChannels[0] ?? channels[0];
+    const recordingStatus = isLive ? 'Recording' : 'Scheduled';
     const seasonEpisodeLabel = formatSeasonEpisode(
       program.season,
       program.episode
@@ -80,7 +107,7 @@ const ProgramSearchResult = React.memo(
       if (event.target !== event.currentTarget) return;
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
-        selectChannel(channels[0]);
+        selectChannel(defaultChannel);
       }
     };
 
@@ -95,7 +122,7 @@ const ProgramSearchResult = React.memo(
           backgroundColor: index % 2 === 0 ? '#27272a' : '#18181b',
           opacity: channels.length > 0 ? 1 : 0.6,
         }}
-        onClick={() => selectChannel(channels[0])}
+        onClick={() => selectChannel(defaultChannel)}
         onKeyDown={handleKeyDown}
       >
         <Stack gap={0} w={160}>
@@ -126,6 +153,15 @@ const ProgramSearchResult = React.memo(
                     variant="light"
                     color="gray"
                     size="compact-xs"
+                    leftSection={
+                      coverageByChannel.has(channel) ? (
+                        <RecordingIndicator
+                          coverage={coverageByChannel.get(channel).coverage}
+                          size={8}
+                          labelSuffix=" on this channel"
+                        />
+                      ) : undefined
+                    }
                     onClick={(event) => {
                       event.stopPropagation();
                       selectChannel(channel);
@@ -159,9 +195,11 @@ const ProgramSearchResult = React.memo(
               Airing now
             </Badge>
           )}
-          {recording && (
+          {recordingChannels.length > 0 && (
             <Badge size="sm" variant="light" color={isLive ? 'red' : 'yellow'}>
-              {isLive ? 'Recording' : 'Scheduled'}
+              {fullChannel
+                ? recordingStatus
+                : `Partially ${recordingStatus.toLowerCase()}`}
             </Badge>
           )}
           {program.is_live && (
@@ -196,7 +234,7 @@ const ProgramSearchResult = React.memo(
 );
 
 const ProgramSearchPanel = React.memo(
-  ({ visible, nowMs = null, recordingsByProgramId, onSelect }) => {
+  ({ visible, nowMs = null, recordingsByChannel, onSelect }) => {
     const [query, setQuery] = useState('');
     const [search, setSearch] = useState({
       query: '',
@@ -452,7 +490,7 @@ const ProgramSearchPanel = React.memo(
                 key={result.id}
                 result={result}
                 index={index}
-                recording={recordingsByProgramId.get(result.id)}
+                recordingsByChannel={recordingsByChannel}
                 timeFormat={timeFormat}
                 dateFormat={dateFormat}
                 nowMs={clockMs}

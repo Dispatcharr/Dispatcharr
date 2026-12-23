@@ -10,6 +10,7 @@ from apps.proxy.live_proxy.input.ingest_lag import (
     CLUSTER_MAX_SPAN_SECONDS,
     JOIN_ARM_FALLBACK_SECONDS,
     JOIN_DENSE_SAMPLE_SECONDS,
+    JOIN_SLOW_WINDOW_SECONDS,
     JOIN_STABLE_MIN_SECONDS,
     ADOPT_CUSHION_SECONDS,
     CONFIRM_WINDOW_SECONDS,
@@ -26,7 +27,14 @@ from apps.proxy.live_proxy.input.ingest_lag import (
 from apps.proxy.live_proxy.channel_status import ChannelStatus
 from apps.proxy.live_proxy.input.buffer import StreamBuffer
 from apps.proxy.live_proxy.input.manager import StreamManager
+from apps.proxy.live_proxy.tests.test_ts_clock import (
+    VIDEO_PID,
+    make_filler,
+    make_pcr,
+    make_pes_pts,
+)
 from apps.proxy.live_proxy.ts_clock import wrap_delta_seconds
+from apps.proxy.ts_psi import TS_PACKET_SIZE
 
 PID = 0x100
 WALL0 = 1_000_000.0
@@ -124,6 +132,16 @@ def bursty_timeline(
 
 def rate_between(normal, slow, start, end):
     return lambda t: slow if start <= t < end else normal
+
+
+def gapless_timeline(rate_at, horizon, step=0.1):
+    """(wall offset, media) points for a socket that never goes quiet."""
+    media = 1000.0
+    points = [(0.0, media)]
+    for i in range(1, int(horizon / step) + 1):
+        media += step * rate_at((i - 1) * step)
+        points.append((round(i * step, 3), media))
+    return points
 
 
 def feed_paced_bursts(tracker, start_wall, start_media, duration, rate=1.0, period=6.0):
@@ -912,6 +930,43 @@ class IngestLagTrackerTests(SimpleTestCase):
         feed_realtime(tracker, wall, media, duration=2.5, rate=1.0)
         self.assertTrue(tracker.is_armed)
         self.assertGreater(tracker.prebuffer, 5.0)
+
+    def test_gapless_slow_join_counts_debt_from_the_first_sample(self):
+        tracker = IngestLagTracker()
+        wall, _media = feed_realtime(
+            tracker, WALL0, 1000.0, duration=JOIN_SLOW_WINDOW_SECONDS - 0.5, rate=0.8
+        )
+        self.assertFalse(tracker.is_armed)
+        wall, _media = feed_realtime(
+            tracker, wall, _media, duration=1.0, rate=0.8
+        )
+        self.assertTrue(tracker.is_armed)
+        self.assertAlmostEqual(
+            tracker.cushion_debt(now=wall),
+            0.2 * (wall - tracker._first_wall),
+            delta=0.1,
+        )
+
+    def test_gapless_dip_during_catch_up_does_not_arm(self):
+        # The two second ratio reads well under realtime, but the head start
+        # inside the longer window shows the source is keeping up.
+        tracker = IngestLagTracker()
+        wall, media = feed_realtime(tracker, WALL0, 1000.0, duration=12.0, rate=2.0)
+        tracker.observe(wall + 1.8, media + 0.4, "pts", PID)
+        ratio, _origin = tracker._recent_join_ratio(2.0)
+        self.assertLess(ratio, 0.5)
+        self.assertFalse(tracker.is_armed)
+
+    def test_gapless_slow_join_after_a_short_flush_ignores_the_flush(self):
+        # A remux flushes what it read while probing, then runs at the source
+        # rate. Debt must start after the flush, not be offset by it.
+        tracker = IngestLagTracker()
+        wall, media = feed_realtime(tracker, WALL0, 1000.0, duration=0.5, rate=10.0)
+        wall, _media = feed_realtime(
+            tracker, wall, media, duration=JOIN_SLOW_WINDOW_SECONDS + 0.5, rate=0.8
+        )
+        self.assertTrue(tracker.is_armed)
+        self.assertGreaterEqual(tracker.cushion_debt(now=wall), 1.9)
 
     def test_gapless_join_arms_at_the_fallback_if_it_never_settles(self):
         tracker = IngestLagTracker()
@@ -1726,6 +1781,47 @@ class IngestSampleGateTests(SimpleTestCase):
         manager.buffer.redis_client.hdel.assert_called()
 
 
+class IngestPacketBoundaryTests(SimpleTestCase):
+    """The buffer frames reads every 188 bytes from the first byte received,
+    so a source that does not start on a packet boundary stays off it."""
+
+    PACKETS_PER_READ = 8
+    READS = 12
+
+    def _feed(self, prefix):
+        """Feed a realtime stream that opens with ``prefix`` through the hook."""
+        stream = bytearray(prefix)
+        for i in range(self.READS + 1):
+            stream += make_pes_pts(VIDEO_PID, 10.0 + i * 0.25)
+            stream += make_filler() * (self.PACKETS_PER_READ - 1)
+        manager = make_manager()
+        size = self.PACKETS_PER_READ * TS_PACKET_SIZE
+        for i in range(self.READS):
+            manager._on_packets_received(
+                bytes(stream[i * size:(i + 1) * size]), wall=WALL0 + i * 0.25
+            )
+        return manager
+
+    def test_the_media_clock_is_followed_from_the_real_packet_boundary(self):
+        cases = {
+            "starts mid-packet": make_filler()[100:],
+            "text preamble": b"<br />\n<b>Warning</b>: on line 12<br />\n",
+            # Bytes at the framing offset that parse as a PCR, like payload can.
+            "decoy clock": make_pcr(0x0ABC, 500.0)[:60],
+        }
+        for label, prefix in cases.items():
+            with self.subTest(label):
+                manager = self._feed(prefix)
+                self.assertEqual(manager.ingest_lag.locked_pid, VIDEO_PID)
+                calls = manager.buffer.note_media_clock.call_args_list
+                self.assertEqual(len(calls), self.READS)
+                self.assertAlmostEqual(
+                    calls[-1].args[0], 10.0 + (self.READS - 1) * 0.25, places=3
+                )
+                # The offset handed to the chunk buffer points at the real packet.
+                self.assertEqual(calls[-1].kwargs["offset_in_append"], len(prefix))
+
+
 class IngestStopSafetyTests(SimpleTestCase):
     """stop_channel deletes the Redis metadata before it stops the manager."""
 
@@ -2071,4 +2167,38 @@ class IngestReplayTests(SimpleTestCase):
         timeline = bursty_timeline(rate_between(1.0, 0.5, 120, 180), seed=7)
         events = replay(timeline)
         self.assertEqual(len(trips(events)), 1, events)
+        self.assertEqual(events[-1][0], "clear", events)
+
+    def test_a_gapless_source_slow_from_the_start_is_detected(self):
+        # No slower to notice than a slowdown that starts mid-session.
+        for rate in (0.25, 0.5, 0.85):
+            with self.subTest(rate=rate):
+                timeline = gapless_timeline(lambda t: rate, horizon=120.0)
+                found = trips(replay(timeline, horizon=120.0))
+                expected = (
+                    max(JOIN_SLOW_WINDOW_SECONDS, TRIP_SECONDS / (1.0 - rate))
+                    + TRIP_CONFIRM_SECONDS
+                )
+                self.assertTrue(found, f"no trip at {rate}x")
+                self.assertAlmostEqual(found[0], expected, delta=2.0)
+
+    def test_healthy_gapless_joins_never_report_buffering(self):
+        cases = {
+            "realtime": lambda t: 1.0,
+            "head start": rate_between(1.0, 8.0, 0, 4),
+            "short slow start": rate_between(1.0, 0.5, 0, 8),
+            "head start then spurts": lambda t: (
+                8.0 if t < 4 else (0.4 if int(t / 1.5) % 2 else 1.6)
+            ),
+        }
+        for name, rate_at in cases.items():
+            with self.subTest(name):
+                timeline = gapless_timeline(rate_at, horizon=180.0)
+                self.assertEqual(trips(replay(timeline, horizon=180.0)), [])
+
+    def test_a_long_slow_start_trips_and_clears_once_it_recovers(self):
+        timeline = gapless_timeline(rate_between(1.0, 0.5, 0, 20), horizon=90.0)
+        events = replay(timeline, horizon=90.0)
+        self.assertEqual(len(trips(events)), 1, events)
+        self.assertLess(trips(events)[0], 20.0, events)
         self.assertEqual(events[-1][0], "clear", events)

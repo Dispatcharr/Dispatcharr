@@ -233,18 +233,18 @@ describe('DVRPage', () => {
       userNow: () => dayjs().tz('America/New_York').toDate(),
     });
 
-    categorizeRecordings.mockImplementation((recordings, toUserTime, now) => {
+    categorizeRecordings.mockImplementation((recordings, now) => {
       const inProgress = [];
       const upcoming = [];
       const completed = [];
       recordings.forEach((rec) => {
-        const start = toUserTime(rec.start_time);
-        const end = toUserTime(rec.end_time);
+        const start = Date.parse(rec.start_time);
+        const end = Date.parse(rec.end_time);
         if (now >= start && now <= end) inProgress.push(rec);
         else if (now < start) upcoming.push(rec);
         else completed.push(rec);
       });
-      return { inProgress, upcoming, completed };
+      return { inProgress, upcoming, completed, nextChange: Infinity };
     });
 
     getPosterUrl.mockImplementation((recording) =>
@@ -333,6 +333,46 @@ describe('DVRPage', () => {
 
       expect(screen.getByTestId('recording-card-1')).toBeInTheDocument();
       expect(screen.getByTestId('recording-card-2')).toBeInTheDocument();
+    });
+  });
+
+  describe('Clock Updates', () => {
+    it('sorts recordings again only when one starts or ends', async () => {
+      const actual = await vi.importActual('../../utils/pages/DVRUtils.js');
+      categorizeRecordings.mockImplementation(actual.categorizeRecordings);
+      const state = {
+        ...defaultChannelsState,
+        recordings: [
+          {
+            id: 1,
+            channel: 1,
+            start_time: '2024-01-15T12:00:05Z',
+            end_time: '2024-01-15T13:00:00Z',
+            custom_properties: {},
+          },
+        ],
+      };
+      useChannelsStore.mockImplementation((selector) =>
+        selector ? selector(state) : state
+      );
+
+      await act(async () => {
+        render(<DVRPage />);
+      });
+      categorizeRecordings.mockClear();
+
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(categorizeRecordings).not.toHaveBeenCalled();
+
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(categorizeRecordings).toHaveBeenCalledTimes(1);
+      expect(
+        categorizeRecordings.mock.results[0].value.inProgress
+      ).toHaveLength(1);
     });
   });
 

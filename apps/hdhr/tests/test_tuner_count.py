@@ -65,7 +65,10 @@ class HDHRTunerCountSettingTests(TestCase):
             data={
                 "key": STREAM_SETTINGS_KEY,
                 "name": "Stream Settings",
-                "value": {"hdhr_tuner_count": HDHR_TUNER_COUNT_MAX + 100},
+                "value": {
+                    "m3u_hash_key": "url",
+                    "hdhr_tuner_count": HDHR_TUNER_COUNT_MAX + 100,
+                },
             }
         )
         self.assertTrue(created.is_valid(), created.errors)
@@ -75,7 +78,9 @@ class HDHRTunerCountSettingTests(TestCase):
         for raw, expected in ((-5, 0), (True, 0), ("abc", 0), (42, 42)):
             with self.subTest(raw=raw):
                 updated = CoreSettingsSerializer(
-                    obj, data={"value": {"hdhr_tuner_count": raw}}, partial=True
+                    obj,
+                    data={"value": {"m3u_hash_key": "url", "hdhr_tuner_count": raw}},
+                    partial=True,
                 )
                 self.assertTrue(updated.is_valid(), updated.errors)
                 obj = updated.save()

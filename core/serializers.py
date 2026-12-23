@@ -4,6 +4,7 @@ import ipaddress
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from dispatcharr.utils import validate_proxy_auth_header
+from apps.m3u.utils import UNUSABLE_M3U_HASH_KEY_MESSAGE, parse_m3u_hash_keys
 from .models import (
     CoreSettings,
     UserAgent,
@@ -142,6 +143,12 @@ class CoreSettingsSerializer(serializers.ModelSerializer):
         model = CoreSettings
         fields = "__all__"
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.key == PROXY_SETTINGS_KEY:
+            data["value"] = CoreSettings.with_proxy_setting_defaults(data.get("value"))
+        return data
+
     def validate(self, attrs):
         key = attrs.get("key")
         if key is None and self.instance is not None:
@@ -151,6 +158,23 @@ class CoreSettingsSerializer(serializers.ModelSerializer):
             if not proxy_serializer.is_valid():
                 raise serializers.ValidationError({"value": proxy_serializer.errors})
             attrs["value"] = proxy_serializer.validated_data
+        # The group is saved as one object, so a create, or any write of
+        # ``value``, must carry a usable hash key with only known fields.
+        if key == STREAM_SETTINGS_KEY and (self.instance is None or "value" in attrs):
+            value = attrs.get("value")
+            raw = value.get("m3u_hash_key") if isinstance(value, dict) else None
+            keys = []
+            message = UNUSABLE_M3U_HASH_KEY_MESSAGE
+            if isinstance(raw, str):
+                try:
+                    keys = parse_m3u_hash_keys(raw, strict=True)
+                except ValueError as exc:
+                    message = str(exc)
+            if not keys:
+                raise serializers.ValidationError(
+                    {"value": {"m3u_hash_key": [message]}}
+                )
+            attrs["value"] = {**value, "m3u_hash_key": ",".join(keys)}
         return attrs
 
     def create(self, validated_data):

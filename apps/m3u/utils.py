@@ -11,6 +11,11 @@ logger = logging.getLogger(__name__)
 
 # Fields accepted by Stream.generate_hash_key / the M3U Hash Key UI.
 M3U_HASH_KEY_FIELDS = frozenset({"name", "url", "tvg_id", "m3u_id", "group"})
+UNUSABLE_M3U_HASH_KEY_MESSAGE = (
+    "M3U Hash Key must include at least one field: "
+    + ", ".join(sorted(M3U_HASH_KEY_FIELDS))
+    + "."
+)
 
 
 def parse_m3u_hash_keys(value, *, strict=False):
@@ -26,8 +31,8 @@ def parse_m3u_hash_keys(value, *, strict=False):
     call this helper again.
 
     When ``strict`` is True, unknown tokens raise ``ValueError`` instead of
-    being dropped (used by the API serializer so bad overrides are rejected
-    before they can collapse stream hashes).
+    being dropped (used by the settings and account serializers so a bad
+    key is rejected before it can change stream identity).
     """
     if value is None:
         return []
@@ -36,11 +41,15 @@ def parse_m3u_hash_keys(value, *, strict=False):
             "parse_m3u_hash_keys expects a CSV string or None; "
             "pass an already-parsed field list through directly."
         )
+    if not isinstance(value, str):
+        if strict:
+            raise ValueError("M3U Hash Key must be a comma-separated string.")
+        return []
 
     keys = []
     seen = set()
     invalid = []
-    for token in str(value).split(","):
+    for token in value.split(","):
         key = token.strip()
         if not key:
             continue

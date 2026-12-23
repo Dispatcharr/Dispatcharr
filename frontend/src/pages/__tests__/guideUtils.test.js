@@ -807,54 +807,244 @@ describe('guideUtils', () => {
     });
   });
 
-  // ── mapRecordingsByProgramId ───────────────────────────────────────────────
+  // ── mapRecordingsByChannel / getProgramRecording ──────────────────────────
 
-  describe('mapRecordingsByProgramId', () => {
-    it('should return empty map for null recordings', () => {
-      const result = guideUtils.mapRecordingsByProgramId(null);
-      expect(result.size).toBe(0);
+  describe('recording indicators', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-22T12:00:00Z'));
     });
 
-    it('should map recordings by program id', () => {
-      const recordings = [
-        {
-          custom_properties: { program: { id: 42 }, status: 'pending' },
-        },
-      ];
-      const result = guideUtils.mapRecordingsByProgramId(recordings);
-      expect(result.has(42)).toBe(true);
+    afterEach(() => {
+      vi.useRealTimers();
     });
 
-    it('should skip recordings without program id', () => {
-      const recordings = [
-        { custom_properties: { status: 'pending' } },
-        { custom_properties: { program: {}, status: 'pending' } },
-      ];
-      const result = guideUtils.mapRecordingsByProgramId(recordings);
-      expect(result.size).toBe(0);
+    const at = (time) => `2026-12-22T${time}:00Z`;
+    const listing = (start, end, extra = {}) => ({
+      id: 900,
+      start_time: at(start),
+      end_time: at(end),
+      ...extra,
+    });
+    const show = listing('20:00', '21:00', { id: 100 });
+
+    // A recording of `show`. `saved` is the program stored on the recording.
+    const recording = ({
+      channel = 1,
+      status,
+      saved = show,
+      start = '20:00',
+      end = '21:00',
+    } = {}) => ({
+      id: 7,
+      channel,
+      start_time: at(start),
+      end_time: at(end),
+      custom_properties: { status, program: saved },
     });
 
-    it('should exclude terminal status recordings', () => {
-      const terminalStatuses = [
-        'stopped',
-        'completed',
-        'interrupted',
-        'failed',
-      ];
-      const recordings = terminalStatuses.map((status, i) => ({
-        custom_properties: { program: { id: i + 1 }, status },
-      }));
-      const result = guideUtils.mapRecordingsByProgramId(recordings);
-      expect(result.size).toBe(0);
+    const find = (recordings, program, channelId = 1) =>
+      guideUtils.getProgramRecording(
+        guideUtils.mapRecordingsByChannel(recordings),
+        channelId,
+        program
+      );
+
+    const coverage = (recordings, program, channelId = 1) =>
+      guideUtils.getProgramRecordingCoverage(
+        guideUtils.mapRecordingsByChannel(recordings),
+        channelId,
+        program
+      );
+
+    it('finds nothing without recordings', () => {
+      expect(guideUtils.mapRecordingsByChannel(null).size).toBe(0);
+      expect(find(null, show)).toBeNull();
     });
 
-    it('should include non-terminal status recordings', () => {
-      const recordings = [
-        { custom_properties: { program: { id: 1 }, status: 'pending' } },
-        { custom_properties: { program: { id: 2 }, status: 'recording' } },
-      ];
-      const result = guideUtils.mapRecordingsByProgramId(recordings);
-      expect(result.size).toBe(2);
+    it('marks only the channel that will record', () => {
+      const rec = recording();
+      expect(find([rec], show)).toBe(rec);
+      expect(find([rec], show, 2)).toBeNull();
+    });
+
+    it('marks scheduled and active recordings', () => {
+      [undefined, 'scheduled', 'recording'].forEach((status) => {
+        const rec = recording({ status });
+        expect(find([rec], show)).toBe(rec);
+      });
+    });
+
+    it('skips finished recordings', () => {
+      ['stopped', 'completed', 'interrupted', 'failed'].forEach((status) => {
+        expect(find([recording({ status })], show)).toBeNull();
+      });
+    });
+
+    it('skips a recording whose end time has passed', () => {
+      vi.setSystemTime(new Date(at('21:00')));
+      expect(find([recording()], show)).toBeNull();
+    });
+
+    it('keeps the mark when an EPG refresh changes the program', () => {
+      const rec = recording();
+      expect(find([rec], listing('20:00', '21:00'))).toBe(rec);
+      expect(find([rec], listing('20:00', '21:30'))).toBe(rec);
+      expect(find([rec], listing('20:20', '21:20'))).toBe(rec);
+    });
+
+    it('marks a program that is only partly inside the slot as partial', () => {
+      const rec = recording();
+      expect(find([rec], listing('20:40', '21:40'))).toBe(rec);
+      expect(coverage([rec], listing('20:40', '21:40'))).toMatchObject({
+        partial: true,
+        coverage: 1 / 3,
+      });
+      expect(find([rec], listing('21:00', '22:00'))).toBeNull();
+    });
+
+    it('marks a program covered from end to end as full', () => {
+      expect(coverage([recording()], show)).toMatchObject({
+        partial: false,
+        coverage: 1,
+      });
+    });
+
+    it('ignores a partial overlap shorter than two minutes', () => {
+      const rec = recording({ saved: null, start: '20:59', end: '21:30' });
+      expect(find([rec], show)).toBeNull();
+    });
+
+    it('still marks a short program that is covered in full', () => {
+      const rec = recording({ saved: null, start: '20:00', end: '20:01' });
+      expect(coverage([rec], listing('20:00', '20:01'))).toMatchObject({
+        partial: false,
+        coverage: 1,
+      });
+    });
+
+    it('combines recordings that together cover the program', () => {
+      const first = recording({ saved: null, start: '20:00', end: '20:30' });
+      const second = {
+        ...recording({ saved: null, start: '20:30', end: '21:00' }),
+        id: 8,
+      };
+      expect(coverage([first, second], show)).toMatchObject({
+        partial: false,
+        coverage: 1,
+      });
+    });
+
+    it('counts overlapping recordings once', () => {
+      const first = recording({ saved: null, start: '20:00', end: '20:30' });
+      const second = {
+        ...recording({ saved: null, start: '20:15', end: '20:30' }),
+        id: 8,
+      };
+      expect(coverage([first, second], show)).toMatchObject({
+        partial: true,
+        coverage: 0.5,
+      });
+    });
+
+    it('fills the partial circle by the share of the program covered', () => {
+      const rec = recording({ saved: null, start: '20:30', end: '21:00' });
+      expect(coverage([rec], listing('19:00', '23:00')).coverage).toBeCloseTo(
+        0.125
+      );
+    });
+
+    it('does not mark neighbors that only the padding reaches', () => {
+      const rec = recording({ start: '19:50', end: '21:15' });
+      expect(find([rec], show)).toBe(rec);
+      expect(find([rec], listing('19:45', '20:00'))).toBeNull();
+      expect(find([rec], listing('21:00', '21:10'))).toBeNull();
+    });
+
+    it('marks the next program when the recording was extended into it', () => {
+      const rec = recording({ start: '19:54', end: '21:17' });
+      rec.custom_properties.extended_end_time = at('21:17');
+      const next = listing('21:00', '22:00');
+      expect(coverage([rec], show).partial).toBe(false);
+      expect(coverage([rec], next)).toMatchObject({
+        recording: rec,
+        partial: true,
+        coverage: 17 / 60,
+      });
+      expect(find([rec], listing('19:30', '20:00'))).toBeNull();
+    });
+
+    it('marks the next program in full when the extension covers it', () => {
+      const rec = recording({ end: '22:02' });
+      rec.custom_properties.extended_end_time = at('22:02');
+      expect(coverage([rec], listing('21:00', '22:00')).partial).toBe(false);
+    });
+
+    it('ignores an extension record after the end time changed again', () => {
+      const rec = recording({ start: '19:54', end: '21:02' });
+      rec.custom_properties.extended_end_time = at('21:17');
+      expect(find([rec], listing('21:00', '22:00'))).toBeNull();
+    });
+
+    it('counts padding towards a program whose listing moved', () => {
+      const rec = recording({ start: '19:55', end: '21:05' });
+      expect(coverage([rec], listing('20:03', '21:03')).partial).toBe(false);
+      expect(coverage([rec], listing('19:57', '20:57')).partial).toBe(false);
+      // Moved further than the padding reaches.
+      expect(coverage([rec], listing('20:10', '21:10'))).toMatchObject({
+        partial: true,
+        coverage: 55 / 60,
+      });
+    });
+
+    it('marks a program that recording started part way through', () => {
+      const rec = recording({ start: '20:45' });
+      expect(find([rec], show)).toBe(rec);
+    });
+
+    it('follows a recording edited to another time', () => {
+      const rec = recording({ start: '22:00', end: '23:00' });
+      expect(find([rec], show)).toBeNull();
+      expect(find([rec], listing('22:00', '23:00'))).toBe(rec);
+    });
+
+    it('follows a recording edited to another channel', () => {
+      const rec = recording({ channel: 2 });
+      expect(find([rec], show, 2)).toBe(rec);
+      expect(find([rec], show, 1)).toBeNull();
+    });
+
+    it('marks programs a recording without saved times covers', () => {
+      [null, { title: 'Manual' }, { id: 100 }].forEach((saved) => {
+        const rec = recording({ saved });
+        expect(find([rec], show)).toBe(rec);
+      });
+    });
+
+    it('marks each program inside a long recording', () => {
+      const block = recording({ saved: null, start: '20:30', end: '22:00' });
+      expect(find([block], show)).toBe(block);
+      expect(coverage([block], show).partial).toBe(true);
+      expect(find([block], listing('20:40', '21:10'))).toBe(block);
+      expect(coverage([block], listing('20:40', '21:10')).partial).toBe(false);
+      expect(find([block], listing('21:00', '22:00'))).toBe(block);
+      expect(coverage([block], listing('21:00', '22:00')).partial).toBe(false);
+    });
+
+    it('marks a long program that holds a short recording', () => {
+      const rec = recording({ saved: null, start: '20:30', end: '21:00' });
+      expect(find([rec], listing('19:00', '23:00'))).toBe(rec);
+    });
+
+    it('does not mark a zero-length listing', () => {
+      const rec = recording({ start: '19:55' });
+      expect(find([rec], listing('20:00', '20:00'))).toBeNull();
+    });
+
+    it('prefers the shorter recording when two cover a program', () => {
+      const block = recording({ saved: null, start: '19:00', end: '23:00' });
+      const single = recording();
+      expect(find([block, single], show)).toBe(single);
     });
   });
 

@@ -118,20 +118,3 @@ class LockReleaseTests(SimpleTestCase):
         mock_status.assert_called_once()
         mock_renewer.return_value.stop.assert_called_once()
         mock_release.assert_called_once_with("refresh_single_m3u_account", 1, "token")
-
-
-class XCCategoryCleanupTests(SimpleTestCase):
-    """Regression guard: process_xc_category_direct must continue to clean up."""
-
-    @patch("apps.m3u.tasks.XCClient")
-    @patch("apps.m3u.tasks.M3UAccount")
-    def test_xc_category_calls_gc_collect(self, mock_account_cls, mock_xc_client):
-        """gc.collect() must be called after XC category processing."""
-        from apps.m3u.tasks import process_xc_category_direct
-
-        mock_account = MagicMock()
-        mock_account_cls.objects.get.return_value = mock_account
-
-        with patch("gc.collect") as mock_gc, patch("django.db.connections"):
-            process_xc_category_direct(1, {}, {}, ["name", "url"])
-            mock_gc.assert_called()

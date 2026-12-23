@@ -882,6 +882,9 @@ class RecordingSerializer(serializers.ModelSerializer):
             "file_name",
             "file_url",
             "output_file_url",
+            # End time chosen by extending the recording or by editing its end.
+            # The TV Guide uses it to tell that extra time from padding.
+            "extended_end_time",
         }
     )
 
@@ -936,6 +939,7 @@ class RecordingSerializer(serializers.ModelSerializer):
         except Exception:
             is_epg_based = False
 
+        requested_end = end_time
         if is_epg_based and start_time and end_time:
             try:
                 pre_min = int(CoreSettings.get_dvr_pre_offset_minutes())
@@ -967,9 +971,33 @@ class RecordingSerializer(serializers.ModelSerializer):
 
         if start_time < now:
             # Optional: Adjust start_time if it's in the past but end_time is in the future
-            data["start_time"] = now  # or: timezone.now() + timedelta(seconds=1)
-        if end_time <= data["start_time"]:
+            # A recording that has already started keeps its start time, so an
+            # edit while it runs does not move the start to the time of the edit.
+            if self.instance is not None and self.instance.start_time < now:
+                if "start_time" in data:
+                    data["start_time"] = self.instance.start_time
+            else:
+                data["start_time"] = now  # or: timezone.now() + timedelta(seconds=1)
+        saved_start = data["start_time"] if "start_time" in data else start_time
+        if end_time <= saved_start:
             raise serializers.ValidationError("End time must be after start time.")
+
+        # An edit that moves the end later is a choice to record longer, unlike
+        # the post recording padding. Remember that end for the TV Guide.
+        # The end is compared before padding is added, so padding added again
+        # by an update that sends the program does not count.
+        if (
+            self.instance is not None
+            and "end_time" in self.initial_data
+            and requested_end is not None
+            and requested_end > self.instance.end_time
+        ):
+            if "custom_properties" in data:
+                cp = dict(data["custom_properties"] or {})
+            else:
+                cp = dict(self.instance.custom_properties or {})
+            cp["extended_end_time"] = data["end_time"].isoformat()
+            data["custom_properties"] = cp
 
         return data
 

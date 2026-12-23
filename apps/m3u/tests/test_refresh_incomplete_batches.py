@@ -47,7 +47,7 @@ class ProcessBatchWriteFailureTests(TransactionTestCase):
         ), patch.object(connections, "close_all", wraps=connections.close_all) as close_all:
             with self.assertRaises(OperationalError):
                 process_m3u_batch_direct(
-                    account.id, batch, {"Sports": group.id}, [""], [],
+                    account.id, batch, {"Sports": group.id}, ["url"], [],
                 )
 
         # Once on entry, once before re-raising.

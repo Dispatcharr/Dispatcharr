@@ -28,6 +28,9 @@ class DispatchEventSystemAttributionTests(SimpleTestCase):
         channel = MagicMock()
         channel.id = 42
         channel.name = "Test Channel"
+        stream_profile = MagicMock()
+        stream_profile.name = "Proxy"
+        channel.get_stream_profile.return_value = stream_profile
 
         streams = {1234: _stream(1234, "Feed A"), 5678: _stream(5678, "Feed B")}
 
@@ -40,6 +43,7 @@ class DispatchEventSystemAttributionTests(SimpleTestCase):
         redis.get.side_effect = lambda key: (
             str(redis_stream_id).encode() if key == "channel_stream:42" and redis_stream_id else None
         )
+        redis.hget.return_value = None
 
         with patch("apps.channels.models.Channel.objects") as channel_objects, patch(
             "apps.channels.models.Stream.objects"

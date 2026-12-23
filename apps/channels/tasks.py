@@ -26,6 +26,7 @@ from apps.channels.epg_matching import (
     cleanup_after_matching,
     match_channels_to_epg,
     normalize_name,
+    preferred_epg_by_tvg_id,
     run_single_channel_epg_match,
 )
 from apps.channels.models import Channel
@@ -44,6 +45,7 @@ from django.db import (
     InterfaceError,
     OperationalError,
     close_old_connections,
+    connection,
     transaction,
 )
 from channels.layers import get_channel_layer
@@ -1397,7 +1399,63 @@ def _programme_broadcast_start(program, start_time):
     return candidate
 
 
+# One recording at a time chooses and saves its output path. The thread lock
+# covers the DVR worker's threads on any database, and the advisory lock also
+# covers other worker processes on PostgreSQL.
+_output_path_lock = threading.Lock()
+_OUTPUT_PATH_ADVISORY_LOCK_KEY = 0x44565250415448
+
+
 def _build_output_paths(channel, program, start_time, end_time, recording_id):
+    """Choose the output paths and save them on the recording before returning.
+
+    Recordings that start together, such as the same program recorded on two
+    channels, choose their paths at the same time. The lock and the immediate
+    save make the second one see the path the first one took, so it gets a
+    numbered name instead of writing to the same file.
+    """
+    from apps.channels.models import Recording
+
+    try:
+        with _output_path_lock, transaction.atomic():
+            if connection.vendor == "postgresql":
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT pg_advisory_xact_lock(%s)",
+                        [_OUTPUT_PATH_ADVISORY_LOCK_KEY],
+                    )
+            final_path, hls_dir, filename = _choose_output_paths(
+                channel, program, start_time, end_time, recording_id
+            )
+            row = (
+                Recording.objects.select_for_update()
+                .filter(id=recording_id)
+                .only("custom_properties")
+                .first()
+            )
+            if row is not None:
+                Recording.objects.filter(id=recording_id).update(
+                    custom_properties={
+                        **(row.custom_properties or {}),
+                        "file_name": filename,
+                        "file_path": final_path,
+                        "_hls_dir": hls_dir,
+                    }
+                )
+        return final_path, hls_dir, filename
+    except Exception as e:
+        # A recording without output paths cannot run, so a failure to reserve
+        # the name must not stop it.
+        logger.warning(
+            f"DVR recording {recording_id}: could not reserve the output path "
+            f"({type(e).__name__}: {e}), continuing without the reservation"
+        )
+        return _choose_output_paths(
+            channel, program, start_time, end_time, recording_id
+        )
+
+
+def _choose_output_paths(channel, program, start_time, end_time, recording_id):
     """
     Build (final_path, hls_dir, final_filename) using DVR templates.
 
@@ -3921,6 +3979,13 @@ def bulk_create_channels_from_streams(self, stream_ids, channel_profile_ids=None
                 'message': f'Processing streams {processed + 1}-{min(processed + batch_size, total_streams)} of {total_streams}...'
             })
 
+            # One EPG lookup per batch rather than one per stream
+            epg_by_tvg_id = preferred_epg_by_tvg_id(
+                EPGData.objects.filter(
+                    tvg_id__in={s.tvg_id for s in batch_streams if s.tvg_id}
+                )
+            )
+
             for stream in batch_streams:
                 try:
                     name = stream.name
@@ -3967,10 +4032,10 @@ def bulk_create_channels_from_streams(self, stream_ids, channel_profile_ids=None
                     if channel_group:
                         channel_data["channel_group_id"] = channel_group.id
 
-                    # Attempt to find existing EPGs with the same tvg-id
-                    epgs = EPGData.objects.filter(tvg_id=stream.tvg_id)
-                    if epgs:
-                        channel_data["epg_data_id"] = epgs.first().id
+                    # Attempt to find an existing EPG entry with the same tvg-id
+                    epg = epg_by_tvg_id.get(stream.tvg_id)
+                    if epg:
+                        channel_data["epg_data_id"] = epg.id
 
                     channel = Channel(**channel_data)
                     channels_to_create.append(channel)

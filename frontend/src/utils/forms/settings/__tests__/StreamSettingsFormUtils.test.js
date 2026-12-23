@@ -69,6 +69,7 @@ describe('StreamSettingsFormUtils', () => {
       expect(Object.keys(result)).toEqual([
         'default_user_agent',
         'default_stream_profile',
+        'm3u_hash_key',
       ]);
     });
 
@@ -96,10 +97,13 @@ describe('StreamSettingsFormUtils', () => {
       expect(result).not.toHaveProperty('auto_import_mapped_files');
     });
 
-    it('should not include validation for m3u-hash-key', () => {
+    it('requires at least one m3u hash key field', () => {
       const result = StreamSettingsFormUtils.getStreamSettingsFormValidation();
 
-      expect(result).not.toHaveProperty('m3u_hash_key');
+      expect(result.m3u_hash_key(['name'])).toBeNull();
+      expect(result.m3u_hash_key([])).toBe(
+        'Select at least one hash key field'
+      );
     });
 
     it('should return correct validation error messages', () => {

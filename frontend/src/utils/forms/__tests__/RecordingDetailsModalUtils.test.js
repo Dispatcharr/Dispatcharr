@@ -617,6 +617,87 @@ describe('RecordingDetailsModalUtils', () => {
       expect(result).toHaveLength(1);
     });
 
+    it('should keep a backup of the same episode airing at the same time on another channel', () => {
+      const program = { tvg_id: 'show1', title: 'Football' };
+      const recordings = [
+        {
+          id: 1,
+          start_time: '2024-01-02T12:00:00',
+          end_time: '2024-01-02T15:00:00',
+          channel: 'ch1',
+          custom_properties: {
+            program: {
+              tvg_id: 'show1',
+              title: 'Football',
+              id: 123,
+              sub_title: 'Team A vs Team B',
+            },
+          },
+        },
+        {
+          id: 2,
+          start_time: '2024-01-02T12:00:00',
+          end_time: '2024-01-02T15:00:00',
+          channel: 'ch2',
+          custom_properties: {
+            program: {
+              tvg_id: 'show1',
+              title: 'Football',
+              id: 123,
+              sub_title: 'Team A vs Team B',
+            },
+          },
+        },
+        {
+          id: 3,
+          start_time: '2024-01-02T12:00:00',
+          end_time: '2024-01-02T15:00:00',
+          channel: 'ch1',
+          custom_properties: {
+            program: {
+              tvg_id: 'show1',
+              title: 'Football',
+              id: 123,
+              sub_title: 'Team A vs Team B',
+            },
+          },
+        },
+      ];
+
+      const result = RecordingDetailsModalUtils.getUpcomingEpisodes(
+        true,
+        recordings,
+        program,
+        toUserTime,
+        userNow
+      );
+
+      expect(result.map((r) => r.id)).toEqual([1, 2]);
+    });
+
+    it('should keep the first airing and its backup when a repeat is listed first', () => {
+      const program = { tvg_id: 'show1', title: 'Football' };
+      const make = (id, channel, day) => ({
+        id,
+        channel,
+        start_time: `2024-01-0${day}T12:00:00`,
+        end_time: `2024-01-0${day}T15:00:00`,
+        custom_properties: {
+          program: { tvg_id: 'show1', title: 'Football', sub_title: 'A vs B' },
+        },
+      });
+
+      const result = RecordingDetailsModalUtils.getUpcomingEpisodes(
+        true,
+        [make(1, 'ch1', 5), make(2, 'ch1', 2), make(3, 'ch2', 2)],
+        program,
+        toUserTime,
+        userNow
+      );
+
+      expect(result.map((r) => r.id)).toEqual([2, 3]);
+    });
+
     it('should handle missing custom_properties', () => {
       const program = { tvg_id: 'show1', title: 'Test Show' };
       const recordings = [

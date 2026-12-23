@@ -41,7 +41,11 @@ from core.tasks import (
     release_rehash_locks,
     try_acquire_rehash_locks,
 )
-from apps.m3u.utils import hash_key_fields, parse_m3u_hash_keys
+from apps.m3u.utils import (
+    UNUSABLE_M3U_HASH_KEY_MESSAGE,
+    hash_key_fields,
+    parse_m3u_hash_keys,
+)
 from apps.accounts.permissions import (
     Authenticated,
     IsAdmin,
@@ -126,11 +130,25 @@ class CoreSettingsViewSet(viewsets.ModelViewSet):
             if isinstance(new_value, dict) and isinstance(old_value, dict):
                 old_hash = old_value.get("m3u_hash_key", "")
                 new_hash = new_value.get("m3u_hash_key", "")
-                new_keys = parse_m3u_hash_keys(new_hash)
+                # A new value the serializer will reject names no field here,
+                # including a key that mixes a real field with an unknown one.
+                # A corrupt stored value counts as empty, so repairing it
+                # still queues a rehash.
+                new_keys = []
+                if isinstance(new_hash, str):
+                    try:
+                        new_keys = parse_m3u_hash_keys(new_hash, strict=True)
+                    except ValueError:
+                        new_keys = []
+                old_fields = (
+                    hash_key_fields(old_hash)
+                    if isinstance(old_hash, str)
+                    else frozenset()
+                )
                 # Stream.generate_hash_key sorts field names, so reordering
                 # the same fields does not change hashes and must not gate
                 # the save or queue a rehash.
-                if hash_key_fields(old_hash) != frozenset(new_keys):
+                if new_keys and old_fields != frozenset(new_keys):
                     preacquired_locks, blocked, lock_token = try_acquire_rehash_locks(
                         account_id=None
                     )
@@ -299,12 +317,12 @@ class ProxySettingsViewSet(viewsets.ViewSet):
     def list(self, request):
         """Return proxy settings"""
         settings_obj, settings_data = self._get_or_create_settings()
-        return Response(settings_data)
+        return Response(CoreSettings.with_proxy_setting_defaults(settings_data))
 
     def retrieve(self, request, pk=None):
         """Return proxy settings regardless of ID"""
         settings_obj, settings_data = self._get_or_create_settings()
-        return Response(settings_data)
+        return Response(CoreSettings.with_proxy_setting_defaults(settings_data))
 
     def update(self, request, pk=None):
         """Update proxy settings"""
@@ -534,6 +552,14 @@ def rehash_streams_endpoint(request):
     try:
         # Get the current hash keys from settings
         hash_keys = parse_m3u_hash_keys(CoreSettings.get_m3u_hash_key())
+        if not hash_keys:
+            return Response(
+                {
+                    "success": False,
+                    "message": UNUSABLE_M3U_HASH_KEY_MESSAGE,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         preacquired_locks, blocked, lock_token = try_acquire_rehash_locks(account_id=None)
         if blocked:

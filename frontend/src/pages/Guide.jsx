@@ -56,7 +56,9 @@ import {
   getRuleByProgram,
   HOUR_WIDTH,
   mapProgramsByChannel,
-  mapRecordingsByProgramId,
+  mapRecordingsByChannel,
+  getProgramRecording,
+  getProgramRecordingCoverage,
   matchChannelByTvgId,
   MINUTE_BLOCK_WIDTH,
   MINUTE_INCREMENT,
@@ -93,6 +95,7 @@ import {
   useDateTimeFormat,
 } from '../utils/dateTimeUtils.js';
 import GuideRow from '../components/GuideRow.jsx';
+import RecordingIndicator from '../components/RecordingIndicator.jsx';
 import HourTimeline from '../components/HourTimeline';
 const ProgramRecordingModal = React.lazy(
   () => import('../components/forms/ProgramRecordingModal')
@@ -109,7 +112,7 @@ const ProgramSearchPanel = React.lazy(
 import { showNotification } from '../utils/notificationUtils.js';
 import ErrorBoundary from '../components/ErrorBoundary.jsx';
 import useAuthStore from '../store/auth';
-import { canManageDvr } from '../utils/dvrAccess';
+import { canManageDvr, canViewDvr } from '../utils/dvrAccess';
 
 export default function TVChannelGuide({ startDate, endDate }) {
   const [isChannelsLoading, setIsChannelsLoading] = useState(false);
@@ -117,11 +120,13 @@ export default function TVChannelGuide({ startDate, endDate }) {
   const MAX_ALL_CHANNELS = 99999;
 
   const recordings = useChannelsStore((s) => s.recordings);
+  const fetchGuideRecordings = useChannelsStore((s) => s.fetchGuideRecordings);
   const channelGroups = useChannelsStore((s) => s.channelGroups);
   const profiles = useChannelsStore((s) => s.profiles);
   const [isProgramsLoading, setIsProgramsLoading] = useState(true);
   const authUser = useAuthStore((s) => s.user);
   const canManage = canManageDvr(authUser);
+  const canViewRecordings = canViewDvr(authUser);
 
   const enableLogoRendering = useLogosStore((s) => s.enableLogoRendering);
   useEffect(() => {
@@ -295,6 +300,23 @@ export default function TVChannelGuide({ startDate, endDate }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allowAllGroups, channelGroups, searchQuery, selectedProfileId, groupRefetchKey]);
 
+  // Load the indicator recordings once per visit, after the channels and
+  // programs are in, so the request does not compete with them. The loading
+  // overlay does not wait for it.
+  const guideDataLoaded = !isProgramsLoading && !isChannelsLoading;
+  const recordingsRequestedRef = useRef(false);
+  useEffect(() => {
+    if (
+      !canViewRecordings ||
+      !guideDataLoaded ||
+      recordingsRequestedRef.current
+    ) {
+      return;
+    }
+    recordingsRequestedRef.current = true;
+    fetchGuideRecordings();
+  }, [canViewRecordings, guideDataLoaded, fetchGuideRecordings]);
+
   // Apply filters when search, group, or profile changes
   const filteredChannels = useMemo(() => {
     if (!guideChannels.length) return [];
@@ -395,8 +417,8 @@ export default function TVChannelGuide({ startDate, endDate }) {
     [programs, channelIdByTvgId, gridClock]
   );
 
-  const recordingsByProgramId = useMemo(
-    () => mapRecordingsByProgramId(recordings),
+  const recordingsByChannel = useMemo(
+    () => mapRecordingsByChannel(recordings),
     [recordings]
   );
 
@@ -967,9 +989,11 @@ export default function TVChannelGuide({ startDate, endDate }) {
         console.warn('Failed to fetch series rules metadata', error);
       }
 
-      setRecordingForProgram(recordingsByProgramId.get(program.id) || null);
+      setRecordingForProgram(
+        getProgramRecording(recordingsByChannel, channel?.id, program)
+      );
     },
-    [recordingsByProgramId, tvgsById]
+    [recordingsByChannel, tvgsById]
   );
 
   const recordOne = useCallback(async (program, channel) => {
@@ -1040,9 +1064,11 @@ export default function TVChannelGuide({ startDate, endDate }) {
     (program, channel) => {
       setSelectedProgram(program);
       setSelectedChannel(channel);
-      setRecordingForProgram(recordingsByProgramId.get(program.id) || null);
+      setRecordingForProgram(
+        getProgramRecording(recordingsByChannel, channel?.id, program)
+      );
     },
-    [recordingsByProgramId]
+    [recordingsByChannel]
   );
 
   const handleProgramClick = useCallback(
@@ -1201,7 +1227,11 @@ export default function TVChannelGuide({ startDate, endDate }) {
         (durationMinutes / MINUTE_INCREMENT) * MINUTE_BLOCK_WIDTH -
         PROGRAM_GAP_PX * 2;
 
-      const recording = recordingsByProgramId.get(program.id);
+      const recordingCoverage = getProgramRecordingCoverage(
+        recordingsByChannel,
+        channel?.id,
+        program
+      );
 
       const programStartInView = leftPx + PROGRAM_GAP_PX;
       const programEndInView = leftPx + PROGRAM_GAP_PX + widthPx;
@@ -1279,17 +1309,8 @@ export default function TVChannelGuide({ startDate, endDate }) {
                 fw={'bold'}
               >
                 <Group gap="xs" wrap="nowrap">
-                  {recording && (
-                    <div
-                      style={{
-                        borderRadius: '50%',
-                        width: '10px',
-                        height: '10px',
-                        display: 'flex',
-                        flexShrink: 0,
-                        backgroundColor: 'red',
-                      }}
-                    ></div>
+                  {recordingCoverage && (
+                    <RecordingIndicator coverage={recordingCoverage.coverage} />
                   )}
                   {program.title}
                 </Group>
@@ -1425,7 +1446,7 @@ export default function TVChannelGuide({ startDate, endDate }) {
         </Box>
       );
     },
-    [handleProgramClick, recordingsByProgramId, start, timeFormat]
+    [handleProgramClick, recordingsByChannel, start, timeFormat]
   );
 
   const contentWidth = useMemo(
@@ -1807,7 +1828,7 @@ export default function TVChannelGuide({ startDate, endDate }) {
                 nowMs={
                   searchMode === 'programs' ? convertToMs(now) : null
                 }
-                recordingsByProgramId={recordingsByProgramId}
+                recordingsByChannel={recordingsByChannel}
                 onSelect={handleSearchResultSelect}
               />
             </Suspense>
