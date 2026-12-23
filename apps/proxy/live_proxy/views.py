@@ -43,6 +43,7 @@ from .utils import get_logger
 from .config_helper import ConfigHelper
 import gevent
 from apps.proxy.utils import check_user_stream_limits
+from .output.hls.events import log_hls_connect
 from .output.hls.session import SESSION_TOKEN_HEADER, mint_hls_session
 
 logger = get_logger()
@@ -1049,6 +1050,10 @@ def stream_ts(
                 return JsonResponse(
                     {"error": "Failed to create HLS session"}, status=500
                 )
+            log_hls_connect(
+                proxy_server.redis_client, channel_id, client_id,
+                channel_display_name, client_ip, client_user_agent, user,
+            )
             response = HttpResponseRedirect(f"/proxy/hls/{token}/index.m3u8")
             response[SESSION_TOKEN_HEADER] = token
             response["Access-Control-Expose-Headers"] = SESSION_TOKEN_HEADER
