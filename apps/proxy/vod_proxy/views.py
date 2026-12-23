@@ -37,6 +37,29 @@ from core.utils import ACCEPT_MEDIA, dispatcharr_user_agent, RedisClient
 
 logger = logging.getLogger(__name__)
 
+# RFC 9209 section 2.3.12: the intermediary has no connection left to the next
+# hop. The first item names this proxy with a deployment alias (section 2), so
+# the header says nothing about the product, the provider, or other viewers.
+PROXY_STATUS_CONNECTION_LIMIT = "media-gateway; error=connection_limit_reached"
+
+
+class _AtConnectionLimit:
+    """
+    Falsy result of a selection that failed only because of connection limits.
+
+    Callers that only need to know nothing was selected can treat it like the
+    ``None`` returned for any other failure. ``blocked`` holds what was at a
+    limit: profiles from ``_get_m3u_profile``, ``(relation, profile)`` pairs
+    from ``_select_vod_stream``.
+    """
+
+    def __init__(self, blocked):
+        self.blocked = tuple(blocked)
+
+    def __bool__(self):
+        return False
+
+
 _request_times = {}
 
 
@@ -272,7 +295,9 @@ def _select_vod_stream(
     not reserve/hold a slot after picking a URL.
 
     Returns a dict with content_obj, m3u_account, m3u_profile, current_connections,
-    and final_stream_url; or None when nothing usable is found.
+    and final_stream_url; or a falsy result when nothing usable is found:
+    _AtConnectionLimit when connection limits kept every candidate out, None
+    otherwise.
     """
     content_obj, relation, candidates = _get_content_and_relation(
         content_type, content_id, preferred_m3u_account_id, preferred_stream_id
@@ -290,6 +315,8 @@ def _select_vod_stream(
     else:
         candidate_profiles = [(cand, None) for cand in ordered]
 
+    at_limit = []  # (relation, profile) pairs kept out only by a connection limit
+    other_failure = False
     for cand, selected_profile in candidate_profiles:
         cand_account = cand.m3u_account
 
@@ -305,6 +332,10 @@ def _select_vod_stream(
             restrict_to_profile_ids=restrict_to_profile_ids,
         )
         if not profile_result or not profile_result[0]:
+            if isinstance(profile_result, _AtConnectionLimit):
+                at_limit.extend((cand, p) for p in profile_result.blocked)
+            else:
+                other_failure = True
             logger.warning(
                 "[VOD-FAILOVER] Account %s at capacity or has no profile, trying next",
                 cand_account.name,
@@ -316,6 +347,7 @@ def _select_vod_stream(
         if not final_stream_url or not final_stream_url.startswith(
             ("http://", "https://")
         ):
+            other_failure = True
             if final_stream_url:
                 logger.warning(
                     "[VOD-FAILOVER] Invalid stream URL from account %s profile %s: %s",
@@ -338,7 +370,51 @@ def _select_vod_stream(
             "final_stream_url": final_stream_url,
         }
 
+    if at_limit and not other_failure:
+        return _AtConnectionLimit(at_limit)
     return None
+
+
+def _is_sendable_url(url):
+    """
+    True for an http(s) URL that requests would agree to send.
+
+    Parsed locally by the client playback uses, so a missing host or a bad port
+    counts as it would at playback. Nothing is sent.
+    """
+    if not url or not url.startswith(("http://", "https://")):
+        return False
+    try:
+        requests.Request("GET", url).prepare()
+    except (requests.RequestException, ValueError):
+        return False
+    return True
+
+
+def _no_stream_response(content_type, selection):
+    """
+    503 for a proxied title that no provider can serve right now.
+
+    When connection limits are the only obstacle, the response also carries the
+    RFC 9209 connection-limit signal, so a client can tell "all connections are
+    in use" from any other failure. Every profile at a limit must also yield an
+    address playback could be sent to, so a provider that would still fail once
+    a slot frees up is never reported as busy. Nothing here reads a counter or
+    contacts a provider. Status and body are the same either way.
+    """
+    response = HttpResponse("No available stream", status=503)
+    try:
+        limit_only = isinstance(selection, _AtConnectionLimit) and all(
+            _is_sendable_url(_build_vod_stream_url(relation, profile, content_type))
+            for relation, profile in selection.blocked
+        )
+    except Exception:
+        limit_only = False
+    if limit_only:
+        response["Proxy-Status"] = PROXY_STATUS_CONNECTION_LIMIT
+        # Lets a browser player on another origin read this one field.
+        response["Access-Control-Expose-Headers"] = "Proxy-Status"
+    return response
 
 
 def _get_content_and_relation(content_type, content_id, preferred_m3u_account_id=None, preferred_stream_id=None):
@@ -589,7 +665,10 @@ def _build_vod_stream_url(relation, m3u_profile, content_type):
 
     url = relation.get_stream_url(m3u_profile)
     if url:
-        logger.info("[VOD-URL] Built XC URL from transformed credentials: %s", url)
+        logger.info(
+            "[VOD-URL] Built XC URL from transformed credentials for profile %s",
+            getattr(m3u_profile, "id", None),
+        )
     return url
 
 
@@ -606,11 +685,15 @@ def _get_m3u_profile(m3u_account, profile_id, session_id=None, restrict_to_profi
             never falls back to a profile the caller isn't permitted to use.
 
     Returns:
-        tuple: (M3UAccountProfile, current_connections) or None if no profile found
+        tuple: (M3UAccountProfile, current_connections), or a falsy result if no
+        profile found: _AtConnectionLimit holding the profiles tried when an
+        unrestricted selection finds each one at a connection limit, None
+        otherwise
     """
     try:
         from apps.m3u.connection_pool import (
             get_profile_connection_count,
+            pool_capacity_for_profile,
             pool_has_capacity_for_profile,
         )
         redis_client = RedisClient.get_client()
@@ -721,20 +804,25 @@ def _get_m3u_profile(m3u_account, profile_id, session_id=None, restrict_to_profi
             # Check profiles in order: default first, then others
             profiles = [default_profile] + list(m3u_profiles.filter(is_default=False))
 
+        unavailable = set()
         for profile in profiles:
             current_connections = get_profile_connection_count(profile, redis_client)
 
-            if pool_has_capacity_for_profile(profile, redis_client):
+            capacity = pool_capacity_for_profile(profile, redis_client)
+            if capacity == "available":
                 logger.info(f"[PROFILE-SELECTION] Selected profile {profile.id} ({profile.name}): {current_connections}/{profile.max_streams} connections")
                 return (profile, current_connections)
             else:
+                unavailable.add(capacity)
                 logger.debug(
                     f"[PROFILE-SELECTION] Profile {profile.id} unavailable "
                     f"(profile={current_connections}/{profile.max_streams})"
                 )
 
-        # All profiles are at capacity - return None to trigger error response
         logger.error(f"[PROFILE-SELECTION] All profiles at capacity for M3U account {m3u_account.id}, rejecting request")
+        # The Redirect allowlist never reports a limit, so it keeps plain None.
+        if unavailable == {"full"} and restrict_to_profile_ids is None:
+            return _AtConnectionLimit(profiles)
         return None
 
     except Exception as e:
@@ -950,7 +1038,7 @@ def stream_vod(
                 content_type,
                 content_id,
             )
-            return HttpResponse("No available stream", status=503)
+            return _no_stream_response(content_type, selected)
 
         content_obj = selected["content_obj"]
         m3u_account = selected["m3u_account"]
@@ -1104,7 +1192,7 @@ def head_vod(request, content_type, content_id, session_id=None, profile_id=None
                 content_type,
                 content_id,
             )
-            return HttpResponse("No available stream", status=503)
+            return _no_stream_response(content_type, selected)
 
         content_obj = selected["content_obj"]
         m3u_account = selected["m3u_account"]

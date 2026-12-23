@@ -13,7 +13,9 @@ from apps.m3u.connection_pool import (
     get_enforced_server_group_for_profile,
     get_profile_connection_count,
     get_profile_credential_fingerprint,
+    group_capacity_for_profile,
     group_has_capacity_for_profile,
+    pool_capacity_for_profile,
     pool_has_capacity_for_profile,
     profile_has_capacity_for_selection,
     profile_connections_key,
@@ -760,6 +762,54 @@ class PoolEnforcementTests(TestCase):
         reserved, _count, reason = reserve_profile_slot(profile2, self.redis)
         self.assertFalse(reserved)
         self.assertEqual(reason, "credential_full")
+
+    def test_capacity_check_gives_the_reason(self):
+        cred_key = server_group_connections_key(
+            self.group.id, get_profile_credential_fingerprint(self.profile)
+        )
+
+        def capacity():
+            reason = pool_capacity_for_profile(self.profile, self.redis)
+            # The yes/no check other callers use still gives the same answer.
+            self.assertEqual(
+                pool_has_capacity_for_profile(self.profile, self.redis),
+                reason == "available",
+            )
+            return reason
+
+        self.assertEqual(capacity(), "available")
+
+        self.redis.set(cred_key, 1)  # the shared login is at its limit
+        self.assertEqual(capacity(), "full")
+        self.assertEqual(group_capacity_for_profile(self.profile, self.redis), "full")
+
+        self.redis.set(cred_key, 0)
+        self.redis.set(profile_connections_key(self.profile.id), 1)
+        with patch(
+            "apps.m3u.connection_pool.get_profile_credential_fingerprint"
+        ) as fingerprint:
+            self.assertEqual(capacity(), "full")
+        # A profile at its own limit is decided without looking at its pool.
+        fingerprint.assert_not_called()
+
+    def test_pooled_login_that_cannot_be_resolved_is_not_a_limit(self):
+        self.profile.search_pattern = "no/match/here"
+        self.profile.replace_pattern = "user1/user1pass"
+        self.profile.save()
+
+        self.assertEqual(
+            pool_capacity_for_profile(self.profile, self.redis), "indeterminate"
+        )
+        self.assertEqual(
+            group_capacity_for_profile(self.profile, self.redis), "indeterminate"
+        )
+        self.assertFalse(pool_has_capacity_for_profile(self.profile, self.redis))
+
+        # An unlimited profile skips the pool, as before.
+        self.profile.max_streams = 0
+        self.assertEqual(
+            pool_capacity_for_profile(self.profile, self.redis), "available"
+        )
 
 
 class StaleAssignmentTests(TestCase):
