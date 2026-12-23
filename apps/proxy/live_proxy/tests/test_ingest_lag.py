@@ -26,7 +26,14 @@ from apps.proxy.live_proxy.input.ingest_lag import (
 from apps.proxy.live_proxy.channel_status import ChannelStatus
 from apps.proxy.live_proxy.input.buffer import StreamBuffer
 from apps.proxy.live_proxy.input.manager import StreamManager
+from apps.proxy.live_proxy.tests.test_ts_clock import (
+    VIDEO_PID,
+    make_filler,
+    make_pcr,
+    make_pes_pts,
+)
 from apps.proxy.live_proxy.ts_clock import wrap_delta_seconds
+from apps.proxy.ts_psi import TS_PACKET_SIZE
 
 PID = 0x100
 WALL0 = 1_000_000.0
@@ -1724,6 +1731,47 @@ class IngestSampleGateTests(SimpleTestCase):
         self.assertFalse(manager.buffering)
         self.assertIsNone(manager._last_published_cushion_remaining)
         manager.buffer.redis_client.hdel.assert_called()
+
+
+class IngestPacketBoundaryTests(SimpleTestCase):
+    """The buffer frames reads every 188 bytes from the first byte received,
+    so a source that does not start on a packet boundary stays off it."""
+
+    PACKETS_PER_READ = 8
+    READS = 12
+
+    def _feed(self, prefix):
+        """Feed a realtime stream that opens with ``prefix`` through the hook."""
+        stream = bytearray(prefix)
+        for i in range(self.READS + 1):
+            stream += make_pes_pts(VIDEO_PID, 10.0 + i * 0.25)
+            stream += make_filler() * (self.PACKETS_PER_READ - 1)
+        manager = make_manager()
+        size = self.PACKETS_PER_READ * TS_PACKET_SIZE
+        for i in range(self.READS):
+            manager._on_packets_received(
+                bytes(stream[i * size:(i + 1) * size]), wall=WALL0 + i * 0.25
+            )
+        return manager
+
+    def test_the_media_clock_is_followed_from_the_real_packet_boundary(self):
+        cases = {
+            "starts mid-packet": make_filler()[100:],
+            "text preamble": b"<br />\n<b>Warning</b>: on line 12<br />\n",
+            # Bytes at the framing offset that parse as a PCR, like payload can.
+            "decoy clock": make_pcr(0x0ABC, 500.0)[:60],
+        }
+        for label, prefix in cases.items():
+            with self.subTest(label):
+                manager = self._feed(prefix)
+                self.assertEqual(manager.ingest_lag.locked_pid, VIDEO_PID)
+                calls = manager.buffer.note_media_clock.call_args_list
+                self.assertEqual(len(calls), self.READS)
+                self.assertAlmostEqual(
+                    calls[-1].args[0], 10.0 + (self.READS - 1) * 0.25, places=3
+                )
+                # The offset handed to the chunk buffer points at the real packet.
+                self.assertEqual(calls[-1].kwargs["offset_in_append"], len(prefix))
 
 
 class IngestStopSafetyTests(SimpleTestCase):

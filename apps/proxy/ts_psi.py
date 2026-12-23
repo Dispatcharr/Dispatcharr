@@ -4,8 +4,9 @@ Stream types, descriptor tags, PAT/PMT parsing, and section reassembly.
 Stdlib only, so it stays unit-testable without Django or Redis.
 """
 
-# ISO/IEC 13818-1 transport packet size.
+# ISO/IEC 13818-1 transport packet size and sync byte.
 TS_PACKET_SIZE = 188
+TS_SYNC_BYTE = 0x47
 
 STREAM_TYPE_MPEG1_VIDEO = 0x01
 STREAM_TYPE_MPEG2_VIDEO = 0x02
@@ -70,6 +71,27 @@ AUDIO_STREAM_TYPES = {
     STREAM_TYPE_AC3: "ac3",
     STREAM_TYPE_EAC3: "eac3",
 }
+
+
+def find_ts_sync(buf):
+    """Byte offset of the first MPEG-TS packet boundary in ``buf``, or -1.
+
+    A boundary is a sync byte that repeats at the next two packet positions,
+    so a stray 0x47 in payload is not taken for one. Used to skip a leading
+    partial packet or a PHP/HTML preamble.
+    """
+    end = len(buf) - 2 * TS_PACKET_SIZE
+    if end <= 0:
+        return -1
+    off = buf.find(TS_SYNC_BYTE, 0, end)
+    while off >= 0:
+        if (
+            buf[off + TS_PACKET_SIZE] == TS_SYNC_BYTE
+            and buf[off + 2 * TS_PACKET_SIZE] == TS_SYNC_BYTE
+        ):
+            return off
+        off = buf.find(TS_SYNC_BYTE, off + 1, end)
+    return -1
 
 
 def packet_pid(packet):

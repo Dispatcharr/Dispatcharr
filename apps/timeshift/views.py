@@ -50,10 +50,10 @@ from apps.timeshift.redis_keys import (
 
 stats_channel_id = make_stats_channel_id
 from dispatcharr.utils import get_client_ip
+from apps.proxy.ts_psi import find_ts_sync
 from apps.proxy.utils import (
     _timeshift_stop_channel_id,
     check_user_stream_limits,
-    find_ts_sync,
     get_user_active_connections,
 )
 from core.utils import (
