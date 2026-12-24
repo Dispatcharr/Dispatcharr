@@ -654,6 +654,7 @@ Writes under `data_dir` do not need `filesystem_write`. A plugin that writes any
 - For long-running work, set `"async": true` on an action or call `context["dispatch_task"]`. Dispatcharr runs the work on its background queue and records progress and task history. Use `context["report_progress"]` from dispatched work to update the UI.
 - For a long-lived service, use `on_leader_acquired(context)` and `on_leader_lost(context)`. Dispatcharr elects one process to run the service and calls the lost hook when leadership is released.
 - Use `context["dispatch_internal_task"]` only for an explicitly approved first-party Dispatcharr task. It is not a general way to queue arbitrary Celery task names.
+- Plugin-local imports of `fcntl.flock()` retry blocking shared and exclusive locks cooperatively. Explicit nonblocking locks and unlocks are unchanged. This is best effort and does not isolate plugin code or impose a timeout, so plugins should still bound their own lock waits.
 
 ### Version 1 to 2
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Plugin file-lock contention no longer blocks web workers in common cases.** Blocking `fcntl.flock()` calls through plugin-local imports now retry cooperatively. Existing nonblocking calls and unlocks are unchanged. This change may affect plugins that depend on the exact behavior of blocking file locks.
+
 ## [0.35.1] - 2026-12-23
 
 ### Fixed

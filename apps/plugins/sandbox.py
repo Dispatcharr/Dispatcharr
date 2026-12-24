@@ -4,7 +4,10 @@ Wrappers are installed in a plugin module's builtins rather than globally. They
 are defense in depth only: a plugin shares this interpreter and is not isolated.
 """
 import builtins
+import errno
+import operator
 import os
+import time
 from contextvars import copy_context
 from functools import wraps
 from types import ModuleType
@@ -31,6 +34,24 @@ def _context_thread(thread_cls):
             return self._plugin_context.run(super().run)
 
     return ContextThread
+
+
+def _cooperative_flock(module):
+    """Preserve blocking flock behavior without blocking a patched gevent hub."""
+    @wraps(module.flock)
+    def guarded(fd, operation):
+        flags = operator.index(operation)
+        if not flags & (module.LOCK_SH | module.LOCK_EX) or flags & module.LOCK_NB:
+            return module.flock(fd, operation)
+        while True:
+            try:
+                return module.flock(fd, flags | module.LOCK_NB)
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                # gevent patches time.sleep in web workers; elsewhere it waits normally.
+                time.sleep(0.05)
+    return guarded
 
 
 class _SocketProxy:
@@ -145,6 +166,8 @@ def plugin_builtins(plugin_key: str, plugin_path: str, storage_key: str = "") ->
     @wraps(original_import)
     def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
         module = original_import(name, globals, locals, fromlist, level)
+        if name == "fcntl" and level == 0:
+            return _ModuleProxy(module, {"flock": lambda value: _cooperative_flock(module)})
         if current_plugin_key() != plugin_key:
             return module
         if name in {"urllib.request", "http.client"}:
