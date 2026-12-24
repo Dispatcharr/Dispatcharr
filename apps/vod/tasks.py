@@ -49,6 +49,48 @@ def _existing_vod_row(key, existing):
     return None
 
 
+def _same_logo_source(current_url, incoming_url):
+    """True when two logo URLs differ only in their query string.
+
+    Some providers put the poster path in a query parameter encrypted with a
+    random salt (e.g. ``channel-logo.php?k=U2FsdGVkX1...``), so the same image
+    gets a new URL on every API call. Treating those as the same source keeps
+    each refresh from creating a new VODLogo and orphaning the previous one.
+    """
+    from urllib.parse import urlsplit
+    try:
+        a, b = urlsplit(current_url), urlsplit(incoming_url)
+    except ValueError:
+        return False
+    if not a.query and not b.query:
+        return False
+    return (a.scheme.lower(), a.netloc.lower(), a.path) == (b.scheme.lower(), b.netloc.lower(), b.path)
+
+
+def _pin_unchanged_logo_urls(keys_map, existing_rows):
+    """Keep an existing row's logo when the incoming URL is the same source.
+
+    Rewrites ``data['logo_url']`` in place for matching rows so the logo
+    creation step that follows sees a URL that already exists.
+    """
+    rows = {key: _existing_vod_row(key, existing_rows) for key in keys_map}
+    logo_ids = {row.logo_id for row in rows.values() if row is not None and row.logo_id}
+    if not logo_ids:
+        return 0
+    current_urls = dict(VODLogo.objects.filter(id__in=logo_ids).values_list('id', 'url'))
+    pinned = 0
+    for key, data in keys_map.items():
+        row = rows[key]
+        incoming = data.get('logo_url')
+        if row is None or not row.logo_id or not incoming:
+            continue
+        current = current_urls.get(row.logo_id)
+        if current and current != incoming and _same_logo_source(current, incoming):
+            data['logo_url'] = current
+            pinned += 1
+    return pinned
+
+
 def _name_year_keys_including_untagged(name_year_language_keys):
     """Include the untagged (name, year, '') key so the fallback above can see it."""
     keys = list(name_year_language_keys)
@@ -631,6 +673,33 @@ def process_movie_batch(account, batch, categories, relations, scan_start_time=N
         except Exception as e:
             logger.error(f"Error preparing movie {movie_data.get('name', 'Unknown')}: {str(e)}")
 
+    # Get existing movies based on our keys
+    existing_movies = {}
+
+    # Query by TMDB IDs
+    tmdb_ids = {k[1] for k in movie_keys if k[0] == 'tmdb'}
+    if tmdb_ids:
+        for movie in Movie.objects.filter(tmdb_id__in=tmdb_ids):
+            existing_movies[('tmdb', movie.tmdb_id, movie.language)] = movie
+
+    # Query by IMDB IDs
+    imdb_ids = {k[1] for k in movie_keys if k[0] == 'imdb'}
+    if imdb_ids:
+        for movie in Movie.objects.filter(imdb_id__in=imdb_ids):
+            existing_movies[('imdb', movie.imdb_id, movie.language)] = movie
+
+    # Query by name+year+language for movies without external IDs
+    name_year_keys = _name_year_keys_including_untagged(
+        [k[1:] for k in movie_keys if k[0] == 'name']
+    )
+    for key_tuple, movie in lookup_by_name_year(Movie, name_year_keys).items():
+        existing_movies[('name', *key_tuple)] = movie
+
+    # Keep current logos whose URL only changed in its query string
+    pinned = _pin_unchanged_logo_urls(movie_keys, existing_movies)
+    if pinned:
+        logger.debug(f"Kept {pinned} existing movie logos with rotated URLs")
+
     # Collect all logo URLs and create logos in batch
     logo_urls = set()
     logo_url_to_name = {}  # Map logo URLs to movie names
@@ -667,28 +736,6 @@ def process_movie_batch(account, batch, categories, relations, scan_start_time=N
             logger.info(f"Created {len(newly_created)} new VOD logos for movies")
         except Exception as e:
             logger.warning(f"Failed to create VOD logos: {e}")
-
-    # Get existing movies based on our keys
-    existing_movies = {}
-
-    # Query by TMDB IDs
-    tmdb_ids = {k[1] for k in movie_keys if k[0] == 'tmdb'}
-    if tmdb_ids:
-        for movie in Movie.objects.filter(tmdb_id__in=tmdb_ids):
-            existing_movies[('tmdb', movie.tmdb_id, movie.language)] = movie
-
-    # Query by IMDB IDs
-    imdb_ids = {k[1] for k in movie_keys if k[0] == 'imdb'}
-    if imdb_ids:
-        for movie in Movie.objects.filter(imdb_id__in=imdb_ids):
-            existing_movies[('imdb', movie.imdb_id, movie.language)] = movie
-
-    # Query by name+year+language for movies without external IDs
-    name_year_keys = _name_year_keys_including_untagged(
-        [k[1:] for k in movie_keys if k[0] == 'name']
-    )
-    for key_tuple, movie in lookup_by_name_year(Movie, name_year_keys).items():
-        existing_movies[('name', *key_tuple)] = movie
 
     # existing_relations was already prefetched above (before movie_keys was
     # built) so per-row identity could pin to it.
@@ -1009,6 +1056,33 @@ def process_series_batch(account, batch, categories, relations, scan_start_time=
         except Exception as e:
             logger.error(f"Error preparing series {series_data.get('name', 'Unknown')}: {str(e)}")
 
+    # Get existing series based on our keys - same pattern as movies
+    existing_series = {}
+
+    # Query by TMDB IDs
+    tmdb_ids = {k[1] for k in series_keys if k[0] == 'tmdb'}
+    if tmdb_ids:
+        for series in Series.objects.filter(tmdb_id__in=tmdb_ids):
+            existing_series[('tmdb', series.tmdb_id, series.language)] = series
+
+    # Query by IMDB IDs
+    imdb_ids = {k[1] for k in series_keys if k[0] == 'imdb'}
+    if imdb_ids:
+        for series in Series.objects.filter(imdb_id__in=imdb_ids):
+            existing_series[('imdb', series.imdb_id, series.language)] = series
+
+    # Query by name+year+language for series without external IDs
+    name_year_keys = _name_year_keys_including_untagged(
+        [k[1:] for k in series_keys if k[0] == 'name']
+    )
+    for key_tuple, series in lookup_by_name_year(Series, name_year_keys).items():
+        existing_series[('name', *key_tuple)] = series
+
+    # Keep current logos whose URL only changed in its query string
+    pinned = _pin_unchanged_logo_urls(series_keys, existing_series)
+    if pinned:
+        logger.debug(f"Kept {pinned} existing series logos with rotated URLs")
+
     # Collect all logo URLs and create logos in batch
     logo_urls = set()
     logo_url_to_name = {}  # Map logo URLs to series names
@@ -1045,28 +1119,6 @@ def process_series_batch(account, batch, categories, relations, scan_start_time=
             logger.info(f"Created {len(newly_created)} new VOD logos for series")
         except Exception as e:
             logger.warning(f"Failed to create VOD logos: {e}")
-
-    # Get existing series based on our keys - same pattern as movies
-    existing_series = {}
-
-    # Query by TMDB IDs
-    tmdb_ids = {k[1] for k in series_keys if k[0] == 'tmdb'}
-    if tmdb_ids:
-        for series in Series.objects.filter(tmdb_id__in=tmdb_ids):
-            existing_series[('tmdb', series.tmdb_id, series.language)] = series
-
-    # Query by IMDB IDs
-    imdb_ids = {k[1] for k in series_keys if k[0] == 'imdb'}
-    if imdb_ids:
-        for series in Series.objects.filter(imdb_id__in=imdb_ids):
-            existing_series[('imdb', series.imdb_id, series.language)] = series
-
-    # Query by name+year+language for series without external IDs
-    name_year_keys = _name_year_keys_including_untagged(
-        [k[1:] for k in series_keys if k[0] == 'name']
-    )
-    for key_tuple, series in lookup_by_name_year(Series, name_year_keys).items():
-        existing_series[('name', *key_tuple)] = series
 
     # existing_relations was already prefetched above (before series_keys was
     # built) so per-row identity could pin to it.
