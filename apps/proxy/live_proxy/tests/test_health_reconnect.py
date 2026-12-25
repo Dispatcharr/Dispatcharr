@@ -13,6 +13,7 @@ mean anything:
    ``max_retries`` / the retry window, so a URL that keeps dying eventually
    fails over instead of reconnecting forever.
 """
+import threading
 import time
 from unittest.mock import patch
 
@@ -39,6 +40,7 @@ def _make_manager(**overrides):
     sm.url_switching = False
     sm.url_switch_start_time = 0
     sm.url_switch_timeout = 10
+    sm._url_switch_lock = threading.Lock()
     sm.transcode = False
     sm.retry_count = 0
     sm.max_retries = 3
