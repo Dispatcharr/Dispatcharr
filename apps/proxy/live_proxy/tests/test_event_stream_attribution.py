@@ -5,6 +5,7 @@ stream_switch are logged from the StreamManager, which already tracks
 current_stream_id. These tests pin the attribution fields on each event and
 the reason recorded for stream switches.
 """
+import threading
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
@@ -260,6 +261,7 @@ def _make_switchable_manager(current_stream_id=100, url="http://current", redis_
     sm.url_switching = False
     sm.url_switch_start_time = None
     sm.url_switch_timeout = 20
+    sm._url_switch_lock = threading.Lock()
     sm.buffering = False
     sm.buffering_start_time = None
     sm._smoothed_output_bitrate = None

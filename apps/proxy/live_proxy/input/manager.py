@@ -46,6 +46,9 @@ class StreamManager:
     # Advanced stream analysis state. None means the feature is off, and
     # __init__ replaces it only when the setting is on.
     ingest_lag = None
+    # Pipe fetch_chunk() is waiting on in select(). While set, only the reader
+    # may close that pipe.
+    _selecting_socket = None
     # VLC has no end-of-probe marker. Buffer its stream info and write the DB
     # once stderr has been quiet this long, and again when the reader exits.
     _VLC_DB_FLUSH_DELAY = 1.5
@@ -82,6 +85,8 @@ class StreamManager:
         self.url_switching = False
         self.url_switch_start_time = 0
         self.url_switch_timeout = ConfigHelper.url_switch_timeout()
+        # Held for a whole update_url() call, so one switch finishes before the next.
+        self._url_switch_lock = threading.Lock()
         self.buffering = False
         self.buffering_timeout = ConfigHelper.buffering_timeout()
         self.buffering_speed = ConfigHelper.buffering_speed()
@@ -2397,11 +2402,41 @@ class StreamManager:
         previous_provider_name describe the stream being left; failover passes
         them from the alternate-stream lookup, while manual switches fall back
         to the stream_name still held in the channel metadata hash.
+
+        Calls for one channel run one at a time. Returns False when new_url was
+        already in use at the time of the call, or when an earlier switch does
+        not finish within url_switch_timeout. A caller that waited while another
+        switch moved to the same URL gets True, because that switch did what it
+        asked for.
         """
         if new_url == self.url:
             logger.info(f"URL unchanged: {new_url}")
             return False
 
+        # Callers include the worker's event listener and the stream greenlet, so a
+        # stuck switch must not hold them forever.
+        if not self._url_switch_lock.acquire(timeout=self.url_switch_timeout):
+            logger.error(
+                f"Gave up switching channel {self.channel_id}: another switch has "
+                f"been running for over {self.url_switch_timeout}s"
+            )
+            return False
+        try:
+            if new_url == self.url:
+                logger.info(
+                    f"Another switch already moved channel {self.channel_id} to {new_url}"
+                )
+                return True
+            return self._update_url_locked(
+                new_url, stream_id, m3u_profile_id, reason,
+                previous_stream_name, previous_provider_name,
+            )
+        finally:
+            self._url_switch_lock.release()
+
+    def _update_url_locked(self, new_url, stream_id, m3u_profile_id, reason,
+                           previous_stream_name, previous_provider_name):
+        """Do the switch for update_url(), which holds _url_switch_lock."""
         if previous_stream_name is None and hasattr(self.buffer, 'redis_client') and self.buffer.redis_client:
             try:
                 previous_stream_name = self._decode_redis_value(
@@ -2796,25 +2831,33 @@ class StreamManager:
 
     def _close_socket(self):
         """Close socket and transcode resources as needed"""
+        # Claim the process, HTTP reader and pipe together, before anything below
+        # can yield.
+        # A concurrent caller then finds nothing to close, and a connection opened
+        # while we wait is not mistaken for ours.
+        proc = self.transcode_process
+        http_reader = getattr(self, 'http_reader', None)
+        sock = self.socket
+        self.transcode_process = None
+        self.http_reader = None
+        self.socket = None
+
         # First try to use _close_connection for HTTP resources
         if self.current_response or self.current_session:
             self._close_connection()
 
         # Stop HTTP reader thread if it exists
-        if hasattr(self, 'http_reader') and self.http_reader:
+        if http_reader:
             try:
                 logger.debug(f"Stopping HTTP reader thread for channel {self.channel_id}")
-                self.http_reader.stop()
-                self.http_reader = None
+                http_reader.stop()
             except Exception as e:
                 logger.debug(f"Error stopping HTTP reader for channel {self.channel_id}: {e}")
 
-        # Kill proc before closing self.socket. Closing relay_read while the stream
+        # Kill proc before closing its pipe. Closing relay_read while the stream
         # OS thread is blocked in select() on it does not reliably wake that select()
         # on Linux. Killing ffmpeg closes its relay_write, sending EOF to the stream
-        # thread naturally. We close self.socket afterward as cleanup only.
-        proc = self.transcode_process
-        self.transcode_process = None  # claim early so concurrent greenlets skip this block
+        # thread naturally. We close the pipe afterward as cleanup only.
         if proc:
             try:
                 logger.debug(f"Killing transcode process for channel {self.channel_id}")
@@ -2835,9 +2878,11 @@ class StreamManager:
                     logger.error(f"Final kill attempt failed for channel {self.channel_id}: {e}")
 
         # Close relay socket after proc death; stream thread has already unblocked via EOF.
-        if self.socket:
+        # If it is still in select(), it closes the pipe itself on the way out: libev
+        # aborts the worker when an fd is closed before a new watcher reaches epoll.
+        if sock and sock is not self._selecting_socket:
             try:
-                self.socket.close()
+                sock.close()
             except Exception as e:
                 logger.debug(f"Error closing socket for channel {self.channel_id}: {e}")
 
@@ -2877,7 +2922,6 @@ class StreamManager:
                     logger.debug(f"Cleared transcode active flag for channel {self.channel_id}")
                 except Exception as e:
                     logger.debug(f"Error clearing transcode flag for channel {self.channel_id}: {e}")
-        self.socket = None
         self.connected = False
         # Cancel any remaining buffer check timers
         for timer in list(self._buffer_check_timers):
@@ -2937,15 +2981,22 @@ class StreamManager:
                         self.connected = False
                         return False
 
+                    self._selecting_socket = sock
                     try:
                         ready, _, _ = _select.select([fd], [], [], chunk_timeout)
                     except (ValueError, OSError):
+                        if self.socket is not sock:
+                            sock.close()
                         self.connected = False
                         return False
+                    finally:
+                        self._selecting_socket = None
 
-                    # Stop closed or replaced the FileIO while we waited. The
-                    # fd number may already belong to another channel's pipe.
+                    # _close_socket() claimed the FileIO while we waited and left
+                    # closing it to us. Do not read it: if it is already closed, the
+                    # fd number may belong to another channel's pipe.
                     if self.socket is not sock or sock.closed:
+                        sock.close()
                         return False
 
                     if not ready:
