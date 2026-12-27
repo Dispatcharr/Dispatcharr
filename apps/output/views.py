@@ -1341,6 +1341,9 @@ def xc_get_series(request, user, category_id=None):
     rel_filters = {"m3u_account__is_active": True}
     if category_id is not None:
         rel_filters["category_id"] = category_id
+    # Non-admins with Hide Mature Content skip adult series.
+    if user.user_level < 10 and (user.custom_properties or {}).get('hide_adult_content', False):
+        rel_filters["series__is_adult"] = False
 
     relations = _xc_fetch_priority_distinct_relations(
         manager=M3USeriesRelation.objects,
@@ -1416,6 +1419,9 @@ def xc_get_series_info(request, user, series_id):
 
     # Users with VOD access get series from all active M3U accounts
     filters = {"series_id": series_id, "m3u_account__is_active": True}
+
+    if user.user_level < 10 and (user.custom_properties or {}).get('hide_adult_content', False):
+        filters["series__is_adult"] = False
 
     try:
         series_relation = (

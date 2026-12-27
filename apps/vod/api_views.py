@@ -354,10 +354,11 @@ class SeriesFilter(django_filters.FilterSet):
     year = django_filters.NumberFilter()
     year_gte = django_filters.NumberFilter(field_name="year", lookup_expr="gte")
     year_lte = django_filters.NumberFilter(field_name="year", lookup_expr="lte")
+    is_adult = django_filters.BooleanFilter()
 
     class Meta:
         model = Series
-        fields = ['name', 'm3u_account', 'category', 'year']
+        fields = ['name', 'm3u_account', 'category', 'year', 'is_adult']
 
     def filter_category(self, queryset, name, value):
         """Custom category filter that handles 'name|type' format"""
@@ -426,9 +427,16 @@ class SeriesViewSet(RawImageContentNegotiationMixin, viewsets.ReadOnlyModelViewS
             return Series.objects.none()
 
         # Only return series that have active M3U relations.
-        return Series.objects.filter(
+        qs = Series.objects.filter(
             m3u_relations__m3u_account__is_active=True
         ).distinct().select_related('logo').prefetch_related('m3u_relations__m3u_account')
+        if (
+            user is not None
+            and user.user_level < 10
+            and (user.custom_properties or {}).get('hide_adult_content', False)
+        ):
+            qs = qs.filter(is_adult=False)
+        return qs
 
     @extend_schema(responses=M3USeriesRelationSerializer(many=True))
     @action(
