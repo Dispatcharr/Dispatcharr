@@ -1,6 +1,5 @@
 import React, {
   Suspense,
-  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -8,35 +7,32 @@ import React, {
   useState,
 } from 'react';
 import {
-  ActionIcon,
   Alert,
-  Box,
-  Button,
   Checkbox,
   Divider,
   Flex,
   Loader,
   SegmentedControl,
-  SimpleGrid,
   Stack,
   Text,
   TextInput,
-  Tooltip,
 } from '@mantine/core';
-import { CircleCheck, CircleX, Info, Settings as Cog } from 'lucide-react';
+import { Info } from 'lucide-react';
 import GroupConfigureModal from './GroupConfigureModal';
+import GroupBatchConfigure from './GroupBatchConfigure.jsx';
+import LiveGroupsTable from '../tables/LiveGroupsTable.jsx';
 import useChannelsStore from '../../store/channels';
 import useStreamProfilesStore from '../../store/streamProfiles';
 import { useChannelLogoSelection } from '../../hooks/useSmartLogos';
 import OrphanCleanupControl from './AutoSyncOrphanCleanup.jsx';
-import AutoSyncBasic from './AutoSyncBasic.jsx';
 import ErrorBoundary from '../ErrorBoundary.jsx';
 import { computeRangeOverlapsFor } from '../../utils/forms/AutoSyncBasicUtils.js';
+import { applyBatchValues } from '../../utils/forms/GroupBatchConfigureUtils.js';
+import { showNotification } from '../../utils/notificationUtils.js';
 const AutoSyncAdvanced = React.lazy(() => import('./AutoSyncAdvanced.jsx'));
 const LogoForm = React.lazy(() => import('./Logo.jsx'));
 import {
   abortTimers,
-  computeAutoSyncStart,
   getChannelsInRange,
   getEPGs,
   getRegexOptions,
@@ -46,164 +42,11 @@ import {
   isGroupVisible,
   rangeFor,
 } from '../../utils/forms/LiveGroupFilterUtils.js';
-
-const EMPTY_OVERLAPS = Object.freeze([]);
-const EMPTY_CONFLICTS = Object.freeze({});
-
-const NUMBERING_MODE_OPTIONS = [
-  { value: 'fixed', label: 'Fixed' },
-  { value: 'provider', label: 'Provider' },
-  { value: 'next_available', label: 'Next Avail' },
-];
-
-const LiveGroupCard = memo(function LiveGroupCard({
-  group,
-  hasChannelConflict,
-  overlaps,
-  onToggle,
-  onToggleAutoSync,
-  onNumberingModeChange,
-  onConfigure,
-  onApplyGroupChange,
-}) {
-  const numberingMode =
-    group.custom_properties?.channel_numbering_mode || 'fixed';
-  const showAutoSyncControls = group.auto_channel_sync && group.enabled;
-
-  return (
-    <Stack
-      gap={4}
-      data-testid="group-card"
-      style={{
-        padding: '8px',
-        border: '1px solid #444',
-        borderRadius: '8px',
-        backgroundColor: group.enabled ? '#2A2A2E' : '#1E1E22',
-      }}
-    >
-      <Tooltip
-        label={
-          group.enabled && group.is_stale
-            ? 'This group was not seen in the last M3U refresh and will be deleted after the retention period expires'
-            : ''
-        }
-        disabled={!group.enabled || !group.is_stale}
-        multiline
-        w={220}
-      >
-        <Button
-          color={
-            group.enabled ? (group.is_stale ? 'orange' : 'green') : 'gray'
-          }
-          variant="filled"
-          onClick={() => onToggle(group.channel_group)}
-          radius="md"
-          size="xs"
-          leftSection={
-            group.enabled ? <CircleCheck size={14} /> : <CircleX size={14} />
-          }
-          fullWidth
-        >
-          <Text size="xs" truncate>
-            {group.name}
-          </Text>
-        </Button>
-      </Tooltip>
-
-      <Stack gap={4}>
-        <Flex align="center" gap="xs" justify="space-between">
-          <Checkbox
-            label="Auto Channel Sync"
-            checked={group.auto_channel_sync && group.enabled}
-            disabled={!group.enabled}
-            onChange={() => onToggleAutoSync(group.channel_group)}
-            size="xs"
-          />
-          {showAutoSyncControls && (
-            <Tooltip
-              label="Configure advanced options for this group"
-              withArrow
-            >
-              <ActionIcon
-                variant="subtle"
-                size="sm"
-                onClick={() => onConfigure(group)}
-                aria-label="Configure group"
-              >
-                <Cog size={14} />
-              </ActionIcon>
-            </Tooltip>
-          )}
-        </Flex>
-
-        {showAutoSyncControls && (
-          <>
-            <Tooltip
-              label={
-                <div>
-                  <div>
-                    <strong>Fixed:</strong> Start at a specific number and
-                    increment
-                  </div>
-                  <div>
-                    <strong>Provider:</strong> Use channel numbers from the M3U
-                    source
-                  </div>
-                  <div>
-                    <strong>Next Available:</strong> Auto-assign starting from
-                    1, skipping used numbers
-                  </div>
-                </div>
-              }
-              withArrow
-              multiline
-              w={280}
-              openDelay={500}
-            >
-              <Box>
-                <Text size="xs" mb={6}>
-                  Channel Numbering Mode
-                </Text>
-                <SegmentedControl
-                  value={numberingMode}
-                  onChange={(value) =>
-                    onNumberingModeChange(group.channel_group, value)
-                  }
-                  data={NUMBERING_MODE_OPTIONS}
-                  size="xs"
-                  fullWidth
-                />
-              </Box>
-            </Tooltip>
-
-            {numberingMode !== 'next_available' && (
-              <Text size="xs" c="dimmed" mt={-2}>
-                {numberingMode === 'provider'
-                  ? 'Provider numbers; falls back to Start - End.'
-                  : 'Channels number sequentially from Start - End.'}
-              </Text>
-            )}
-
-            <AutoSyncBasic
-              group={group}
-              overlaps={overlaps}
-              groupConflicts={
-                hasChannelConflict
-                  ? {
-                      [group.channel_group]: {
-                        hasChannelConflict: true,
-                      },
-                    }
-                  : EMPTY_CONFLICTS
-              }
-              onApplyGroupChange={onApplyGroupChange}
-            />
-          </>
-        )}
-      </Stack>
-    </Stack>
-  );
-});
+import {
+  setGroupAutoSync,
+  setGroupsAutoSync,
+  setGroupsEnabled,
+} from '../../utils/forms/LiveGroupBulkUtils.js';
 
 const LiveGroupFilter = ({
   playlist,
@@ -227,6 +70,8 @@ const LiveGroupFilter = ({
   const [logoModalOpen, setLogoModalOpen] = useState(false);
   const [currentEditingGroupId, setCurrentEditingGroupId] = useState(null);
   const [configuringGroupId, setConfiguringGroupId] = useState(null);
+  // Ids of the groups the bulk Configure form is editing, or null when closed.
+  const [batchGroupIds, setBatchGroupIds] = useState(null);
   // Snapshot of the configuring group's state taken when the Configure
   // modal opens. Cancel restores from this; Done discards it.
   const configureSnapshotRef = useRef(null);
@@ -627,23 +472,11 @@ const LiveGroupFilter = ({
 
   const toggleAutoSync = useCallback(
     (id) => {
-      setGroupStates((prev) =>
-        prev.map((state) => {
-          if (state.channel_group != id) return state;
-          const turningOn = !state.auto_channel_sync;
-          const next = { ...state, auto_channel_sync: turningOn };
-          if (!turningOn) return next;
-
-          // Pick a sensible start when enabling auto-sync: max of other
-          // groups' end (or start) plus 1, so multiple groups don't all
-          // default to 1. Skipped if a non-default start is already set.
-          const currentStart = state.auto_sync_channel_start;
-          if (currentStart && currentStart > 1) return next;
-
-          next.auto_sync_channel_start = computeAutoSyncStart(prev, id);
-          return next;
-        })
-      );
+      setGroupStates((prev) => {
+        const target = prev.find((state) => state.channel_group == id);
+        if (!target) return prev;
+        return setGroupAutoSync(prev, id, !target.auto_channel_sync);
+      });
     },
     [setGroupStates]
   );
@@ -702,33 +535,40 @@ const LiveGroupFilter = ({
     setCurrentEditingGroupId(null);
   };
 
-  const selectAll = useCallback(() => {
-    setGroupStates((prev) =>
-      prev.map((state) => {
-        if (
-          !isGroupVisible(state, groupFilter, statusFilter) ||
-          state.enabled
-        ) {
-          return state;
-        }
-        return { ...state, enabled: true };
-      })
-    );
-  }, [groupFilter, setGroupStates, statusFilter]);
+  const bulkSetEnabled = useCallback(
+    (ids, enabled) => {
+      setGroupStates((prev) => setGroupsEnabled(prev, ids, enabled));
+    },
+    [setGroupStates]
+  );
 
-  const deselectAll = useCallback(() => {
-    setGroupStates((prev) =>
-      prev.map((state) => {
-        if (
-          !isGroupVisible(state, groupFilter, statusFilter) ||
-          !state.enabled
-        ) {
-          return state;
-        }
-        return { ...state, enabled: false };
-      })
-    );
-  }, [groupFilter, setGroupStates, statusFilter]);
+  const bulkSetAutoSync = useCallback(
+    (ids, turningOn) => {
+      setGroupStates((prev) => setGroupsAutoSync(prev, ids, turningOn));
+    },
+    [setGroupStates]
+  );
+
+  const applyBatchConfigure = useCallback(
+    (values) => {
+      const idSet = new Set(batchGroupIds);
+      setGroupStates((prev) =>
+        prev.map((state) =>
+          idSet.has(state.channel_group)
+            ? applyBatchValues(state, values)
+            : state
+        )
+      );
+      showNotification({
+        title: 'Settings applied',
+        message: `Updated ${idSet.size} group${idSet.size === 1 ? '' : 's'}. Save and Refresh to keep the changes.`,
+        color: 'green',
+        autoClose: 4000,
+      });
+      setBatchGroupIds(null);
+    },
+    [batchGroupIds, setGroupStates]
+  );
 
   const overlapsByGroup = useMemo(() => {
     const map = new Map();
@@ -742,9 +582,13 @@ const LiveGroupFilter = ({
     return map;
   }, [groupStates]);
 
-  const visibleGroups = groupStates
-    .filter((group) => isGroupVisible(group, groupFilter, statusFilter))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const visibleGroups = useMemo(
+    () =>
+      groupStates
+        .filter((group) => isGroupVisible(group, groupFilter, statusFilter))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [groupStates, groupFilter, statusFilter]
+  );
 
   return (
     <Stack style={{ paddingTop: 10 }}>
@@ -787,41 +631,36 @@ const LiveGroupFilter = ({
             { label: 'Disabled', value: 'disabled' },
           ]}
         />
-        <Button variant="default" size="xs" onClick={selectAll}>
-          Select Visible
-        </Button>
-        <Button variant="default" size="xs" onClick={deselectAll}>
-          Deselect Visible
-        </Button>
       </Flex>
 
       <Divider label="Groups & Auto Sync Settings" labelPosition="center" />
 
-      <Box style={{ maxHeight: 'calc(50vh - 80px)', overflowY: 'auto' }}>
-        <SimpleGrid
-          cols={{ base: 1, sm: 2, md: 3 }}
-          spacing="xs"
-          verticalSpacing="xs"
-        >
-          {visibleGroups.map((group) => (
-            <LiveGroupCard
-              key={group.channel_group}
-              group={group}
-              hasChannelConflict={
-                !!groupConflicts[group.channel_group]?.hasChannelConflict
-              }
-              overlaps={
-                overlapsByGroup.get(group.channel_group) || EMPTY_OVERLAPS
-              }
-              onToggle={toggleGroupEnabled}
-              onToggleAutoSync={toggleAutoSync}
-              onNumberingModeChange={updateNumberingMode}
-              onConfigure={openConfigure}
-              onApplyGroupChange={applyGroupChange}
-            />
-          ))}
-        </SimpleGrid>
-      </Box>
+      <LiveGroupsTable
+        groups={visibleGroups}
+        groupConflicts={groupConflicts}
+        overlapsByGroup={overlapsByGroup}
+        onToggleEnabled={toggleGroupEnabled}
+        onToggleAutoSync={toggleAutoSync}
+        onNumberingModeChange={updateNumberingMode}
+        onConfigure={openConfigure}
+        onApplyGroupChange={applyGroupChange}
+        onBulkSetEnabled={bulkSetEnabled}
+        onBulkSetAutoSync={bulkSetAutoSync}
+        onBulkConfigure={setBatchGroupIds}
+      />
+
+      <GroupBatchConfigure
+        opened={!!batchGroupIds}
+        groupCount={batchGroupIds?.length || 0}
+        onClose={() => setBatchGroupIds(null)}
+        onApply={applyBatchConfigure}
+        epgSources={epgSources}
+        channelGroups={channelGroups}
+        streamProfiles={streamProfiles}
+        channelLogos={channelLogos}
+        logosLoading={logosLoading}
+        ensureLogosLoaded={ensureLogosLoaded}
+      />
 
       {/* Per-group Configure modal. Holds the Advanced Options MultiSelect
           and all its conditional fields so the inline row only renders the
