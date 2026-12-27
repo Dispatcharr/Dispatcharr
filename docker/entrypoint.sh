@@ -260,6 +260,15 @@ for _opt_var in POSTGRES_SSL POSTGRES_SSL_MODE POSTGRES_SSL_CA_CERT POSTGRES_SSL
     fi
 done
 
+# uWSGI reads any of its options from UWSGI_<OPTION> env vars, but su - drops them.
+# Propagate the ones the user set, except those already listed above.
+for _uwsgi_var in "${!UWSGI_@}"; do
+    case "$_uwsgi_var" in
+        UWSGI_NICE_LEVEL|UWSGI_WORKERS) continue ;;
+    esac
+    variables+=("$_uwsgi_var")
+done
+
 # Truncate files before rewriting
 > /etc/profile.d/dispatcharr.sh
 
