@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  act,
+} from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ── Store mocks ───────────────────────────────────────────────────────────────
 vi.mock('../../../store/channels', () => ({ default: vi.fn() }));
@@ -207,6 +213,7 @@ vi.mock('../../../utils/forms/LiveGroupFilterUtils.js', () => {
       abortRef.current = {};
     },
     getChannelsInRange: vi.fn().mockResolvedValue({ occupants: [] }),
+    effectiveSyncGroupId: vi.fn((group) => group?.channel_group),
     getEPGs: vi.fn().mockResolvedValue([]),
     getRegexOptions: vi.fn((find, replace, match, exclude) => ({
       find,
@@ -312,10 +319,12 @@ import useChannelsStore from '../../../store/channels';
 import useStreamProfilesStore from '../../../store/streamProfiles';
 import { useChannelLogoSelection } from '../../../hooks/useSmartLogos';
 import {
+  getChannelsInRange,
   getEPGs,
   getRegexOptions,
   getStreamsRegexPreview,
   isGroupVisible,
+  rangeFor,
 } from '../../../utils/forms/LiveGroupFilterUtils.js';
 
 // ── Factories ─────────────────────────────────────────────────────────────────
@@ -1098,6 +1107,41 @@ describe('LiveGroupFilter', () => {
       // Group 1 name changed; Group 2 unchanged
       expect(screen.getByText('Modified By Advanced')).toBeInTheDocument();
       expect(screen.getByText('News')).toBeInTheDocument();
+    });
+  });
+
+  // ── Conflict scan ──────────────────────────────────────────────────────────
+
+  describe('channel conflict scan', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.mocked(rangeFor).mockImplementation(() => null);
+    });
+
+    const inRange = () => ({ start: 1, end: 1, startRaw: 1 });
+
+    it('scans a group range on load', async () => {
+      vi.useFakeTimers();
+      vi.mocked(rangeFor).mockImplementation(inRange);
+      renderWith({ initialGroups: [makeGroup()] });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(getChannelsInRange).toHaveBeenCalledTimes(1);
+    });
+
+    it('still scans on load when React StrictMode re-runs the effects', async () => {
+      vi.useFakeTimers();
+      vi.mocked(rangeFor).mockImplementation(inRange);
+      render(
+        <React.StrictMode>
+          <Wrapper initialGroups={[makeGroup()]} playlist={makePlaylist()} />
+        </React.StrictMode>
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(getChannelsInRange).toHaveBeenCalled();
     });
   });
 });

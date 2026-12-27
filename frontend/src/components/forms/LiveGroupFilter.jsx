@@ -190,8 +190,13 @@ const LiveGroupFilter = ({
   useEffect(() => {
     // Clear pending timers and abort in-flight conflict-scan requests on
     // unmount so a late response cannot setState on an unmounted component.
+    // Forget the scanned signatures too: the cancelled scans never
+    // finished, so a remount (React StrictMode runs this cleanup and then
+    // re-runs the effects) must scan again or the conflict warning would
+    // not show until a range is edited.
     return () => {
       abortTimers(conflictTimersRef, conflictAbortRef);
+      lastConflictSigRef.current = {};
     };
   }, []);
 
