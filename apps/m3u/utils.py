@@ -1,3 +1,4 @@
+import re
 # apps/m3u/utils.py
 import regex
 import threading
