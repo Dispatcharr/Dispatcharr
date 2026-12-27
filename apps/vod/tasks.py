@@ -5,7 +5,7 @@ from django.db.models import F, OuterRef, Q, Subquery, TextField, Value
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Coalesce, Lower
 from apps.m3u.models import M3UAccount
-from apps.m3u.utils import parse_is_adult
+from apps.m3u.utils import auto_flag_adult_keywords_enabled, is_adult_keyword_match, parse_is_adult
 from core.xtream_codes import Client as XtreamCodesClient
 from core.utils import (
     acquire_owned_task_lock, release_owned_task_lock, TaskLockRenewer,
@@ -3300,6 +3300,8 @@ def build_movie_list_props(movie_data, name, year, tmdb_id, imdb_id, language=''
     # let a sparse provider row silently clear a flag another provider set.
     if 'is_adult' in movie_data:
         movie_props['is_adult'] = parse_is_adult(movie_data['is_adult'])
+    if not movie_props.get('is_adult') and auto_flag_adult_keywords_enabled() and is_adult_keyword_match(name):
+        movie_props['is_adult'] = True
 
     return movie_props, logo_url
 
@@ -3352,6 +3354,11 @@ def build_series_list_props(series_data, name, year, tmdb_id, imdb_id, language=
         'genre': genre,
         'custom_properties': additional_metadata if additional_metadata else None,
     }
+    if 'is_adult' in series_data:
+        series_props['is_adult'] = parse_is_adult(series_data['is_adult'])
+    if not series_props.get('is_adult') and auto_flag_adult_keywords_enabled() and is_adult_keyword_match(name):
+        series_props['is_adult'] = True
+
     return series_props, logo_url
 
 
