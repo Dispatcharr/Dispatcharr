@@ -1209,11 +1209,16 @@ def xc_get_vod_categories(user):
 
     response = []
 
-    # Users with VOD access get it from all active M3U accounts
-    categories = VODCategory.objects.filter(
-        category_type='movie',
-        m3umovierelation__m3u_account__is_active=True
-    ).distinct().order_by(Lower("name"))
+    # Users with VOD access get it from all active M3U accounts.
+    # Hide categories that have no non-adult items for non-admins with hide_adult_content.
+    cat_filters = {
+        "category_type": "movie",
+        "m3umovierelation__m3u_account__is_active": True,
+    }
+    if user.user_level < 10 and (user.custom_properties or {}).get('hide_adult_content', False):
+        cat_filters["m3umovierelation__movie__is_adult"] = False
+
+    categories = VODCategory.objects.filter(**cat_filters).distinct().order_by(Lower("name"))
 
     for category in categories:
         response.append({
@@ -1311,11 +1316,16 @@ def xc_get_series_categories(user):
 
     response = []
 
-    # Users with VOD access get series from all active M3U accounts
-    categories = VODCategory.objects.filter(
-        category_type='series',
-        m3useriesrelation__m3u_account__is_active=True
-    ).distinct().order_by(Lower("name"))
+    # Users with VOD access get series from all active M3U accounts.
+    # Hide categories that have no non-adult items for non-admins with hide_adult_content.
+    cat_filters = {
+        "category_type": "series",
+        "m3useriesrelation__m3u_account__is_active": True,
+    }
+    if user.user_level < 10 and (user.custom_properties or {}).get('hide_adult_content', False):
+        cat_filters["m3useriesrelation__series__is_adult"] = False
+
+    categories = VODCategory.objects.filter(**cat_filters).distinct().order_by(Lower("name"))
 
     for category in categories:
         response.append({
