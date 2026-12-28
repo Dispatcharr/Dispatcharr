@@ -278,6 +278,12 @@ class LeadershipContextTests(SimpleTestCase):
 class LeadershipTickTests(SimpleTestCase):
     def setUp(self):
         super().setUp()
+        preferred = patch("apps.plugins.loader.is_web", return_value=True)
+        preferred.start()
+        self.addCleanup(preferred.stop)
+        advertisement = patch.object(PluginManager, "_advertise_candidate")
+        advertisement.start()
+        self.addCleanup(advertisement.stop)
         self.reload_token = patch.object(PluginManager, "_get_reload_token", return_value=0.0)
         self.reload_token.start()
         self.addCleanup(self.reload_token.stop)
@@ -439,6 +445,15 @@ class LeadershipTickTests(SimpleTestCase):
 
 
 class ReleasePluginLeadershipTests(SimpleTestCase):
+    def setUp(self):
+        super().setUp()
+        preferred = patch("apps.plugins.loader.is_web", return_value=True)
+        preferred.start()
+        self.addCleanup(preferred.stop)
+        advertisement = patch.object(PluginManager, "_advertise_candidate")
+        advertisement.start()
+        self.addCleanup(advertisement.stop)
+
     databases = {"default"}
 
     def test_full_reload_stops_old_leader_before_replacing_it(self):

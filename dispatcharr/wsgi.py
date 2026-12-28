@@ -12,3 +12,6 @@ from django.core.wsgi import get_wsgi_application
 
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'dispatcharr.settings')
 application = get_wsgi_application()
+
+from dispatcharr.process_role import activate_web
+activate_web()

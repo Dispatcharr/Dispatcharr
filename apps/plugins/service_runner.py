@@ -100,6 +100,20 @@ class PluginServiceRunner:
                 raise
             return service
 
+    def request_stop(self, plugin_key: str) -> None:
+        """Request cooperative cancellation without blocking the election loop."""
+        with self._lock:
+            service = self._services.get(plugin_key)
+            if service:
+                if service.thread.is_alive():
+                    service.state = "stopping"
+                service.stop_event.set()
+
+    def is_alive(self, plugin_key: str) -> bool:
+        with self._lock:
+            service = self._services.get(plugin_key)
+            return bool(service and service.thread.is_alive())
+
     def stop(self, plugin_key: str) -> None:
         with self._lock:
             service = self._services.get(plugin_key)

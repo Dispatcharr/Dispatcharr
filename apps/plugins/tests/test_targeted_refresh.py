@@ -82,6 +82,12 @@ class LeaseStore:
 
 class TargetedRefreshTests(TransactionTestCase):
     def setUp(self):
+        preferred = patch("apps.plugins.loader.is_web", return_value=True)
+        preferred.start()
+        self.addCleanup(preferred.stop)
+        advertisement = patch.object(PluginManager, "_advertise_candidate")
+        advertisement.start()
+        self.addCleanup(advertisement.stop)
         self.root = tempfile.mkdtemp(prefix="targeted-plugin-refresh-")
         self.env = patch.dict(os.environ, {"DISPATCHARR_PLUGINS_DIR": self.root})
         self.env.start()

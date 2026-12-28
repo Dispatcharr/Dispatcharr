@@ -24,6 +24,7 @@ from django.db import close_old_connections, connection, transaction
 from django.db.models import Case, DateTimeField, Value, When
 from django.utils import timezone
 from dispatcharr.safe_mode import plugins_allowed, require_plugins_allowed, unloaded_plugin_status
+from dispatcharr.process_role import is_web
 
 from .capabilities import (
     compute_effective_capabilities,
@@ -37,6 +38,7 @@ from .capabilities import (
 from .context import running_as_plugin
 from .field_versions import FIELD_ATTRIBUTE_VERSIONS, FIELD_TYPE_VERSIONS, feature_supported
 from .keys import normalize_plugin_key
+from .leadership_preference import LeadershipPreference
 from .sandbox import plugin_builtins, stable_plugin_data_path
 from .service_runner import PluginServiceRunner
 from .models import PluginConfig
@@ -281,6 +283,12 @@ class PluginManager:
         self._service_runner = PluginServiceRunner(logger)
         self._service_failures = {}
         self._service_retry_at = {}
+        self._preference = LeadershipPreference(self.LEADER_LEASE_TTL)
+        self._advertised = {}
+        self._fallback_since = {}
+        self._preferred_seen = {}
+        self._handoffs = set()
+        self._fallback_retry_at = {}
         # Keys already warned about missing the persistent_service capability,
         # so _leadership_tick logs once per plugin instead of every tick.
         self._leadership_capability_warned: set = set()
@@ -1612,6 +1620,8 @@ class PluginManager:
         with self._leadership_lock:
             was_leader = self._leadership_state.get(key) == "leader"
             self._leadership_state[key] = "follower"
+        self._handoffs.discard(key)
+        self._preferred_seen.pop(key, None)
         self._service_runner.stop(key)
         if not was_leader:
             return
@@ -1653,6 +1663,44 @@ class PluginManager:
         # A partially initialized leader may have registered a service before
         # its state was recorded. Never leave it behind during graceful exit.
         self._service_runner.stop_all()
+        self._withdraw_stale_candidates(set())
+
+    def _withdraw_stale_candidates(self, eligible):
+        """Remove this manager's advisory records when their instances change."""
+        for key, (instance, owner) in list(self._advertised.items()):
+            if (key, id(instance)) in eligible:
+                continue
+            try:
+                client = self._leader_redis_client()
+                if client:
+                    self._preference.withdraw(client, key, owner)
+            except Exception:
+                logger.warning("Could not withdraw plugin preference for '%s'", key, exc_info=True)
+            self._advertised.pop(key, None)
+
+    def _advertise_candidate(self, key, lp):
+        existing = self._advertised.get(key)
+        if existing and existing[0] is not lp:
+            self._withdraw_stale_candidates({
+                (other_key, id(entry[0]))
+                for other_key, entry in self._advertised.items() if other_key != key
+            })
+            existing = None
+        owner = existing[1] if existing else f"{self.worker_id}:{uuid.uuid4().hex}"
+        try:
+            client = self._leader_redis_client()
+            if client and self._preference.advertise(client, key, owner):
+                self._advertised[key] = (lp, owner)
+        except Exception:
+            logger.warning("Could not advertise plugin preference for '%s'", key, exc_info=True)
+
+    def _preferred_candidate(self, key):
+        try:
+            client = self._leader_redis_client()
+            return self._preference.candidate(client, key) if client else None
+        except Exception:
+            logger.warning("Could not read plugin preference for '%s'", key, exc_info=True)
+            return None
 
     def _leadership_tick(self) -> None:
         with self._lock:
@@ -1673,6 +1721,7 @@ class PluginManager:
         with self._lock:
             registry_snapshot = list(self._registry.items())
 
+        eligible_candidates = set()
         live_keys = {key for key, lp in registry_snapshot if lp.instance}
         with self._leadership_lock:
             leader_keys = [k for k, v in self._leadership_state.items() if v == "leader"]
@@ -1715,6 +1764,9 @@ class PluginManager:
                     try:
                         if self.get_plugin(key) is not lp or not self._plugin_revision_current(key):
                             continue
+                        if is_web() and time.monotonic() >= self._service_retry_at.get(key, 0):
+                            eligible_candidates.add((key, id(lp)))
+                            self._advertise_candidate(key, lp)
                         self._tick_plugin_leadership(key, lp)
                     finally:
                         lifecycle.release()
@@ -1724,10 +1776,13 @@ class PluginManager:
                 # One plugin's bug must not stop leadership handling for
                 # every other plugin on this tick.
                 logger.exception("Leader election tick failed for plugin '%s'", key)
+        self._withdraw_stale_candidates(eligible_candidates)
 
     def _tick_plugin_leadership(self, key, lp):
         with self._leadership_lock:
             currently_leader = self._leadership_state.get(key) == "leader"
+        now = time.monotonic()
+        preferred = is_web()
         if currently_leader:
             service_state = self._service_runner.state(key)
             if service_state:
@@ -1741,11 +1796,40 @@ class PluginManager:
                 self._service_retry_at[key] = time.monotonic() + min(300, 10 * 2 ** min(failures - 1, 5))
                 self._release_plugin_leadership(key, lp)
                 return
+            if not preferred:
+                if key in self._handoffs:
+                    if not self._service_runner.is_alive(key):
+                        self._handoffs.discard(key)
+                        self._fallback_retry_at[key] = now + 2 * self.LEADER_RENEW_INTERVAL
+                        logger.info("Plugin '%s' fallback leader yielding to web", key)
+                        self._release_plugin_leadership(key, lp)
+                        return
+                else:
+                    candidate = self._preferred_candidate(key)
+                    previous = self._preferred_seen.get(key)
+                    if not candidate:
+                        self._preferred_seen.pop(key, None)
+                    elif not previous or previous[0] != candidate:
+                        self._preferred_seen[key] = (candidate, now)
+                    elif now - previous[1] >= 3 * self.LEADER_RENEW_INTERVAL:
+                        logger.info("Plugin '%s' stopping fallback service for web handoff", key)
+                        self._handoffs.add(key)
+                        self._service_runner.request_stop(key)
             if not self.extend_leadership(key):
+                self._handoffs.discard(key)
                 self._transition_to_follower(key, lp)
         elif (time.monotonic() >= self._service_retry_at.get(key, 0)
               and self._service_runner.state(key) != "stopping"):
+            if not preferred:
+                since = self._fallback_since.setdefault(key, now)
+                if (now - since < 2 * self.LEADER_RENEW_INTERVAL
+                        or now < self._fallback_retry_at.get(key, 0)
+                        or self._preferred_candidate(key)):
+                    return
             if self.try_acquire_leadership(key):
+                self._fallback_since.pop(key, None)
+                logger.info("Plugin '%s' acquired leadership in %s process",
+                            key, "web" if preferred else "fallback")
                 self._transition_to_leader(key, lp)
 
     def _leadership_loop(self) -> None:

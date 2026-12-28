@@ -59,6 +59,26 @@ class PluginServiceRunnerTests(SimpleTestCase):
         self.runner.stop("example")
         self.assertFalse(service.thread.is_alive())
 
+    def test_request_stop_is_nonblocking_and_reports_live_thread(self):
+        started = threading.Event()
+        finish = threading.Event()
+
+        def target(stop_event):
+            started.set()
+            stop_event.wait()
+            finish.wait()
+
+        service = self.runner.start("example", target)
+        self.assertTrue(started.wait(1))
+        try:
+            self.runner.request_stop("example")
+            self.assertTrue(self.runner.is_alive("example"))
+            self.assertTrue(service.stop_event.is_set())
+        finally:
+            finish.set()
+            service.thread.join(1)
+        self.assertFalse(self.runner.is_alive("example"))
+
     def test_thread_start_failure_leaves_no_unjoinable_service(self):
         with patch.object(threading.Thread, "start", side_effect=RuntimeError("cannot start thread")):
             with self.assertRaisesRegex(RuntimeError, "cannot start thread"):

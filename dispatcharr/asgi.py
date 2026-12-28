@@ -15,3 +15,6 @@ application = ProtocolTypeRouter({
         URLRouter(dispatcharr.routing.websocket_urlpatterns)
     ),
 })
+
+from dispatcharr.process_role import activate_web
+activate_web()
