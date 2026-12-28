@@ -11,6 +11,57 @@ from apps.m3u.tasks import (
 
 
 class SetM3UAccountStatusTests(SimpleTestCase):
+    @patch("apps.m3u.tasks.log_system_event")
+    @patch("apps.m3u.tasks.send_m3u_update")
+    @patch("apps.m3u.tasks.M3UAccount")
+    @patch("apps.m3u.tasks._release_task_db_connection")
+    def test_credentials_redacted_from_status_and_notifications(
+        self, _mock_release, mock_model, mock_ws, mock_event
+    ):
+        for ws_error in (None, "403 Client Error: http://example.test/player_api.php?username=other-user&password=other-pass"):
+            with self.subTest(ws_error=ws_error):
+                mock_model.reset_mock()
+                mock_ws.reset_mock()
+                mock_event.reset_mock()
+                message = (
+                    "Failed to authenticate: 403 Client Error for url: "
+                    "http://example.test/player_api.php?username=demo-user&password=demo-pass"
+                )
+                _set_m3u_account_status(
+                    10, M3UAccount.Status.ERROR, message,
+                    notify_error=True, ws_error=ws_error,
+                )
+                saved = mock_model.objects.filter.return_value.update.call_args.kwargs["last_message"]
+                sent = mock_ws.call_args.kwargs["error"]
+                event = mock_event.call_args.kwargs["message"]
+                for value in (saved, sent, event):
+                    self.assertNotIn("demo-user", value)
+                    self.assertNotIn("demo-pass", value)
+                    self.assertNotIn("other-user", value)
+                    self.assertNotIn("other-pass", value)
+                    self.assertIn("403 Client Error", value)
+                self.assertEqual(sent, event)
+
+    @patch("apps.m3u.tasks.log_system_event")
+    @patch("apps.m3u.tasks.send_m3u_update")
+    @patch("apps.m3u.tasks.M3UAccount")
+    @patch("apps.m3u.tasks._release_task_db_connection")
+    def test_connection_error_is_redacted_without_notification(
+        self, _mock_release, mock_model, mock_ws, mock_event
+    ):
+        message = (
+            "Max retries exceeded with url: "
+            "/player_api.php?username=demo-user&password=demo-pass "
+            "(Caused by NewConnectionError: connection refused)"
+        )
+        _set_m3u_account_status(10, M3UAccount.Status.ERROR, message)
+        saved = mock_model.objects.filter.return_value.update.call_args.kwargs["last_message"]
+        self.assertNotIn("demo-user", saved)
+        self.assertNotIn("demo-pass", saved)
+        self.assertIn("connection refused", saved)
+        mock_ws.assert_not_called()
+        mock_event.assert_not_called()
+
     @patch("core.utils.send_websocket_update")
     @patch("apps.m3u.tasks.queue_xc_refresh_continuation")
     @patch("apps.vod.tasks.refresh_categories")

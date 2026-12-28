@@ -10,6 +10,7 @@ import lzma
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from celery import shared_task
 from dispatcharr.safe_mode import skip_periodic_refresh
+from dispatcharr.log_redaction import redact_text
 from apps.plugins.internal_tasks import plugin_callable_task
 from django.conf import settings
 from django.db import models, transaction
@@ -134,6 +135,8 @@ def _set_m3u_account_status(
 ):
     """Update account status using a fresh connection (safe after DB failures)."""
     _release_task_db_connection()
+    last_message = redact_text(last_message)
+    ws_error = redact_text(ws_error)
     update = {"status": status}
     if last_message is not None:
         update["last_message"] = last_message
@@ -1707,7 +1710,7 @@ def refresh_m3u_groups(account_id, use_cache=False, full_refresh=False, scan_sta
                             )
                             lock_renewer.stop()
                             release_task_lock("refresh_m3u_account_groups", account_id)
-                            return error_msg, None
+                            return redact_text(error_msg), None
 
                         if len(xc_categories) == 0:
                             logger.warning("No categories found in XC server response")
@@ -1745,7 +1748,7 @@ def refresh_m3u_groups(account_id, use_cache=False, full_refresh=False, scan_sta
                         )
                         lock_renewer.stop()
                         release_task_lock("refresh_m3u_account_groups", account_id)
-                        return error_msg, None
+                        return redact_text(error_msg), None
 
             except Exception as e:
                 error_msg = f"Failed to create XC Client: {str(e)}"
@@ -1761,7 +1764,7 @@ def refresh_m3u_groups(account_id, use_cache=False, full_refresh=False, scan_sta
                 )
                 lock_renewer.stop()
                 release_task_lock("refresh_m3u_account_groups", account_id)
-                return error_msg, None
+                return redact_text(error_msg), None
         except Exception as e:
             error_msg = f"Unexpected error occurred in XC Client: {str(e)}"
             logger.error(error_msg)
@@ -1776,7 +1779,7 @@ def refresh_m3u_groups(account_id, use_cache=False, full_refresh=False, scan_sta
             )
             lock_renewer.stop()
             release_task_lock("refresh_m3u_account_groups", account_id)
-            return error_msg, None
+            return redact_text(error_msg), None
     else:
         source, success = fetch_m3u_lines(account, use_cache)
         if not success:
