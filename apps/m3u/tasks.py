@@ -3434,6 +3434,13 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
             logger.debug(f"Account {account_id} is not active, skipping.")
             return
 
+        if account.locked and account.name == CUSTOM_M3U_ACCOUNT_NAME:
+            # Only holds manually added streams, so there is no source to refresh.
+            logger.info(f"Skipping refresh for built-in account {account.name} (ID: {account_id})")
+            if account.refresh_task_id:
+                delete_m3u_refresh_task_by_id(account_id)
+            return f"M3U account {account_id} has no source to refresh."
+
         if continuation is not None and account.account_type == M3UAccount.Types.XC:
             continuation["profiles"] = True
 
