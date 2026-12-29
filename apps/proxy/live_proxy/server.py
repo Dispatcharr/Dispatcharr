@@ -2162,8 +2162,8 @@ class ProxyServer:
                                     continue
 
                                 # Method 2: Check if owner still exists
-                                owner_key = RedisKeys.channel_owner(channel_id)
-                                if not self.redis_client.exists(owner_key):
+                                owner = self.redis_client.get(RedisKeys.channel_owner(channel_id))
+                                if not owner:
                                     logger.debug(f"Non-owner cleanup: Channel {channel_id} has no owner in Redis, cleaning up local resources")
                                     self._cleanup_local_resources(channel_id)
                                     continue
@@ -2171,6 +2171,8 @@ class ProxyServer:
                                 # Method 3: Check if metadata still exists
                                 metadata_key = RedisKeys.channel_metadata(channel_id)
                                 if not self.redis_client.exists(metadata_key):
+                                    if self.redis_client.exists(RedisKeys.worker_heartbeat(owner)):
+                                        continue
                                     logger.debug(f"Non-owner cleanup: Channel {channel_id} has no metadata in Redis, cleaning up local resources")
                                     self._cleanup_local_resources(channel_id)
                                     continue

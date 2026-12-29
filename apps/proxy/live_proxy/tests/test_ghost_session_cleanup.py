@@ -777,6 +777,25 @@ class CheckIfChannelExistsOwnerWithoutMetadataTests(SimpleTestCase):
         server._clean_redis_keys = MagicMock()
         return server, redis
 
+    def test_cleanup_keeps_follower_until_owner_publishes_metadata(self):
+        from apps.proxy.live_proxy.redis_keys import RedisKeys
+
+        server, _redis = self._server(
+            existing_keys={RedisKeys.worker_heartbeat(self.OTHER_WORKER)},
+            owner=self.OTHER_WORKER,
+        )
+        server.stream_buffers[CHANNEL_ID] = buffer = object()
+        server.client_managers[CHANNEL_ID] = manager = MagicMock()
+        manager.get_client_count.return_value = 0
+
+        with patch("threading.Thread") as thread:
+            server._start_cleanup_thread()
+        with patch("gevent.sleep", side_effect=StopIteration), self.assertRaises(StopIteration):
+            thread.call_args.kwargs["target"]()
+
+        self.assertIs(server.stream_buffers.get(CHANNEL_ID), buffer)
+        self.assertIs(server.client_managers.get(CHANNEL_ID), manager)
+
     def test_owner_lock_of_live_worker_without_metadata_is_not_cleaned(self):
         from apps.proxy.live_proxy.redis_keys import RedisKeys
 
