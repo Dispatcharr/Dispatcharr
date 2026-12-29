@@ -22,11 +22,9 @@ Please do not report suspected vulnerabilities through public GitHub issues, dis
 > [!WARNING]
 > **Disclose AI assistance.** If you used AI assistance, check "I used AI assistance to find or write up this report" at the bottom of the GitHub report form, or disclose it in your email. Reports where there is reason to believe material AI assistance was not disclosed may be closed without further follow-up or attribution at the maintainers' discretion. Reporters are responsible for verifying their findings before submission.
 
-Reports based solely on static code analysis, without a proof of concept, reproduction steps, or another concrete demonstration of security impact, may be closed without further follow-up or attribution. A suspected issue in source code is not sufficient on its own.
+Before submitting a report, check the relevant code on the [`dev` branch](https://github.com/Dispatcharr/Dispatcharr/tree/dev) and its [changelog](https://github.com/Dispatcharr/Dispatcharr/blob/dev/CHANGELOG.md) to see whether the issue has already been fixed. Reports must demonstrate security impact with a proof of concept, reproduction steps, or another concrete demonstration. Reports based solely on static code analysis may be closed without further follow-up or attribution.
 
-At the maintainers' discretion, reporters may be asked to submit low-impact issues assessed as medium severity or lower as regular bug reports instead of security advisories.
-
-Deliberately misrepresenting an issue or repeatedly inflating severity to bypass this policy may result in reports being closed or the reporter being blocked, at the maintainers' discretion.
+Maintainers may ask reporters to submit low-impact issues assessed as medium severity or lower as regular bug reports instead of security advisories. Deliberately misrepresenting an issue or repeatedly inflating its severity to bypass this policy may result in reports being closed or the reporter being blocked, at the maintainers' discretion.
 
 Only test instances you own or have permission to test.
 
