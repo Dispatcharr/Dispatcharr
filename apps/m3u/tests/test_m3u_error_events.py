@@ -7,7 +7,34 @@ from apps.m3u.models import M3UAccount
 from apps.m3u.tasks import (
     _ensure_m3u_refresh_terminal_status,
     _set_m3u_account_status,
+    refresh_account_info,
 )
+
+
+class RefreshAccountInfoErrorTests(SimpleTestCase):
+    @patch("apps.m3u.tasks.logger")
+    @patch("apps.m3u.tasks.send_websocket_update")
+    @patch("apps.m3u.tasks.release_task_lock")
+    @patch("apps.m3u.tasks.acquire_task_lock", return_value=True)
+    @patch("apps.m3u.models.M3UAccountProfile.objects")
+    def test_provider_exception_is_redacted(self, objects, _acquire, release, websocket, logger):
+        errors = (
+            "403 Client Error for url: http://provider.test/player_api.php?username=demo-user&password=demo-pass",
+            "Max retries exceeded with url: /player_api.php?username=demo-user&password=demo-pass (connection refused)",
+        )
+        for error in errors:
+            with self.subTest(error=error):
+                objects.select_related.return_value.get.side_effect = RuntimeError(error)
+                websocket.reset_mock()
+                logger.reset_mock()
+                release.reset_mock()
+                result = refresh_account_info.run(12)
+                payload = websocket.call_args.args[2]
+                self.assertEqual(payload["type"], "account_refresh_error")
+                for value in (result, payload["error"], payload["message"], logger.error.call_args.args[0]):
+                    self.assertNotIn("demo-user", value)
+                    self.assertNotIn("demo-pass", value)
+                release.assert_called_once_with("refresh_account_info", 12)
 
 
 class SetM3UAccountStatusTests(SimpleTestCase):

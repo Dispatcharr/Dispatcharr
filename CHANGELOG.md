@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Account info and EPG fetch updates protect provider details.** Account info refresh error details are redacted before logging or delivery. Account info refresh notifications and EPG fetch error updates are restricted to administrators. Reported by [@noncline-png](https://github.com/noncline-png).
 - **M3U refresh errors redact provider credentials.** New account status messages, system events, and Connect notifications no longer include credentials from failed requests. Reported by [@PilaScat](https://github.com/PilaScat).
 
 ## [0.35.1] - 2026-12-23

@@ -5,10 +5,8 @@ import regex, logging
 
 logger = logging.getLogger(__name__)
 
-# Connection telemetry on the shared "updates" group. These payloads include
-# channel/content UUIDs (usable against anonymous /proxy/ts/stream/<uuid>),
-# upstream stream URLs, client IPs, and session details. The Stats UI is
-# already admin-only; keep that telemetry off Standard-user sockets.
+# Sensitive updates on the shared "updates" group include connection telemetry
+# and provider refresh details. Keep them off non-admin sockets.
 ADMIN_ONLY_UPDATE_TYPES = frozenset({
     "channel_stats",
     "vod_stats",
@@ -17,6 +15,10 @@ ADMIN_ONLY_UPDATE_TYPES = frozenset({
     "vod_stopped",
     "plugin_task_progress",
     "plugin_task_complete",
+    "account_refresh_error",
+    "account_info_refresh_error",
+    "account_info_refresh_success",
+    "epg_fetch_error",
 })
 
 # m3u_profile_test runs sync regex on Daphne's event loop. Cap inputs and
@@ -43,7 +45,7 @@ def user_is_admin(user):
 def user_may_receive_update(user, data):
     """Return True when *user* is allowed to receive this update payload.
 
-    Connection telemetry types are always admin-only. ``system_notification``
+    Sensitive update types are always admin-only. ``system_notification``
     payloads with ``admin_only: true`` are also restricted (the REST list
     endpoint already filters those; this keeps the live push path aligned).
     """

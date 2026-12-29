@@ -33,6 +33,10 @@ class UserMayReceiveUpdateTests(SimpleTestCase):
                     "vod_stopped",
                     "plugin_task_progress",
                     "plugin_task_complete",
+                    "account_refresh_error",
+                    "account_info_refresh_error",
+                    "account_info_refresh_success",
+                    "epg_fetch_error",
                 }
             ),
         )
@@ -161,6 +165,26 @@ class ConsumerUpdateFilteringTests(SimpleTestCase):
         consumer.scope = {"user": user}
         consumer.send = AsyncMock()
         return consumer
+
+    def test_account_info_and_epg_errors_are_admin_only(self):
+        for event_type in (
+            "account_refresh_error",
+            "account_info_refresh_error",
+            "account_info_refresh_success",
+            "epg_fetch_error",
+        ):
+            for level in (User.UserLevel.STREAMER, User.UserLevel.STANDARD, User.UserLevel.ADMIN):
+                with self.subTest(event_type=event_type, level=level):
+                    event = {
+                        "type": "update",
+                        "data": {"type": event_type, "details": "provider details"},
+                    }
+                    consumer = self._consumer(_user(user_level=level))
+                    async_to_sync(consumer.update)(event)
+                    if level == User.UserLevel.ADMIN:
+                        consumer.send.assert_awaited_once()
+                    else:
+                        consumer.send.assert_not_awaited()
 
     def test_update_drops_channel_stats_for_standard_user(self):
         consumer = self._consumer(_user(user_level=User.UserLevel.STANDARD))

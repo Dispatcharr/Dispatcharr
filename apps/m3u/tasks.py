@@ -3318,7 +3318,8 @@ def refresh_account_info(profile_id):
         release_task_lock("refresh_account_info", profile_id)
         return error_msg
     except Exception as e:
-        error_msg = f"Error refreshing account info for profile {profile_id}: {str(e)}"
+        error = redact_text(str(e))
+        error_msg = f"Error refreshing account info for profile {profile_id}: {error}"
         logger.error(error_msg)
 
         send_websocket_update(
@@ -3327,8 +3328,8 @@ def refresh_account_info(profile_id):
             {
                 "type": "account_refresh_error",
                 "profile_id": profile_id,
-                "error": str(e),
-                "message": f"Failed to refresh account info: {str(e)}"
+                "error": error,
+                "message": f"Failed to refresh account info: {error}"
             }
         )
 
