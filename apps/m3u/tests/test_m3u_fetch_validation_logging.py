@@ -100,6 +100,13 @@ class M3UFetchValidationLoggingTests(TestCase):
         self._assert_no_warning(records)
         self._assert_password_masked(records)
 
+    def test_crlf_playlist_preview_is_masked(self):
+        (_, success), records = self._fetch(PLAYLIST.replace("\n", "\r\n"))
+
+        self.assertTrue(success)
+        self._assert_no_warning(records)
+        self._assert_password_masked(records)
+
     def test_html_error_page_is_rejected_without_a_content_sample(self):
         records = self._assert_rejected(
             f"<html><body>\nExpired, last stream was {STREAM_URL}\n</body></html>\n",

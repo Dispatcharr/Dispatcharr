@@ -371,7 +371,8 @@ def fetch_m3u_lines(account, use_cache=False):
                             total_lines = sum(1 for _ in vf)
 
                         # Log first few lines for debugging (be careful not to log too much)
-                        preview_lines = head_lines[:5]
+                        # The "\r" of a CRLF file, escaped in the list below, defeats log redaction.
+                        preview_lines = [line.strip() for line in head_lines[:5]]
                         logger.info(f"Content preview (first 5 lines): {preview_lines}")
                         logger.info(f"Total lines in content: {total_lines}")
 
