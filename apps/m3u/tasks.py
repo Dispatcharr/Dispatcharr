@@ -1128,11 +1128,16 @@ def _parse_batch_stream_counts(result):
         return 0, 0, 0
 
 
-def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filters=None):
+def process_m3u_batch_direct(
+    account_id, batch, groups, hash_keys, compiled_filters=None, ordered_hashes=None
+):
     """Processes a batch of M3U streams using bulk operations with thread-safe DB connections.
 
     ``compiled_filters`` should be pre-built once per account refresh and shared
     across batch workers. Pass an empty list when the account has no filters.
+
+    ``ordered_hashes``, when given, is a list that receives the batch's stream
+    hashes in provider order once the batch is written.
     """
     from django.db import connections
 
@@ -1347,6 +1352,9 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
         connections.close_all()
         raise
 
+    if ordered_hashes is not None:
+        ordered_hashes.extend(stream_hashes)
+
     retval = (
         f"M3U account: {account_id}, Batch processed: "
         + _batch_stream_count_message(
@@ -1366,7 +1374,9 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
     return retval
 
 
-def _retry_failed_batches(account_id, failed_batches, groups, hash_keys, compiled_filters):
+def _retry_failed_batches(
+    account_id, failed_batches, groups, hash_keys, compiled_filters, batch_hashes
+):
     """Retry batches that failed in the thread pool once, sequentially.
 
     Returns (created, updated, unchanged, failed) counts.
@@ -1375,7 +1385,8 @@ def _retry_failed_batches(account_id, failed_batches, groups, hash_keys, compile
     for batch_idx, batch in failed_batches:
         try:
             result = process_m3u_batch_direct(
-                account_id, batch, groups, hash_keys, compiled_filters
+                account_id, batch, groups, hash_keys, compiled_filters,
+                batch_hashes[batch_idx],
             )
         except Exception as e:
             logger.error(f"Batch {batch_idx} failed again on retry: {str(e)}")
@@ -1398,6 +1409,7 @@ def _process_stream_batches_with_retry(
     *,
     max_workers,
     start_time,
+    stream_order,
     error_label="thread batch",
     progress_label="Thread batch",
 ):
@@ -1407,10 +1419,14 @@ def _process_stream_batches_with_retry(
     retry after the pool finishes. A failure after a successful write (for
     example a progress notification) does not requeue that committed batch.
 
+    Fills the ``stream_order`` dict with stream_hash -> provider position.
+
     Returns (created, updated, unchanged, failed_batch_count).
     """
     streams_created = streams_updated = streams_unchanged = 0
     failed_batches = []
+    # One list per batch: batches finish in any order.
+    batch_hashes = [[] for _ in batches]
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_batch = {
@@ -1421,6 +1437,7 @@ def _process_stream_batches_with_retry(
                 groups,
                 hash_keys,
                 compiled_filters,
+                batch_hashes[i],
             ): i
             for i, batch in enumerate(batches)
         }
@@ -1479,11 +1496,15 @@ def _process_stream_batches_with_retry(
     created_count, updated_count, unchanged_count, failed_batch_count = (
         _retry_failed_batches(
             account_id, failed_batches, groups, hash_keys, compiled_filters,
+            batch_hashes,
         )
     )
     streams_created += created_count
     streams_updated += updated_count
     streams_unchanged += unchanged_count
+    for hashes in batch_hashes:
+        for stream_hash in hashes:
+            stream_order.setdefault(stream_hash, len(stream_order))
     return streams_created, streams_updated, streams_unchanged, failed_batch_count
 
 
@@ -2017,11 +2038,15 @@ def rollup_channel_catchup_fields(account_id):
 
 
 @shared_task
-def sync_auto_channels(account_id, scan_start_time=None):
+def sync_auto_channels(account_id, scan_start_time=None, stream_order=None):
     """
     Automatically create/update/delete channels to match streams in groups with auto_channel_sync enabled.
     Preserves existing channel UUIDs to maintain M3U link integrity.
     Called after M3U refresh completes successfully.
+
+    ``stream_order`` maps stream_hash to its position in the catalog just
+    fetched, and drives provider order. Streams without a position sort last,
+    by id.
     """
     from apps.channels.models import (
         Channel,
@@ -2039,6 +2064,11 @@ def sync_auto_channels(account_id, scan_start_time=None):
     # Per-call cap on the rename substitution; bounds catastrophic
     # backtracking on a user-supplied pattern so it cannot hang the worker.
     rename_regex_timeout = 0.1
+
+    stream_order = stream_order or {}
+
+    def provider_order_key(stream):
+        return (stream_order.get(stream.stream_hash, len(stream_order)), stream.id)
 
     try:
         account = M3UAccount.objects.select_related("user_agent").get(id=account_id)
@@ -2234,24 +2264,20 @@ def sync_auto_channels(account_id, scan_start_time=None):
                     logger.warning(
                         f"Unknown channel_sort_order '{channel_sort_order}' for group '{channel_group.name}'. Using provider order."
                     )
-                    if streams_is_list:
-                        current_streams.sort(
-                            key=lambda s: s.id,
-                            reverse=channel_sort_reverse,
-                        )
-                    else:
-                        order_prefix = "-" if channel_sort_reverse else ""
-                        current_streams = current_streams.order_by(f"{order_prefix}id")
-            else:
-                # Provider order (default) - can still be reversed
-                if streams_is_list:
-                    current_streams.sort(
-                        key=lambda s: s.id,
+                    current_streams = sorted(
+                        current_streams,
+                        key=provider_order_key,
                         reverse=channel_sort_reverse,
                     )
-                else:
-                    order_prefix = "-" if channel_sort_reverse else ""
-                    current_streams = current_streams.order_by(f"{order_prefix}id")
+                    streams_is_list = True
+            else:
+                # Provider order (default) - can still be reversed
+                current_streams = sorted(
+                    current_streams,
+                    key=provider_order_key,
+                    reverse=channel_sort_reverse,
+                )
+                streams_is_list = True
 
             # Scoped to this group so the loop below runs in O(group size).
             # Multi-stream channels are deduped by channel_id so every
@@ -2529,10 +2555,28 @@ def sync_auto_channels(account_id, scan_start_time=None):
             channels_to_renumber = []
             temp_channel_number = start_number
 
-            for stream in current_streams if not compact_mode else []:
-                if stream.id in existing_channel_map:
-                    channel = existing_channel_map[stream.id]
+            # Number new streams in the same pass so they land in sort order
+            # now, not after the existing channels until the next refresh. When
+            # the range cannot hold every stream, existing channels go first.
+            new_stream_numbers = {}
+            number_new_streams = (
+                end_number is None or channel_numbering_mode == "next_available"
+            )
+            if not number_new_streams:
+                range_start = (
+                    channel_numbering_fallback
+                    if channel_numbering_mode == "provider"
+                    else start_number
+                )
+                free_numbers = sum(
+                    n not in used_numbers
+                    for n in range(int(range_start or 1), int(end_number) + 1)
+                )
+                number_new_streams = len(current_streams) <= free_numbers
 
+            for stream in current_streams if not compact_mode else []:
+                channel = existing_channel_map.get(stream.id)
+                if channel or number_new_streams:
                     target_number = _pick_target_number(
                         channel_numbering_mode,
                         stream,
@@ -2547,14 +2591,16 @@ def sync_auto_channels(account_id, scan_start_time=None):
                     # no failure record needed.
                     if target_number is None:
                         # Preserve the channel's current number in used_numbers
-                        if channel.channel_number is not None:
+                        if channel and channel.channel_number is not None:
                             used_numbers.add(channel.channel_number)
                         continue
 
                     # Add this number to used_numbers so we don't reuse it in this batch
                     used_numbers.add(target_number)
 
-                    if channel.channel_number != target_number:
+                    if channel is None:
+                        new_stream_numbers[stream.id] = target_number
+                    elif channel.channel_number != target_number:
                         channel.channel_number = target_number
                         channels_to_renumber.append(channel)
                         logger.debug(
@@ -2759,14 +2805,16 @@ def sync_auto_channels(account_id, scan_start_time=None):
                     else:
                         # Range exhaustion is surfaced to the user via the
                         # completion notification, not swallowed.
-                        target_number = _pick_target_number(
-                            channel_numbering_mode,
-                            stream,
-                            used_numbers,
-                            current_channel_number,
-                            channel_numbering_fallback,
-                            end_number=end_number,
-                        )
+                        target_number = new_stream_numbers.get(stream.id)
+                        if target_number is None:
+                            target_number = _pick_target_number(
+                                channel_numbering_mode,
+                                stream,
+                                used_numbers,
+                                current_channel_number,
+                                channel_numbering_fallback,
+                                end_number=end_number,
+                            )
 
                         if target_number is None:
                             channels_failed += 1
@@ -3006,7 +3054,16 @@ def sync_auto_channels(account_id, scan_start_time=None):
             if compact_mode:
                 from apps.channels.compact_numbering import repack_group
 
-                pack_result = repack_group(group_relation)
+                channel_by_stream_id = {
+                    **existing_channel_map,
+                    **{s.id: ch for ch, s in new_channels_pending},
+                }
+                channel_order = {}
+                for stream in current_streams:
+                    channel = channel_by_stream_id.get(stream.id)
+                    if channel:
+                        channel_order.setdefault(channel.id, len(channel_order))
+                pack_result = repack_group(group_relation, channel_order)
                 if pack_result["failed"]:
                     channels_failed += pack_result["failed"]
                     if (
@@ -3655,6 +3712,7 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
         streams_updated = 0
         streams_unchanged = 0
         failed_batch_count = 0
+        stream_order = {}
 
         if account.account_type == M3UAccount.Types.STADNARD:
             logger.debug(
@@ -3681,6 +3739,7 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
                     compiled_stream_filters,
                     max_workers=max_workers,
                     start_time=start_time,
+                    stream_order=stream_order,
                 )
             )
 
@@ -3772,6 +3831,7 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
                         compiled_stream_filters,
                         max_workers=max_workers,
                         start_time=start_time,
+                        stream_order=stream_order,
                         error_label="XC thread batch",
                         progress_label="XC thread batch",
                     )
@@ -3845,7 +3905,9 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
         auto_sync_result = {}
         try:
             auto_sync_result = sync_auto_channels(
-                account_id, scan_start_time=str(refresh_start_timestamp)
+                account_id,
+                scan_start_time=str(refresh_start_timestamp),
+                stream_order=stream_order,
             ) or {}
             logger.info(
                 f"Auto channel sync result for account {account_id}: {auto_sync_result}"

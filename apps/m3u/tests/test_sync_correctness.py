@@ -2773,18 +2773,18 @@ class CompactNumberingIdempotencyTests(TransactionTestCase):
     channel-number churn users reported.
 
     This test forces the divergence deterministically. After the first pack
-    it rewrites every channel_number to the reverse of id order, then
-    physically clusters the table on that column so the heap order becomes
-    the reverse of id order. An unordered SELECT then returns the rows in the
-    opposite order from the first pass. Unpatched, the second pack assigns
+    it clears every channel_number, so only the id tie-break is left to order
+    them, then physically clusters the table in reverse id order. An
+    unordered SELECT then returns the rows in the opposite order from the
+    first pass. Unpatched, the second pack assigns
     numbers in that reversed order and the channel->number mapping flips;
-    patched, .order_by("id") keeps both packs identical.
+    patched, the id tie-break keeps both packs identical.
 
     Fail signature: channel->number mapping differs between the two repacks
     = _repack_inner is following physical row order instead of id order.
 
-    Fix location: apps/channels/compact_numbering.py (_repack_inner channel
-    query .order_by("id")).
+    Fix location: apps/channels/compact_numbering.py (_repack_inner sort keys
+    end in the channel id).
     """
 
     # TransactionTestCase commits its rows (TestCase's savepoint rollback
@@ -2824,24 +2824,18 @@ class CompactNumberingIdempotencyTests(TransactionTestCase):
 
         repack_group(rel)
         first = self._mapping(account)
-        # Provider-order pack (the default) assigns by id, so the lowest id
-        # takes the range start.
+        # Unnumbered channels pack by id, so the lowest id takes the range
+        # start.
         lowest_id = min(c.id for c in channels)
         self.assertEqual(first[lowest_id], 8000)
 
-        # Set channel_number to the reverse of id order, then cluster the
-        # heap on that column so physical order becomes reverse-id order.
-        # Values sit above the range so they cannot collide with the pack.
+        # Clear the numbers, then cluster the heap in reverse id order.
         table = Channel._meta.db_table
         with connection.cursor() as cur:
-            for pos, ch in enumerate(channels):
-                cur.execute(
-                    f"UPDATE {table} SET channel_number = %s WHERE id = %s",
-                    [9000 - pos, ch.id],
-                )
+            cur.execute(f"UPDATE {table} SET channel_number = NULL")
             cur.execute(
                 f"CREATE INDEX IF NOT EXISTS churn_cn_idx "
-                f"ON {table} (channel_number)"
+                f"ON {table} ((-id))"
             )
             cur.execute(f"CLUSTER {table} USING churn_cn_idx")
             cur.execute("DROP INDEX IF EXISTS churn_cn_idx")
