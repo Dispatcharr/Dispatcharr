@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The built-in custom M3U account is no longer refreshed.** That account only holds manually added streams, so it has no URL or file, but it was still given a 24-hour refresh. Each run failed with `No M3U source available`, set the account to error, and recorded an M3U Error event. Refreshing every account did the same. Upgrade removes that schedule, sets the account's refresh interval to 0, and returns the account to idle if a failed refresh left it in error. Refreshing every account skips it, and a refresh aimed at that account alone is skipped as well. (Fixes #2151) - Thanks [@ludzerr](https://github.com/ludzerr)
 - **Startup no longer warns about missing core and plugins migrations.** The existing system event ordering and plugin dismissal index now match their migration state. (Closes #2130) - Thanks [@akysil](https://github.com/akysil)
 - **Plugin file-lock contention no longer blocks web workers in common cases.** Blocking `fcntl.flock()` calls through plugin-local imports now retry cooperatively. Existing nonblocking calls and unlocks are unchanged. This change may affect plugins that depend on the exact behavior of blocking file locks.
 - **Recurring recordings keep a length when the clocks spring forward.** A rule in the skipped hour, such as 2:00 to 3:00, was saved with zero or negative length on that night. It now starts an hour later and keeps the rule's length.
