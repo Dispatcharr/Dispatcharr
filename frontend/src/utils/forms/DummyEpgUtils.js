@@ -1,18 +1,10 @@
 import API from '../../api.js';
 import {
-  format,
-  getDay,
-  getHour,
-  getMinute,
-  getMonth,
-  getNow,
-  getYear,
+  getNowMs,
   MONTH_ABBR,
   MONTH_NAMES,
-  setHour,
-  setMinute,
-  setSecond,
-  setTz,
+  toZonedClock,
+  zonedClockToMs,
 } from '../dateTimeUtils.js';
 
 export const getTimezones = () => {
@@ -132,23 +124,29 @@ const formatTime12Long = (h, m) => {
 const formatTime24 = (h, m) =>
   `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 
-// Names usually omit the year, so use the one that puts the date closest to
-// today, as the guide generator does.
-const resolveEventYear = (year, month, day, sourceTimezone) => {
+// Mirrors the guide generator: names usually omit the year, so use the
+// occurrence closest to today. Returns null when no such date exists.
+const resolveEventDate = (year, month, day, today) => {
+  const thisYear = today.getUTCFullYear();
+  let years = [thisYear - 1, thisYear, thisYear + 1];
   if (year) {
     const parsed = parseInt(year);
-    return parsed < 100 ? parsed + 2000 : parsed;
+    years = [parsed < 100 ? parsed + 2000 : parsed];
   }
 
-  const today = setTz(getNow(), sourceTimezone);
-  const thisYear = getYear(today);
-  const todayUtc = Date.UTC(thisYear, getMonth(today), getDay(today));
-  const distance = (candidate) =>
-    Math.abs(Date.UTC(candidate, month - 1, day) - todayUtc);
+  const todayMs = Date.UTC(thisYear, today.getUTCMonth(), today.getUTCDate());
+  const distance = (date) => Math.abs(date.getTime() - todayMs);
+  const candidates = years
+    .map((candidate) => new Date(Date.UTC(candidate, month - 1, day)))
+    .filter(
+      (date) => date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    );
 
-  return [thisYear - 1, thisYear, thisYear + 1].reduce((best, candidate) =>
-    distance(candidate) < distance(best) ? candidate : best
-  );
+  return candidates.length
+    ? candidates.reduce((best, date) =>
+        distance(date) < distance(best) ? date : best
+      )
+    : null;
 };
 
 export const buildTimePlaceholders = (
@@ -165,10 +163,19 @@ export const buildTimePlaceholders = (
     const minute = timeGroups.minute ? parseInt(timeGroups.minute) : 0;
     const ampm = timeGroups.ampm?.toLowerCase();
 
-    if (ampm === 'pm' && hour24 !== 12) hour24 += 12;
-    else if (ampm === 'am' && hour24 === 12) hour24 = 0;
+    // Above 12 the hour is already 24-hour, whatever the suffix says.
+    if ((ampm === 'am' || ampm === 'pm') && hour24 <= 12) {
+      if (ampm === 'pm' && hour24 !== 12) hour24 += 12;
+      else if (ampm === 'am' && hour24 === 12) hour24 = 0;
+    } else if (hour24 > 23) {
+      hour24 %= 24;
+    }
+    if (!(hour24 >= 0 && hour24 <= 23 && minute >= 0 && minute <= 59)) {
+      return {};
+    }
 
-    let baseDate = setTz(getNow(), sourceTimezone);
+    const today = toZonedClock(getNowMs(), sourceTimezone);
+    let eventDate = today;
 
     if (dateGroups.month && dateGroups.day) {
       const monthValue = dateGroups.month;
@@ -181,45 +188,36 @@ export const buildTimePlaceholders = (
           MONTH_NAMES.indexOf(lower) !== -1
             ? MONTH_NAMES.indexOf(lower)
             : MONTH_ABBR.indexOf(lower);
-        extractedMonth = idx !== -1 ? idx + 1 : getMonth(getNow()) + 1;
+        extractedMonth = idx !== -1 ? idx + 1 : today.getUTCMonth() + 1;
       }
-      const extractedDay = parseInt(dateGroups.day);
-      const extractedYear = resolveEventYear(
-        dateGroups.year,
-        extractedMonth,
-        extractedDay,
-        sourceTimezone
-      );
-      if (
-        !isNaN(extractedMonth) &&
-        !isNaN(extractedDay) &&
-        !isNaN(extractedYear) &&
-        extractedMonth >= 1 &&
-        extractedMonth <= 12 &&
-        extractedDay >= 1 &&
-        extractedDay <= 31
-      ) {
-        baseDate = setTz(
-          `${extractedYear}-${String(extractedMonth).padStart(2, '0')}-${String(extractedDay).padStart(2, '0')}`,
-          sourceTimezone
-        );
-      }
+      eventDate =
+        resolveEventDate(
+          dateGroups.year,
+          extractedMonth,
+          parseInt(dateGroups.day),
+          today
+        ) ?? today;
     }
 
-    let sourceDate = setHour(baseDate, hour24);
-    sourceDate = setMinute(sourceDate, minute);
-    sourceDate = setSecond(sourceDate, 0);
-    const workDate =
-      outputTimezone && outputTimezone !== sourceTimezone
-        ? setTz(sourceDate, outputTimezone)
-        : sourceDate;
+    const startMs = zonedClockToMs(
+      Date.UTC(
+        eventDate.getUTCFullYear(),
+        eventDate.getUTCMonth(),
+        eventDate.getUTCDate(),
+        hour24,
+        minute
+      ),
+      sourceTimezone
+    );
+    const displayZone = outputTimezone || sourceTimezone;
+    const duration = programDuration > 0 ? Number(programDuration) : 180;
+    const start = toZonedClock(startMs, displayZone);
+    const end = toZonedClock(startMs + duration * 60000, displayZone);
 
-    const h24 = getHour(workDate);
-    const min = getMinute(workDate);
-
-    const endTotalMin = h24 * 60 + min + (programDuration || 180);
-    const endH24 = Math.floor(endTotalMin / 60) % 24;
-    const endMin = endTotalMin % 60;
+    const h24 = start.getUTCHours();
+    const min = start.getUTCMinutes();
+    const endH24 = end.getUTCHours();
+    const endMin = end.getUTCMinutes();
 
     return {
       starttime: formatTime12(h24, min),
@@ -228,10 +226,10 @@ export const buildTimePlaceholders = (
       endtime: formatTime12(endH24, endMin),
       endtime_long: formatTime12Long(endH24, endMin),
       endtime24: formatTime24(endH24, endMin),
-      date: format(workDate, 'YYYY-MM-DD'),
-      month: getMonth(workDate) + 1,
-      day: getDay(workDate),
-      year: getYear(workDate),
+      date: start.toISOString().slice(0, 10),
+      month: start.getUTCMonth() + 1,
+      day: start.getUTCDate(),
+      year: start.getUTCFullYear(),
     };
   } catch (e) {
     console.error('Error building time placeholders:', e);

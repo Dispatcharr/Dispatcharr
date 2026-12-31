@@ -319,6 +319,27 @@ const getTimeZoneOffsetMinutes = (date, timeZone) => {
   }
 };
 
+// A zone's clock reading for an instant, held in the UTC fields of a Date so the
+// browser's own zone never affects it.
+export const toZonedClock = (ms, timeZone) =>
+  new Date(
+    ms + Math.round(getTimeZoneOffsetMinutes(new Date(ms), timeZone)) * 60000
+  );
+
+// The instant for a clock reading in a zone. A reading that a clock change skips
+// or repeats is taken as standard time, matching the guide generator.
+export const zonedClockToMs = (clockMs, timeZone) => {
+  const DAY_MS = 86400000;
+  const offsets = [clockMs - DAY_MS, clockMs + DAY_MS].map(
+    (ms) => toZonedClock(ms, timeZone).getTime() - ms
+  );
+  const standard = Math.min(...offsets);
+  const match = [standard, Math.max(...offsets)]
+    .map((offset) => clockMs - offset)
+    .find((ms) => toZonedClock(ms, timeZone).getTime() === clockMs);
+  return match ?? clockMs - standard;
+};
+
 const formatOffset = (minutes) => {
   const rounded = Math.round(minutes);
   const sign = rounded < 0 ? '-' : '+';

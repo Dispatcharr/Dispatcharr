@@ -13,6 +13,7 @@ import threading
 from collections import deque
 from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta
+from datetime import timezone as dt_timezone
 import gc
 
 from celery import shared_task
@@ -1147,12 +1148,20 @@ def sync_recurring_rule_impl(rule_id: int, drop_existing: bool = True, horizon_d
         if end_limit and target_date > end_limit:
             continue
         try:
-            start_dt = timezone.make_aware(datetime.combine(target_date, rule.start_time), tz)
-            end_dt = timezone.make_aware(datetime.combine(target_date, rule.end_time), tz)
+            start_naive = datetime.combine(target_date, rule.start_time)
+            end_naive = datetime.combine(target_date, rule.end_time)
+            if end_naive <= start_naive:
+                end_naive += timedelta(days=1)
+            start_dt = timezone.make_aware(start_naive, tz)
+            end_dt = timezone.make_aware(end_naive, tz)
         except Exception:
             continue
-        if end_dt <= start_dt:
-            end_dt = end_dt + timedelta(days=1)
+        # A start time the clocks skip lands an hour later, which can reach or
+        # pass the end, so keep the rule's length then. Compare in UTC: Python
+        # compares two times in the same zone by their clock readings.
+        start_utc = start_dt.astimezone(dt_timezone.utc)
+        if end_dt.astimezone(dt_timezone.utc) <= start_utc:
+            end_dt = (start_utc + (end_naive - start_naive)).astimezone(tz)
         if start_dt <= now:
             continue
         exists = Recording.objects.filter(
@@ -1395,7 +1404,7 @@ def _programme_broadcast_start(program, start_time):
             if parsed is not None:
                 candidate = parsed
     if timezone.is_naive(candidate):
-        candidate = timezone.make_aware(candidate, timezone.utc)
+        candidate = timezone.make_aware(candidate, dt_timezone.utc)
     return candidate
 
 

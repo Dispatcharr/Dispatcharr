@@ -543,6 +543,8 @@ class DummyEpgDateResolutionTest(SimpleTestCase):
                 ),
                 export_lookback=now - timedelta(hours=1),
                 export_cutoff=now + timedelta(days=4),
+                # Bounds the run if a bad duration ever stops advancing again.
+                max_programs=500,
             )
 
     def _event(self, programs):
@@ -615,6 +617,79 @@ class DummyEpgDateResolutionTest(SimpleTestCase):
         event = self._event(programs)
         self.assertEqual(event["start_time"], self._utc(2027, 6, 10, 2))
         self.assertEqual(event["description"], "2027-06-09")
+
+    def test_time_text_matches_the_block_across_clock_changes(self):
+        for name, now, expected in (
+            # Fall back: three real hours end at 2 AM, not 3 AM.
+            ("Game @ November 1 12:00 AM", self._utc(2026, 10, 31, 12), "12 AM-2 AM"),
+            # Spring forward: three real hours end at 5 AM.
+            ("Game @ March 14 1:00 AM", self._utc(2027, 3, 13, 12), "1 AM-5 AM"),
+            # 2:30 is skipped, so the block and the text both start at 3:30.
+            ("Game @ March 14 2:30 AM", self._utc(2027, 3, 13, 12), "3:30 AM-6:30 AM"),
+        ):
+            with self.subTest(name=name):
+                programs = self._generate(
+                    name, now, description_template="{starttime}-{endtime}"
+                )
+                events = [
+                    p for p in programs
+                    if not p["description"].startswith(("Upcoming", "Ended"))
+                ]
+                self.assertEqual([p["description"] for p in events], [expected])
+
+    def test_unusable_duration_falls_back_to_three_hours(self):
+        now = self._utc(2027, 6, 9, 12)
+        for duration in (0, -30, None, "soon", 10**12):
+            with self.subTest(duration=duration):
+                programs = self._generate(
+                    "Game @ June 10 7:00 PM", now, program_duration=duration
+                )
+                event = self._event(programs)
+                self.assertEqual(
+                    event["end_time"] - event["start_time"], timedelta(hours=3)
+                )
+
+    def test_channels_without_a_time_have_no_gaps_or_overlaps(self):
+        now = self._utc(2027, 6, 9, 10)
+        for duration in (150, 420, 1000):
+            # A window that starts mid-day covers the clamped first slice too.
+            for lookback in (now, now + timedelta(hours=4)):
+                with self.subTest(duration=duration, lookback=lookback):
+                    programs = generate_custom_dummy_programs(
+                        "c1",
+                        "Show @",
+                        now,
+                        3,
+                        {**self.PROPS, "program_duration": duration},
+                        export_lookback=lookback,
+                        clock=now,
+                        # Bounds the run if the loop ever stops advancing.
+                        max_programs=500,
+                    )
+                    self.assertEqual(programs[0]["start_time"], lookback)
+                    self.assertGreaterEqual(
+                        programs[-1]["end_time"], now + timedelta(days=3)
+                    )
+                    for earlier, later in zip(programs, programs[1:]):
+                        self.assertEqual(earlier["end_time"], later["start_time"])
+
+    def test_one_day_window_starting_mid_hour_is_covered_to_the_end(self):
+        now = self._utc(2027, 6, 9, 10)
+        lookback = now + timedelta(minutes=30)
+        cutoff = lookback + timedelta(days=1)
+
+        programs = generate_custom_dummy_programs(
+            "c1",
+            "Show @",
+            now,
+            1,
+            self.PROPS,
+            export_lookback=lookback,
+            export_cutoff=cutoff,
+            clock=lookback,
+        )
+
+        self.assertGreaterEqual(programs[-1]["end_time"], cutoff)
 
 
 class DummyEpgXmltvIntegrationTest(OutputEndpointTestMixin, TestCase):

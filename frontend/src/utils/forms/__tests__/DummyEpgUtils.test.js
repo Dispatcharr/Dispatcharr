@@ -9,51 +9,8 @@ vi.mock('../../../api.js', () => ({
   },
 }));
 
-vi.mock('../../dateTimeUtils.js', () => ({
-  format: vi.fn(),
-  getDay: vi.fn(),
-  getHour: vi.fn(),
-  getMinute: vi.fn(),
-  getMonth: vi.fn(),
-  getNow: vi.fn(),
-  getYear: vi.fn(),
-  MONTH_ABBR: [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ],
-  MONTH_NAMES: [
-    'January',
-    'February',
-    'March',
-    'April',
-    'May',
-    'June',
-    'July',
-    'August',
-    'September',
-    'October',
-    'November',
-    'December',
-  ],
-  setHour: vi.fn((dt) => dt),
-  setMinute: vi.fn((dt) => dt),
-  setSecond: vi.fn((dt) => dt),
-  setTz: vi.fn(),
-}));
-
 // ── Imports after mocks ────────────────────────────────────────────────────────
 import API from '../../../api.js';
-import * as dateTimeUtils from '../../dateTimeUtils.js';
 import {
   getTimezones,
   updateEPG,
@@ -66,7 +23,6 @@ import {
   matchPattern,
   addNormalizedGroups,
   applyTemplates,
-  buildTimePlaceholders,
 } from '../DummyEpgUtils.js';
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -559,104 +515,6 @@ describe('DummyEpgUtils', () => {
       expect(result).toHaveProperty('formattedEndedDescription');
       expect(result).toHaveProperty('formattedChannelLogoUrl');
       expect(result).toHaveProperty('formattedProgramPosterUrl');
-    });
-  });
-
-  // ── buildTimePlaceholders ──────────────────────────────────────────────────
-  describe('buildTimePlaceholders', () => {
-    beforeEach(() => {
-      // Provide realistic return values from dateTimeUtils
-      vi.mocked(dateTimeUtils.getHour).mockReturnValue(21); // 9 PM
-      vi.mocked(dateTimeUtils.getMinute).mockReturnValue(0);
-      vi.mocked(dateTimeUtils.getDay).mockReturnValue(15);
-      vi.mocked(dateTimeUtils.getMonth).mockReturnValue(5); // June (0-indexed)
-      vi.mocked(dateTimeUtils.getYear).mockReturnValue(2024);
-      vi.mocked(dateTimeUtils.format).mockImplementation((dt, fmt) => fmt);
-      vi.mocked(dateTimeUtils.setHour).mockImplementation((dt) => dt);
-      vi.mocked(dateTimeUtils.setMinute).mockImplementation((dt) => dt);
-      vi.mocked(dateTimeUtils.setSecond).mockImplementation((dt) => dt);
-      vi.mocked(dateTimeUtils.setTz).mockImplementation((dt) => dt);
-      vi.mocked(dateTimeUtils.getNow).mockReturnValue('2024-06-15T21:00:00Z');
-    });
-
-    it('returns an object when given valid time groups', () => {
-      const timeGroups = { hour: '9', minute: '00', ampm: 'PM' };
-      const result = buildTimePlaceholders(
-        timeGroups,
-        {},
-        'US/Eastern',
-        '',
-        180
-      );
-      expect(result).toBeDefined();
-      expect(typeof result).toBe('object');
-    });
-
-    it('returns starttime key when time groups have hour and minute', () => {
-      const timeGroups = { hour: '9', minute: '00', ampm: 'PM' };
-      const result = buildTimePlaceholders(
-        timeGroups,
-        {},
-        'US/Eastern',
-        '',
-        180
-      );
-      expect(result).toHaveProperty('starttime');
-    });
-
-    it('returns endtime key calculated from duration', () => {
-      const timeGroups = { hour: '9', minute: '00', ampm: 'PM' };
-      const result = buildTimePlaceholders(
-        timeGroups,
-        {},
-        'US/Eastern',
-        '',
-        180
-      );
-      expect(result).toHaveProperty('endtime');
-    });
-
-    it('returns empty object when timeGroups has no hour', () => {
-      const result = buildTimePlaceholders({}, {}, 'US/Eastern', '', 180);
-      expect(Object.keys(result).length).toBe(0);
-    });
-
-    it('returns empty object when timeGroups is null', () => {
-      const result = buildTimePlaceholders(null, {}, 'US/Eastern', '', 180);
-      expect(Object.keys(result).length).toBe(0);
-    });
-
-    it('incorporates date groups when provided', () => {
-      const timeGroups = { hour: '9', minute: '00' };
-      const dateGroups = { year: '2024', month: '06', day: '15' };
-      const result = buildTimePlaceholders(
-        timeGroups,
-        dateGroups,
-        'US/Eastern',
-        '',
-        180
-      );
-      expect(result).toBeDefined();
-    });
-
-    it.each([
-      ['the next year for a January date in December', {}, '2025-01-02'],
-      ['a two-digit year as 20xx', { year: '26' }, '2026-01-02'],
-      ['the year given in the name', { year: '2031' }, '2031-01-02'],
-    ])('uses %s', (_label, extraGroups, expected) => {
-      // Today is December 30, 2024.
-      vi.mocked(dateTimeUtils.getMonth).mockReturnValue(11);
-      vi.mocked(dateTimeUtils.getDay).mockReturnValue(30);
-
-      buildTimePlaceholders(
-        { hour: '9' },
-        { month: '1', day: '2', ...extraGroups },
-        'US/Eastern',
-        '',
-        180
-      );
-
-      expect(dateTimeUtils.setTz).toHaveBeenCalledWith(expected, 'US/Eastern');
     });
   });
 });

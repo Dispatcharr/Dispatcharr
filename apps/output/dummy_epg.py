@@ -597,31 +597,28 @@ def _generate_no_time_programs(
     if opts.include_new:
         extra['new'] = True
 
-    programs_per_day = max(1, int(24 / (opts.duration_minutes / 60)))
+    duration = timedelta(minutes=opts.duration_minutes)
 
     for day in range(num_days):
         if _at_program_limit(programs, max_programs):
             return
         day_start = now + timedelta(days=day)
         day_end = day_start + timedelta(days=1)
+        # Blocks stop where the next day's blocks start, so they never overlap,
+        # however the duration divides into a day.
+        next_day_start = day_end if day + 1 < num_days else None
         if export_lookback is not None:
             day_start = max(day_start, export_lookback)
         if export_cutoff is not None:
             day_end = min(day_end, export_cutoff)
-        if day_start >= day_end:
-            continue
 
-        for program_num in range(programs_per_day):
+        program_start_utc = day_start
+        while program_start_utc < day_end:
             if _at_program_limit(programs, max_programs):
                 return
-            program_start_utc = day_start + timedelta(
-                minutes=program_num * opts.duration_minutes
-            )
-            program_end_utc = program_start_utc + timedelta(minutes=opts.duration_minutes)
-            if not programme_overlaps_export_window(
-                program_start_utc, program_end_utc, day_start, day_end
-            ):
-                continue
+            program_end_utc = program_start_utc + duration
+            if next_day_start:
+                program_end_utc = min(program_end_utc, next_day_start)
             programs.append(
                 _build_filler_program(
                     program_start_utc,
@@ -633,6 +630,7 @@ def _generate_no_time_programs(
                     custom_properties_extra=extra,
                 )
             )
+            program_start_utc = program_end_utc
 
 
 def generate_fallback_programs(
@@ -730,7 +728,15 @@ def generate_custom_dummy_programs(
     date_pattern = custom_properties.get('date_pattern', '')
     timezone_value = custom_properties.get('timezone', 'UTC')
     output_timezone_value = custom_properties.get('output_timezone', '')
-    program_duration = custom_properties.get('program_duration', 180)
+    try:
+        program_duration = int(custom_properties.get('program_duration', 180))
+    except (TypeError, ValueError, OverflowError):
+        program_duration = 0
+    # Zero or less never advances through the guide, and huge values overflow
+    # date arithmetic. A week is far beyond what the form allows.
+    if not 0 < program_duration <= 7 * 24 * 60:
+        logger.warning("Invalid program_duration for %s, using 180 minutes", channel_name)
+        program_duration = 180
     title_template = custom_properties.get('title_template', '')
     subtitle_template = custom_properties.get('subtitle_template', '')
     description_template = custom_properties.get('description_template', '')
@@ -913,29 +919,19 @@ def generate_custom_dummy_programs(
     )
 
     if time_info:
-        hour_24 = time_info['hour']
-        minute = time_info['minute']
-        base_date = datetime.combine(event_date or today, datetime.min.time())
+        # Format the same instants the programme block uses, so the text stays
+        # right when the clocks change before or during the programme.
+        display_tz = output_tz or source_tz
+        event_start = _localize_event_start(source_tz, event_date or today, time_info)
+        display_start = event_start.astimezone(display_tz)
+        display_end = (event_start + timedelta(minutes=program_duration)).astimezone(display_tz)
 
-        if output_tz:
-            temp_date = source_tz.localize(
-                base_date.replace(hour=hour_24, minute=minute, second=0, microsecond=0)
-            )
-            temp_date_output = temp_date.astimezone(output_tz)
-            hour_24 = temp_date_output.hour
-            minute = temp_date_output.minute
-            all_groups['date'] = temp_date_output.strftime('%Y-%m-%d')
-            all_groups['month'] = str(temp_date_output.month)
-            all_groups['day'] = str(temp_date_output.day)
-            all_groups['year'] = str(temp_date_output.year)
-        else:
-            temp_date_source = source_tz.localize(
-                base_date.replace(hour=hour_24, minute=minute, second=0, microsecond=0)
-            )
-            all_groups['date'] = temp_date_source.strftime('%Y-%m-%d')
-            all_groups['month'] = str(temp_date_source.month)
-            all_groups['day'] = str(temp_date_source.day)
-            all_groups['year'] = str(temp_date_source.year)
+        hour_24 = display_start.hour
+        minute = display_start.minute
+        all_groups['date'] = display_start.strftime('%Y-%m-%d')
+        all_groups['month'] = str(display_start.month)
+        all_groups['day'] = str(display_start.day)
+        all_groups['year'] = str(display_start.year)
 
         ampm = 'AM' if hour_24 < 12 else 'PM'
         hour_12 = 12 if hour_24 == 0 else (hour_24 - 12 if hour_24 > 12 else hour_24)
@@ -947,12 +943,8 @@ def generate_custom_dummy_programs(
         )
         all_groups['starttime_long'] = f"{hour_12}:{minute:02d} {ampm}"
 
-        temp_start = datetime.now(source_tz).replace(
-            hour=hour_24, minute=minute, second=0, microsecond=0
-        )
-        temp_end = temp_start + timedelta(minutes=program_duration)
-        end_hour_24 = temp_end.hour
-        end_minute = temp_end.minute
+        end_hour_24 = display_end.hour
+        end_minute = display_end.minute
         end_ampm = 'AM' if end_hour_24 < 12 else 'PM'
         end_hour_12 = (
             12 if end_hour_24 == 0 else (end_hour_24 - 12 if end_hour_24 > 12 else end_hour_24)
