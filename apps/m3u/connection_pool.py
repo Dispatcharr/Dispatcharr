@@ -22,6 +22,11 @@ logger = logging.getLogger(__name__)
 
 ReserveFailureReason = Literal["profile_full", "credential_full"]
 
+# Outcome of a non-mutating capacity check. "full" is a connection limit;
+# "indeterminate" is a profile that cannot stream for another reason, so a
+# freed slot would not help.
+PoolCapacity = Literal["available", "full", "indeterminate"]
+
 PROFILE_CONNECTIONS_KEY = "profile_connections:{profile_id}"
 PROFILE_CREDENTIAL_RELEASE_KEY = "profile_credential_release:{profile_id}"
 SERVER_GROUP_CONNECTIONS_KEY = "server_group_connections:{group_id}:{fingerprint}"
@@ -232,24 +237,35 @@ def profile_has_capacity_for_selection(profile, redis_client) -> bool:
     return get_profile_connection_count(profile, redis_client) < profile.max_streams
 
 
-def group_has_capacity_for_profile(profile, redis_client) -> bool:
+def group_capacity_for_profile(profile, redis_client) -> PoolCapacity:
     # Profiles with max_streams=0 skip credential enforcement entirely. An unlimited
     # profile in a pooled group can still stream while other accounts share the login.
     group = get_enforced_server_group_for_profile(profile)
     if not group or profile.max_streams == 0:
-        return True
+        return "available"
     cred_key = _credential_counter_key(profile, group)
     if not cred_key:
         # Profile is in an enforced group but its login can't be fingerprinted
-        return False
-    return int(redis_client.get(cred_key) or 0) < profile.max_streams
+        return "indeterminate"
+    if int(redis_client.get(cred_key) or 0) < profile.max_streams:
+        return "available"
+    return "full"
+
+
+def group_has_capacity_for_profile(profile, redis_client) -> bool:
+    return group_capacity_for_profile(profile, redis_client) == "available"
+
+
+def pool_capacity_for_profile(profile, redis_client) -> PoolCapacity:
+    """Non-mutating check before reserve, with the reason when there is no capacity."""
+    if not profile_has_capacity_for_selection(profile, redis_client):
+        return "full"
+    return group_capacity_for_profile(profile, redis_client)
 
 
 def pool_has_capacity_for_profile(profile, redis_client) -> bool:
     """Non-mutating check before reserve: profile slot and credential slot if applicable."""
-    return profile_has_capacity_for_selection(profile, redis_client) and group_has_capacity_for_profile(
-        profile, redis_client
-    )
+    return pool_capacity_for_profile(profile, redis_client) == "available"
 
 
 def profile_available_for_channel_switch(
