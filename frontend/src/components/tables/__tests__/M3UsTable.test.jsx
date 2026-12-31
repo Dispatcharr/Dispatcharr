@@ -1034,6 +1034,24 @@ describe('M3UTable', () => {
       expect(getByText(/Processing groups/)).toBeInTheDocument();
     });
 
+    it('renders VOD refresh progress', () => {
+      const { getByText, queryByText } = render(
+        renderProgressCell({
+          type: 'vod',
+          phase: 'Processing movies',
+          progress: 32,
+          elapsedTime: '0:20',
+          timeRemaining: null,
+          itemsProcessed: '1000 / 2000',
+        }, { progress: 32 })
+      );
+      expect(getByText(/Processing movies/)).toBeInTheDocument();
+      expect(getByText('32%')).toBeInTheDocument();
+      expect(getByText('0:20')).toBeInTheDocument();
+      expect(getByText('1000 / 2000')).toBeInTheDocument();
+      expect(queryByText(/Remaining/)).not.toBeInTheDocument();
+    });
+
     it('renders error message from getStatusContent', () => {
       const { getByText } = render(
         renderProgressCell({ type: 'error', error: 'Connection refused' })

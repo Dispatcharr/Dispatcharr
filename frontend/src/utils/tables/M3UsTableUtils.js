@@ -104,7 +104,19 @@ export const getStatusContent = (data) => {
       return { type: 'initializing' };
 
     case 'vod_refresh':
-      return { type: 'simple', label: 'Refreshing VOD...' };
+      if (!data.phase) return { type: 'simple', label: 'Refreshing VOD...' };
+      return {
+        type: 'vod',
+        phase: data.phase,
+        progress: parseInt(data.progress),
+        elapsedTime: formatDuration(data.elapsed_time),
+        timeRemaining: data.time_remaining
+          ? formatDuration(data.time_remaining)
+          : null,
+        itemsProcessed: data.items_total
+          ? `${data.items_processed} / ${data.items_total}`
+          : null,
+      };
 
     case 'downloading':
       if (data.progress === 0) return { type: 'simple', label: 'Downloading...' };

@@ -17,7 +17,7 @@ from .models import (
     VODCategory, Series, Movie, Episode, VODLogo,
     M3USeriesRelation, M3UMovieRelation, M3UEpisodeRelation, M3UVODCategoryRelation
 )
-from .utils import category_language
+from .utils import VODRefreshProgress, category_language
 from datetime import datetime
 import logging
 import json
@@ -168,7 +168,8 @@ def _import_vod_content(account_id):
         start_time = timezone.now()
 
         # Send start notification
-        send_m3u_update(account_id, "vod_refresh", 0, status="processing")
+        progress = VODRefreshProgress(account_id)
+        progress.send("Connecting to provider", 0)
 
         with XtreamCodesClient(
             account.server_url,
@@ -177,6 +178,7 @@ def _import_vod_content(account_id):
             account.get_user_agent_string()
         ) as client:
 
+            progress.send("Fetching categories", 5)
             category_maps = refresh_categories(account.id, client)
             if category_maps is None:
                 message = (
@@ -199,12 +201,14 @@ def _import_vod_content(account_id):
 
             # Refresh movies with batch processing (pass scan start time)
             movie_provider_total = refresh_movies(
-                client, account, movie_categories, relations, scan_start_time=start_time
+                client, account, movie_categories, relations,
+                scan_start_time=start_time, progress=progress,
             )
 
             # Refresh series with batch processing (pass scan start time)
             series_provider_total = refresh_series(
-                client, account, series_categories, relations, scan_start_time=start_time
+                client, account, series_categories, relations,
+                scan_start_time=start_time, progress=progress,
             )
 
         # Reconcile language once per account refresh, not per batch. Relations
@@ -212,6 +216,7 @@ def _import_vod_content(account_id):
         # process_series_batch). Must run before cleanup_orphaned_vod_content
         # so cleanup's orphan-deletion stays a backstop, not the primary mechanism.
         logger.info(f"Reconciling VOD language identity for account {account.name}")
+        progress.send("Cleaning up", 95)
         movie_summary = reconcile_movie_language_identity(account, scan_start_time=start_time)
         series_summary = reconcile_series_language_identity(account, scan_start_time=start_time)
 
@@ -322,7 +327,9 @@ def refresh_categories(account_id, client=None):
 
     return movies_category_id_map, series_category_id_map
 
-def refresh_movies(client, account, categories_by_provider, relations, scan_start_time=None):
+def refresh_movies(
+    client, account, categories_by_provider, relations, scan_start_time=None, progress=None
+):
     """Refresh movie content using single API call for all movies"""
     logger.info(f"Refreshing movies for account {account.name}")
 
@@ -359,6 +366,8 @@ def refresh_movies(client, account, categories_by_provider, relations, scan_star
 
     # Get all movies in a single API call
     logger.info("Fetching all movies from provider...")
+    if progress:
+        progress.send("Fetching movies", 10)
     all_movies_data = client.get_vod_streams()  # No category_id = get all movies
 
     # Process movies in chunks using the simple approach
@@ -372,13 +381,23 @@ def refresh_movies(client, account, categories_by_provider, relations, scan_star
 
         logger.info(f"Processing movie chunk {chunk_num}/{total_chunks} ({len(chunk)} movies)")
         process_movie_batch(account, chunk, categories_by_provider, relations, scan_start_time)
+        if progress:
+            processed = i + len(chunk)
+            progress.send(
+                "Processing movies",
+                10 + 45 * processed / total_movies,
+                processed=processed,
+                total=total_movies,
+            )
 
     del all_movies_data
     logger.info(f"Completed processing all {total_movies} movies in {total_chunks} chunks")
     return total_movies
 
 
-def refresh_series(client, account, categories_by_provider, relations, scan_start_time=None):
+def refresh_series(
+    client, account, categories_by_provider, relations, scan_start_time=None, progress=None
+):
     """Refresh series content using single API call for all series"""
     logger.info(f"Refreshing series for account {account.name}")
 
@@ -415,6 +434,8 @@ def refresh_series(client, account, categories_by_provider, relations, scan_star
 
     # Get all series in a single API call
     logger.info("Fetching all series from provider...")
+    if progress:
+        progress.send("Fetching series", 55)
     all_series_data = client.get_series()  # No category_id = get all series
 
     # Process series in chunks using the simple approach
@@ -428,6 +449,14 @@ def refresh_series(client, account, categories_by_provider, relations, scan_star
 
         logger.info(f"Processing series chunk {chunk_num}/{total_chunks} ({len(chunk)} series)")
         process_series_batch(account, chunk, categories_by_provider, relations, scan_start_time)
+        if progress:
+            processed = i + len(chunk)
+            progress.send(
+                "Processing series",
+                55 + 40 * processed / total_series,
+                processed=processed,
+                total=total_series,
+            )
 
     del all_series_data
     logger.info(f"Completed processing all {total_series} series in {total_chunks} chunks")

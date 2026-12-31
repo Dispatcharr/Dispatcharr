@@ -226,6 +226,15 @@ const M3UTable = () => {
             {content.streamsProcessed && <StatusRow label="Streams" value={content.streamsProcessed} />}
           </StatusBox>
         );
+      case 'vod':
+        return (
+          <StatusBox>
+            <StatusRow label={content.phase} value={`${content.progress}%`} />
+            {content.elapsedTime && <StatusRow label="Elapsed" value={content.elapsedTime} />}
+            {content.timeRemaining && <StatusRow label="Remaining" value={content.timeRemaining} />}
+            {content.itemsProcessed && <StatusRow label="Titles" value={content.itemsProcessed} />}
+          </StatusBox>
+        );
       case 'error':
         return (
           <StatusBox>
