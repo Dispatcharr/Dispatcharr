@@ -166,6 +166,40 @@ class M3UAccountDestroyTests(TestCase):
         locked.refresh_from_db()
         self.assertEqual(locked.name, original_name)
 
+    def test_create_ignores_client_supplied_locked(self):
+        # A locked account can no longer be edited or deleted through the
+        # API, so clients must not be able to create one.
+        response = self.client.post(
+            "/api/m3u/accounts/",
+            {
+                "name": "ProviderC",
+                "server_url": "http://example.com/c.m3u",
+                "locked": True,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(response.data["locked"])
+        self.assertFalse(M3UAccount.objects.get(id=response.data["id"]).locked)
+
+    def test_update_ignores_server_managed_fields(self):
+        response = self.client.patch(
+            f"/api/m3u/accounts/{self.account.id}/",
+            {
+                "max_streams": 3,
+                "locked": True,
+                "updated_at": "2000-01-01T00:00:00Z",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.account.refresh_from_db()
+        self.assertEqual(self.account.max_streams, 3)
+        self.assertFalse(self.account.locked)
+        self.assertIsNone(self.account.updated_at)
+
     def test_locked_account_cannot_be_put(self):
         locked = M3UAccount.get_custom_account()
         original_name = locked.name

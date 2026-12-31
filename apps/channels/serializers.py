@@ -161,7 +161,6 @@ class StreamSerializer(serializers.ModelSerializer):
         allow_null=True,
         required=False,
     )
-    read_only_fields = ["is_custom", "m3u_account", "stream_hash", "stream_id", "stream_chno"]
 
     class Meta:
         model = Stream
@@ -190,6 +189,7 @@ class StreamSerializer(serializers.ModelSerializer):
             "catchup_days",
             "is_radio",
         ]
+        read_only_fields = ["is_custom", "m3u_account", "stream_hash", "stream_id", "stream_chno"]
 
     def get_fields(self):
         fields = super().get_fields()
@@ -203,7 +203,6 @@ class StreamSerializer(serializers.ModelSerializer):
             fields["id"].read_only = True
             fields["name"].read_only = True
             fields["url"].read_only = True
-            fields["m3u_account"].read_only = True
             fields["tvg_id"].read_only = True
             fields["channel_group"].read_only = True
 

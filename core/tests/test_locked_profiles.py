@@ -140,6 +140,41 @@ class LockedProfileApiTests(TestCase):
         )
         self.assertEqual(response.status_code, 204)
 
+    def test_create_ignores_client_supplied_locked(self):
+        # A locked profile cannot be deleted through the API, so clients must
+        # not be able to create one.
+        for url, model in (
+            ("/api/core/streamprofiles/", StreamProfile),
+            ("/api/core/outputprofiles/", OutputProfile),
+        ):
+            with self.subTest(model=model.__name__):
+                response = self.client.post(
+                    url,
+                    {
+                        "name": "Client Profile",
+                        "command": "ffmpeg",
+                        "parameters": "-c copy",
+                        "locked": True,
+                    },
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertFalse(response.data["locked"])
+                self.assertFalse(model.objects.get(id=response.data["id"]).locked)
+
+    def test_update_cannot_lock_a_profile(self):
+        for url, profile in (
+            ("/api/core/streamprofiles/", self.custom_stream),
+            ("/api/core/outputprofiles/", self.custom_output),
+        ):
+            with self.subTest(model=type(profile).__name__):
+                response = self.client.patch(
+                    f"{url}{profile.id}/", {"locked": True}, format="json"
+                )
+                self.assertEqual(response.status_code, 200)
+                profile.refresh_from_db()
+                self.assertFalse(profile.locked)
+
     def test_model_save_rejects_locked_output_profile_changes(self):
         self.output.parameters = "-i pipe:0 -vn -f mpegts pipe:1"
         with self.assertRaises(ValidationError):

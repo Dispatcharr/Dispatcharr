@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Startup no longer warns about missing core and plugins migrations.** The existing system event ordering and plugin dismissal index now match their migration state. (Closes #2130) - Thanks [@akysil](https://github.com/akysil)
 - **Plugin file-lock contention no longer blocks web workers in common cases.** Blocking `fcntl.flock()` calls through plugin-local imports now retry cooperatively. Existing nonblocking calls and unlocks are unchanged. This change may affect plugins that depend on the exact behavior of blocking file locks.
+- **API clients can no longer lock M3U accounts, stream profiles, or output profiles.** `locked` protects built-in entries from being deleted or edited, but create and update requests could set it, leaving a client's own account or profile impossible to remove through the API. `locked` is now read-only and ignored when sent. Entries already locked this way are not changed.
+- **Server-managed fields are now read-only in the API.** Some read-only settings were declared where Django REST Framework ignores them, so a client could attach a manually created stream to a provider account, choose its stream hash, or overwrite when an M3U account or EPG source was last refreshed. Create and update requests now ignore `m3u_account`, `is_custom`, `stream_hash`, `stream_id`, and `stream_chno` on streams, and `updated_at` on M3U accounts and EPG sources. Streams created through the API belong to the built-in custom account. Scripts that relied on setting these fields will need updating. The web UI is unaffected.
 
 ### Security
 

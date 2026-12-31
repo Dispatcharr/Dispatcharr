@@ -66,6 +66,7 @@ class StreamProfileSerializer(serializers.ModelSerializer):
             "user_agent",
             "locked",
         ]
+        read_only_fields = ["locked"]
 
     def update(self, instance, validated_data):
         return _update_profile(self, instance, validated_data)
@@ -75,6 +76,7 @@ class OutputProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = OutputProfile
         fields = ["id", "name", "command", "parameters", "is_active", "locked"]
+        read_only_fields = ["locked"]
 
     def update(self, instance, validated_data):
         return _update_profile(self, instance, validated_data)
