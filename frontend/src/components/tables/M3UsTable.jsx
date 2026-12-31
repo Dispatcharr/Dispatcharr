@@ -478,7 +478,7 @@ const M3UTable = () => {
                   style={{
                     color: theme.colors.green[6],
                     lineHeight: 1.3,
-                    whiteSpace: 'nowrap',
+                    whiteSpace: 'pre',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                   }}

@@ -11,6 +11,7 @@ from django.utils import timezone
 from apps.channels.models import ChannelGroup, ChannelGroupM3UAccount, Stream
 from apps.m3u.models import M3UAccount
 from apps.m3u.tasks import (
+    _set_m3u_account_status,
     _bulk_update_stream_refresh_batches,
     _refresh_single_m3u_account_impl,
     process_m3u_batch_direct,
@@ -187,6 +188,24 @@ class RealBatchWriteFailureTests(TransactionTestCase):
             {"status": "error", "channels_failed": 0, "error": "Channel update failed"},
         )
         self.assertIn("Auto-sync error: Channel update failed", account.last_message)
+
+    def test_live_refresh_keeps_the_last_vod_result_in_the_message(self):
+        account, group = self._setup(M3UAccount.Types.XC)
+        vod = "VOD refresh completed in 72.0 seconds"
+        M3UAccount.objects.filter(pk=account.pk).update(last_message=f"Old result\n{vod}")
+        self._refresh(account, group, [self._provider_stream("Ok1", 1)])
+        account.refresh_from_db()
+        live, kept = account.last_message.split("\n")
+        self.assertTrue(live.startswith("Live TV refresh completed in"))
+        self.assertEqual(kept, vod)
+
+    def test_failed_live_status_keeps_the_last_vod_result_in_the_message(self):
+        account, _group = self._setup(M3UAccount.Types.XC)
+        vod = "VOD refresh completed in 72.0 seconds"
+        M3UAccount.objects.filter(pk=account.pk).update(last_message=f"Old result\n{vod}")
+        _set_m3u_account_status(account.pk, M3UAccount.Status.ERROR, "Connection timed out")
+        account.refresh_from_db()
+        self.assertEqual(account.last_message, f"Connection timed out\n{vod}")
 
     def _run_failed_batch_scenario(self, account_type, exc, fail_times):
         account, group = self._setup(account_type)

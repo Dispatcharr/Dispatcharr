@@ -10,7 +10,7 @@ from rest_framework import status
 
 from apps.m3u.api_views import RefreshSingleM3UAPIView
 from apps.m3u.models import M3UAccount
-from apps.m3u.utils import record_refresh_metrics
+from apps.m3u.utils import merge_refresh_message, record_refresh_metrics
 from apps.m3u.serializers import M3UAccountSerializer
 from apps.m3u.tasks import refresh_single_m3u_account, should_refresh_vod_after_live
 
@@ -127,6 +127,26 @@ class SeparateVODScheduleTests(TestCase):
         self.assertEqual(
             self.account.custom_properties["live_auto_sync_result"],
             {"status": "ok", "channels_failed": 0, "error": ""},
+        )
+
+
+class RefreshMessageTests(SimpleTestCase):
+    live = "Live TV refresh completed in 7.3 seconds."
+    vod = "VOD refresh completed in 72.0 seconds"
+
+    def test_each_refresh_replaces_only_its_own_line(self):
+        both = f"{self.live}\n{self.vod}"
+        self.assertEqual(merge_refresh_message(self.live, self.vod), both)
+        self.assertEqual(merge_refresh_message(self.vod, self.live), both)
+        new_live = "Live TV refresh completed in 5.0 seconds."
+        self.assertEqual(merge_refresh_message(both, new_live), f"{new_live}\n{self.vod}")
+        failed = "VOD refresh failed: Timeout"
+        self.assertEqual(merge_refresh_message(both, failed), f"{self.live}\n{failed}")
+
+    def test_first_and_multiline_messages_stay_on_one_line(self):
+        self.assertEqual(merge_refresh_message(None, self.vod), self.vod)
+        self.assertEqual(
+            merge_refresh_message("", "VOD refresh failed: a\nb"), "VOD refresh failed: a b"
         )
 
 

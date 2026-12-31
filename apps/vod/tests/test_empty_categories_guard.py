@@ -131,6 +131,8 @@ class EmptyVODCategoriesGuardTests(TransactionTestCase):
             result = refresh_vod_content(account.id)
 
         self.assertIn("aborting VOD refresh to preserve existing category selections", result)
+        account.refresh_from_db()
+        self.assertEqual(account.last_message, result)
         mock_refresh_movies.assert_not_called()
         mock_refresh_series.assert_not_called()
         mock_cleanup.assert_not_called()
@@ -138,6 +140,20 @@ class EmptyVODCategoriesGuardTests(TransactionTestCase):
             M3UVODCategoryRelation.objects.filter(pk=relation.pk, enabled=True).exists()
         )
 
+
+    @patch("apps.m3u.tasks.send_m3u_update")
+    @USER_AGENT_PATCH
+    def test_failed_refresh_is_stored_next_to_the_live_result(self, _mock_user_agent, _mock_ws):
+        account, _category, _relation = self._setup_xc_account_with_movie_category()
+        M3UAccount.objects.filter(pk=account.pk).update(last_message="Live TV refresh completed.")
+
+        with patch("apps.vod.tasks.XtreamCodesClient", side_effect=RuntimeError("Timed out")):
+            refresh_vod_content(account.id)
+
+        account.refresh_from_db()
+        self.assertEqual(
+            account.last_message, "Live TV refresh completed.\nVOD refresh failed: Timed out"
+        )
 
     @patch("apps.vod.tasks.batch_create_categories")
     @patch("apps.m3u.tasks.send_m3u_update")
@@ -147,7 +163,7 @@ class EmptyVODCategoriesGuardTests(TransactionTestCase):
     @USER_AGENT_PATCH
     def test_non_empty_categories_proceed_normally(
         self, _mock_user_agent, mock_refresh_movies, mock_refresh_series,
-        mock_cleanup, _mock_ws, mock_batch_create,
+        mock_cleanup, mock_ws, mock_batch_create,
     ):
         account, category, relation = self._setup_xc_account_with_movie_category()
         mock_refresh_movies.return_value = 1
@@ -158,6 +174,7 @@ class EmptyVODCategoriesGuardTests(TransactionTestCase):
         ]
         mock_client.get_series_categories.return_value = []
         mock_batch_create.side_effect = [{category.name: category}, {}]
+        M3UAccount.objects.filter(pk=account.pk).update(last_message="Live TV refresh completed.")
 
         with patch("apps.vod.tasks.XtreamCodesClient") as mock_client_cls:
             mock_client_cls.return_value.__enter__.return_value = mock_client
@@ -170,6 +187,11 @@ class EmptyVODCategoriesGuardTests(TransactionTestCase):
         account.refresh_from_db()
         self.assertEqual(account.custom_properties["vod_catalog_counts"]["movies"]["provider_total"], 1)
         self.assertIn("vod_seconds", account.custom_properties["refresh_timings"])
+        self.assertRegex(
+            account.last_message,
+            r"^Live TV refresh completed\.\nVOD refresh completed in [\d.]+ seconds$",
+        )
+        self.assertEqual(mock_ws.call_args.kwargs["message"], account.last_message)
         self.assertTrue(
             M3UVODCategoryRelation.objects.filter(pk=relation.pk, enabled=True).exists()
         )

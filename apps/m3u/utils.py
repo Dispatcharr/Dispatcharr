@@ -280,6 +280,17 @@ def scrub_allowed_m3u_profile_id(profile_id):
         user.save(update_fields=["custom_properties"])
 
 
+def merge_refresh_message(current, message):
+    """Replace the Live TV or VOD line of an account's status message, keeping the other."""
+    message = " ".join(message.split())
+    is_vod = message.startswith("VOD refresh")
+    kept = [
+        line for line in (current or "").splitlines()
+        if line.startswith("VOD refresh") != is_vod
+    ]
+    return "\n".join([*kept, message] if is_vod else [message, *kept])
+
+
 def record_refresh_metrics(account_id, kind, counts, duration_seconds, completed_at, *, auto_sync=None):
     """Keep the latest successful refresh summary without overwriting other account settings."""
     from django.db import transaction

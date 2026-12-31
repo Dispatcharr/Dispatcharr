@@ -42,6 +42,7 @@ from core.utils import send_websocket_update
 from apps.m3u.credentials import get_transformed_credentials
 from .utils import (
     convert_js_numbered_backreferences,
+    merge_refresh_message,
     normalize_stream_url,
     parse_is_adult,
     record_refresh_metrics,
@@ -136,10 +137,13 @@ def _set_m3u_account_status(
     """Update account status using a fresh connection (safe after DB failures)."""
     _release_task_db_connection()
     update = {"status": status}
-    if last_message is not None:
-        update["last_message"] = last_message
     try:
-        M3UAccount.objects.filter(id=account_id).update(**update)
+        accounts = M3UAccount.objects.filter(id=account_id)
+        if last_message is not None:
+            # A Live TV status must not drop the last VOD result.
+            current = accounts.values_list("last_message", flat=True).first()
+            update["last_message"] = merge_refresh_message(current, last_message)
+        accounts.update(**update)
         if notify_error:
             error_msg = ws_error or last_message
             send_m3u_update(
@@ -4069,7 +4073,8 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None, include_vod=
 
         # Set status to success and update timestamp BEFORE sending the final update
         account.status = M3UAccount.Status.SUCCESS
-        account.last_message = (
+        account.last_message = merge_refresh_message(
+            account.last_message,
             f"Live TV refresh completed in {elapsed_time:.1f} seconds. "
             f"Streams: {streams_created} created, {streams_updated} updated, "
             f"{streams_stale} marked stale, {streams_deleted} removed. "

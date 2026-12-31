@@ -5,7 +5,7 @@ from django.db.models import F, OuterRef, Q, Subquery, TextField, Value
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Coalesce, Lower
 from apps.m3u.models import M3UAccount
-from apps.m3u.utils import parse_is_adult, record_refresh_metrics
+from apps.m3u.utils import merge_refresh_message, parse_is_adult, record_refresh_metrics
 from dispatcharr.safe_mode import skip_periodic_refresh
 from core.xtream_codes import Client as XtreamCodesClient
 from core.utils import (
@@ -140,6 +140,15 @@ def _refresh_vod_content(account_id):
             release_owned_task_lock(lock_name, account_id, lock_token)
 
 
+def _save_vod_refresh_message(account_id, message):
+    """Store the VOD result next to the last Live TV result of the account."""
+    accounts = M3UAccount.objects.filter(pk=account_id)
+    current = accounts.values_list("last_message", flat=True).first()
+    message = merge_refresh_message(current, message)
+    accounts.update(last_message=message)
+    return message
+
+
 def _import_vod_content(account_id):
     # Import here to avoid circular import
     from apps.m3u.tasks import send_m3u_update
@@ -177,6 +186,7 @@ def _import_vod_content(account_id):
                 logger.warning(message)
                 send_m3u_update(account_id, "vod_refresh", 100, status="error",
                                message=f"VOD refresh failed: {message}")
+                _save_vod_refresh_message(account_id, f"VOD refresh failed: {message}")
                 return f"VOD refresh failed: {message}"
 
             movie_categories, series_categories = category_maps
@@ -239,8 +249,10 @@ def _import_vod_content(account_id):
         )
 
         # Send completion notification
-        send_m3u_update(account_id, "vod_refresh", 100, status="success",
-                       message=f"VOD refresh completed in {duration:.2f} seconds{skip_note}")
+        message = _save_vod_refresh_message(
+            account_id, f"VOD refresh completed in {duration:.2f} seconds{skip_note}"
+        )
+        send_m3u_update(account_id, "vod_refresh", 100, status="success", message=message)
 
         return completion
 
@@ -252,6 +264,7 @@ def _import_vod_content(account_id):
         # Send error notification
         send_m3u_update(account_id, "vod_refresh", 100, status="error",
                        message=f"VOD refresh failed: {str(e)}")
+        _save_vod_refresh_message(account_id, f"VOD refresh failed: {str(e)}")
 
         return f"VOD refresh failed: {str(e)}"
 

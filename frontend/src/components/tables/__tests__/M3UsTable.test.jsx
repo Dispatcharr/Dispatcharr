@@ -863,6 +863,21 @@ describe('M3UTable', () => {
       );
       expect(getByText('Done')).toBeInTheDocument();
     });
+
+    it('shows the Live TV and VOD results on separate lines', () => {
+      const playlist = makePlaylist({ id: 1, status: 'success' });
+      setupMocks({ playlists: [playlist] });
+      render(<M3UTable />);
+      const { getByText } = render(
+        getCol('last_message').cell({
+          cell: { getValue: () => 'Live TV done\nVOD done' },
+          row: { original: playlist },
+        })
+      );
+      expect(getByText(/Live TV done\s+VOD done/)).toHaveStyle({
+        whiteSpace: 'pre',
+      });
+    });
   });
 
   // ── Column: Max Streams ────────────────────────────────────────────────────
