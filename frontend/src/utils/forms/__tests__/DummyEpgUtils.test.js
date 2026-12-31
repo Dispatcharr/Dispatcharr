@@ -638,5 +638,25 @@ describe('DummyEpgUtils', () => {
       );
       expect(result).toBeDefined();
     });
+
+    it.each([
+      ['the next year for a January date in December', {}, '2025-01-02'],
+      ['a two-digit year as 20xx', { year: '26' }, '2026-01-02'],
+      ['the year given in the name', { year: '2031' }, '2031-01-02'],
+    ])('uses %s', (_label, extraGroups, expected) => {
+      // Today is December 30, 2024.
+      vi.mocked(dateTimeUtils.getMonth).mockReturnValue(11);
+      vi.mocked(dateTimeUtils.getDay).mockReturnValue(30);
+
+      buildTimePlaceholders(
+        { hour: '9' },
+        { month: '1', day: '2', ...extraGroups },
+        'US/Eastern',
+        '',
+        180
+      );
+
+      expect(dateTimeUtils.setTz).toHaveBeenCalledWith(expected, 'US/Eastern');
+    });
   });
 });

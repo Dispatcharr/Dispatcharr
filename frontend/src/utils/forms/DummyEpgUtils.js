@@ -132,6 +132,25 @@ const formatTime12Long = (h, m) => {
 const formatTime24 = (h, m) =>
   `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 
+// Names usually omit the year, so use the one that puts the date closest to
+// today, as the guide generator does.
+const resolveEventYear = (year, month, day, sourceTimezone) => {
+  if (year) {
+    const parsed = parseInt(year);
+    return parsed < 100 ? parsed + 2000 : parsed;
+  }
+
+  const today = setTz(getNow(), sourceTimezone);
+  const thisYear = getYear(today);
+  const todayUtc = Date.UTC(thisYear, getMonth(today), getDay(today));
+  const distance = (candidate) =>
+    Math.abs(Date.UTC(candidate, month - 1, day) - todayUtc);
+
+  return [thisYear - 1, thisYear, thisYear + 1].reduce((best, candidate) =>
+    distance(candidate) < distance(best) ? candidate : best
+  );
+};
+
 export const buildTimePlaceholders = (
   timeGroups,
   dateGroups,
@@ -165,9 +184,12 @@ export const buildTimePlaceholders = (
         extractedMonth = idx !== -1 ? idx + 1 : getMonth(getNow()) + 1;
       }
       const extractedDay = parseInt(dateGroups.day);
-      const extractedYear = dateGroups.year
-        ? parseInt(dateGroups.year)
-        : getYear(getNow());
+      const extractedYear = resolveEventYear(
+        dateGroups.year,
+        extractedMonth,
+        extractedDay,
+        sourceTimezone
+      );
       if (
         !isNaN(extractedMonth) &&
         !isNaN(extractedDay) &&

@@ -9,7 +9,7 @@ from __future__ import annotations
 import calendar
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 from urllib.parse import quote
 
 import pytz
@@ -293,6 +293,27 @@ def _resolve_event_labels(
     )
 
 
+def _resolve_event_date(year, month, day, today):
+    """Return the date a channel name refers to, or None if no such date exists.
+
+    Names usually omit the year, so use the occurrence closest to today. That
+    keeps a January event upcoming during December, and leaves a December 31
+    event in the past on January 1.
+    """
+    if year is None:
+        years = (today.year - 1, today.year, today.year + 1)
+    else:
+        years = (year + 2000 if year < 100 else year,)
+
+    candidates = []
+    for candidate_year in years:
+        try:
+            candidates.append(date(candidate_year, month, day))
+        except ValueError:
+            continue
+    return min(candidates, key=lambda candidate: abs(candidate - today), default=None)
+
+
 def _localize_event_start(source_tz, current_date, time_info):
     event_start_naive = datetime.combine(
         current_date,
@@ -344,7 +365,7 @@ def _generate_dated_event_timeline(
     now,
     num_days,
     time_info,
-    date_info,
+    event_date,
     source_tz,
     labels: _EventLabels,
     opts: _FillerOpts,
@@ -352,12 +373,7 @@ def _generate_dated_event_timeline(
     export_cutoff,
     max_programs=None,
 ):
-    current_date = datetime(
-        date_info['year'],
-        date_info['month'],
-        date_info['day'],
-    ).date()
-    event_start_utc = _localize_event_start(source_tz, current_date, time_info)
+    event_start_utc = _localize_event_start(source_tz, event_date, time_info)
     event_end_utc = event_start_utc + timedelta(minutes=opts.duration_minutes)
     lookback, window_end = _export_window_bounds(
         now, num_days, export_lookback, export_cutoff
@@ -426,28 +442,24 @@ def _generate_recurring_time_programs(
     now,
     num_days,
     time_info,
+    event_date,
     source_tz,
     labels: _EventLabels,
     opts: _FillerOpts,
     export_lookback,
     export_cutoff,
     max_programs=None,
-    clock=None,
 ):
     """Emit one time-of-day occurrence, with upcoming/ended filler around it.
 
-    ``clock`` is the request time (defaults to ``timezone.now()``). The
-    occurrence uses that instant's date in the source timezone. ``now`` is only
-    the generation alignment base (often hour-aligned lookback) and can fall on
-    the previous evening, so day slices are not calendar days. Filler is split
+    The occurrence is on ``event_date``, today in the source timezone. ``now`` is
+    only the generation alignment base (often hour-aligned lookback) and can fall
+    on the previous evening, so day slices are not calendar days. Filler is split
     on the event timestamp itself: upcoming until kickoff, one live block, then
     ended. A kickoff that has already ended before lookback stays ended filler
     for the whole window.
     """
     lookback = export_lookback if export_lookback is not None else now
-    if clock is None:
-        clock = django_timezone.now()
-    event_date = clock.astimezone(source_tz).date()
     event_start_utc = _localize_event_start(source_tz, event_date, time_info)
     event_end_utc = event_start_utc + timedelta(minutes=opts.duration_minutes)
     overlaps = programme_overlaps_export_window(
@@ -748,6 +760,12 @@ def generate_custom_dummy_programs(
         logger.warning("Unknown timezone: %s, defaulting to UTC", timezone_value)
         source_tz = pytz.utc
 
+    if clock is None:
+        clock = django_timezone.now()
+    # Missing date parts and time-only channels use today in the source timezone.
+    # The server's UTC date can already be tomorrow there.
+    today = clock.astimezone(source_tz).date()
+
     output_tz = None
     if output_timezone_value:
         try:
@@ -815,7 +833,8 @@ def generate_custom_dummy_programs(
                 minute = int(minute_value) if minute_value is not None else 0
                 ampm = time_groups.get('ampm')
                 ampm = ampm.lower() if ampm else None
-                if ampm in ('am', 'pm'):
+                # Above 12 the hour is already 24-hour, whatever the suffix says.
+                if ampm in ('am', 'pm') and hour <= 12:
                     if ampm == 'pm' and hour != 12:
                         hour += 12
                     elif ampm == 'am' and hour == 12:
@@ -823,12 +842,20 @@ def generate_custom_dummy_programs(
                 elif hour > 23:
                     logger.warning("Invalid 24-hour time: %s. Must be 0-23.", hour)
                     hour = hour % 24
-                time_info = {'hour': hour, 'minute': minute}
-                logger.debug("Extracted time %02d:%02d from '%s'", hour, minute, channel_name)
+                if 0 <= hour <= 23 and 0 <= minute <= 59:
+                    time_info = {'hour': hour, 'minute': minute}
+                    logger.debug("Extracted time %02d:%02d from '%s'", hour, minute, channel_name)
+                else:
+                    logger.warning(
+                        "Invalid time parsed from '%s': hour=%s minute=%s",
+                        channel_name,
+                        hour,
+                        minute,
+                    )
             except (ValueError, TypeError) as e:
                 logger.warning("Error parsing time from '%s': %s", channel_name, e)
 
-    date_info = None
+    event_date = None
     date_groups = {}
     if date_regex:
         date_match = date_regex.search(channel_name)
@@ -838,8 +865,8 @@ def generate_custom_dummy_programs(
                 month_str = date_groups.get('month', '')
                 day_str = date_groups.get('day', '')
                 year_str = date_groups.get('year', '')
-                day = int(day_str) if day_str else now.day
-                year = int(year_str) if year_str else now.year
+                day = int(day_str) if day_str else today.day
+                year = int(year_str) if year_str else None
                 month = None
                 if month_str:
                     if month_str.isdigit():
@@ -856,10 +883,10 @@ def generate_custom_dummy_programs(
                                     month = i
                                     break
                 if month is None:
-                    month = now.month
-                if month and 1 <= month <= 12 and 1 <= day <= 31:
-                    date_info = {'year': year, 'month': month, 'day': day}
-                    logger.debug("Extracted date %s from '%s'", date_info, channel_name)
+                    month = today.month
+                event_date = _resolve_event_date(year, month, day, today)
+                if event_date:
+                    logger.debug("Extracted date %s from '%s'", event_date, channel_name)
                 else:
                     logger.warning(
                         "Invalid date values parsed from '%s': year=%s month=%s day=%s",
@@ -888,10 +915,7 @@ def generate_custom_dummy_programs(
     if time_info:
         hour_24 = time_info['hour']
         minute = time_info['minute']
-        if date_info:
-            base_date = datetime(date_info['year'], date_info['month'], date_info['day'])
-        else:
-            base_date = datetime.now()
+        base_date = datetime.combine(event_date or today, datetime.min.time())
 
         if output_tz:
             temp_date = source_tz.localize(
@@ -967,13 +991,13 @@ def generate_custom_dummy_programs(
     )
 
     programs: list[dict] = []
-    if date_info and time_info:
+    if event_date and time_info:
         _generate_dated_event_timeline(
             programs,
             now=now,
             num_days=num_days,
             time_info=time_info,
-            date_info=date_info,
+            event_date=event_date,
             source_tz=source_tz,
             labels=labels,
             opts=opts,
@@ -987,13 +1011,13 @@ def generate_custom_dummy_programs(
             now=now,
             num_days=num_days,
             time_info=time_info,
+            event_date=today,
             source_tz=source_tz,
             labels=labels,
             opts=opts,
             export_lookback=export_lookback,
             export_cutoff=export_cutoff,
             max_programs=max_programs,
-            clock=clock,
         )
     else:
         _generate_no_time_programs(

@@ -1,7 +1,8 @@
 """Tests for consolidated dummy EPG generation."""
 
 from datetime import timezone as dt_timezone
-from datetime import timedelta
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytz
@@ -72,10 +73,12 @@ class CustomDummyEpgTest(TestCase):
 
     def test_past_event_outside_window_fills_with_ended(self):
         epg_source = self._epg_source()
-        channel_name = (
-            "NHL 01: Washington Capitals vs Philadelphia Flyers @ April 16 07:30 PM ET"
-        )
         now = timezone.now()
+        past = now - timedelta(days=30)
+        channel_name = (
+            f"NHL 01: Washington Capitals vs Philadelphia Flyers @ "
+            f"{past.strftime('%B')} {past.day} 07:30 PM ET"
+        )
         lookback = now - timedelta(days=7)
 
         programs = generate_dummy_programs(
@@ -515,6 +518,103 @@ class CustomDummyEpgTest(TestCase):
         self.assertGreater(len(programs), 0)
         self.assertLess(programs[-1]["end_time"], grid_end + timedelta(minutes=1))
         self.assertTrue(all("Upcoming" in p["description"] for p in programs))
+
+
+class DummyEpgDateResolutionTest(SimpleTestCase):
+    """Dates parsed from channel names are resolved against today in the source zone."""
+
+    PROPS = {
+        "title_pattern": r"(?<title>[^@]+)@",
+        "time_pattern": r"(?<hour>\d{1,2}):(?<minute>\d{2})\s*(?<ampm>AM|PM)",
+        "date_pattern": r"@ (?<month>\w+) (?<day>\d{1,2})",
+        "timezone": "US/Eastern",
+        "program_duration": 180,
+        "description_template": "{date}",
+    }
+
+    def _generate(self, name, now, **props):
+        with patch("apps.output.dummy_epg.django_timezone.now", return_value=now):
+            return generate_dummy_programs(
+                channel_id="c1",
+                channel_name=name,
+                num_days=1,
+                epg_source=SimpleNamespace(
+                    source_type="dummy", custom_properties={**self.PROPS, **props}
+                ),
+                export_lookback=now - timedelta(hours=1),
+                export_cutoff=now + timedelta(days=4),
+            )
+
+    def _event(self, programs):
+        """Return the event block itself, not the filler around it."""
+        events = [
+            p for p in programs
+            if not p["description"].startswith(("Upcoming", "Ended"))
+        ]
+        self.assertEqual(len(events), 1, [p["description"] for p in programs[:3]])
+        return events[0]
+
+    @staticmethod
+    def _utc(*args):
+        return datetime(*args, tzinfo=dt_timezone.utc)
+
+    def test_january_event_is_upcoming_in_late_december(self):
+        programs = self._generate("Game @ January 2 7:00 PM", self._utc(2026, 12, 30, 18))
+
+        self.assertEqual(self._event(programs)["start_time"], self._utc(2027, 1, 3, 0))
+        self.assertTrue(programs[0]["description"].startswith("Upcoming"))
+
+    def test_december_event_is_ended_in_early_january(self):
+        programs = self._generate("Game @ December 30 7:00 PM", self._utc(2027, 1, 1, 17))
+
+        self.assertTrue(
+            all(p["description"] == "Ended: 2026-12-30" for p in programs)
+        )
+
+    def test_new_years_eve_event_stays_tonight_after_utc_rolls_over(self):
+        # 9 PM Eastern on December 31 is already January 1 in UTC.
+        programs = self._generate("Game @ December 31 10:00 PM", self._utc(2027, 1, 1, 2))
+
+        self.assertEqual(self._event(programs)["start_time"], self._utc(2027, 1, 1, 3))
+
+    def test_two_digit_year(self):
+        programs = self._generate(
+            "Game @ 12/31/26 10:00 PM",
+            self._utc(2026, 12, 31, 18),
+            date_pattern=r"@ (?<month>\d+)/(?<day>\d+)/(?<year>\d+)",
+        )
+
+        self.assertEqual(self._event(programs)["start_time"], self._utc(2027, 1, 1, 3))
+
+    def test_leap_day_without_a_year_uses_a_year_that_has_it(self):
+        programs = self._generate("Game @ February 29 7:00 PM", self._utc(2027, 12, 28, 12))
+
+        self.assertEqual(programs[0]["description"], "Upcoming: 2028-02-29")
+
+    def test_impossible_date_or_time_does_not_raise(self):
+        now = self._utc(2027, 6, 9, 12)
+        for name in (
+            "Game @ February 30 7:00 PM",
+            "Game @ June 31 7:00 PM",
+            "Game @ June 10 7:75 PM",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(self._generate(name, now))
+
+    def test_24_hour_time_with_a_redundant_pm_suffix(self):
+        programs = self._generate("Game @ June 10 19:00 PM", self._utc(2027, 6, 9, 12))
+
+        self.assertEqual(self._event(programs)["start_time"], self._utc(2027, 6, 10, 23))
+
+    def test_date_template_without_a_date_matches_the_day_it_airs(self):
+        # 9 PM Eastern on June 9, which is June 10 on a UTC server.
+        programs = self._generate(
+            "Game @ 10:00 PM", self._utc(2027, 6, 10, 1), date_pattern=""
+        )
+
+        event = self._event(programs)
+        self.assertEqual(event["start_time"], self._utc(2027, 6, 10, 2))
+        self.assertEqual(event["description"], "2027-06-09")
 
 
 class DummyEpgXmltvIntegrationTest(OutputEndpointTestMixin, TestCase):
