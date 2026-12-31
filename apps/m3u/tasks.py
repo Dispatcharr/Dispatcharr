@@ -738,7 +738,10 @@ def iter_m3u_entries(lines):
 @skip_periodic_refresh("Scheduled M3U refresh skipped in safe mode.")
 def refresh_m3u_accounts():
     """Queue background parse for all active M3UAccounts."""
-    active_accounts = M3UAccount.objects.filter(is_active=True)
+    # The built-in custom account has no source to refresh.
+    active_accounts = M3UAccount.objects.filter(is_active=True).exclude(
+        name=CUSTOM_M3U_ACCOUNT_NAME, locked=True
+    )
     count = 0
     for account in active_accounts:
         refresh_single_m3u_account.delay(account.id)
@@ -3437,8 +3440,6 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
         if account.locked and account.name == CUSTOM_M3U_ACCOUNT_NAME:
             # Only holds manually added streams, so there is no source to refresh.
             logger.info(f"Skipping refresh for built-in account {account.name} (ID: {account_id})")
-            if account.refresh_task_id:
-                delete_m3u_refresh_task_by_id(account_id)
             return f"M3U account {account_id} has no source to refresh."
 
         if continuation is not None and account.account_type == M3UAccount.Types.XC:
