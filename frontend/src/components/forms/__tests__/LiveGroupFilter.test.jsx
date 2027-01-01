@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  act,
+} from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ── Store mocks ───────────────────────────────────────────────────────────────
 vi.mock('../../../store/channels', () => ({ default: vi.fn() }));
@@ -100,40 +106,133 @@ vi.mock('../Logo.jsx', () => ({
     ) : null,
 }));
 
-// ── Utility mocks ─────────────────────────────────────────────────────────────
-vi.mock('../../../utils/forms/LiveGroupFilterUtils.js', () => ({
-  // Real cleanup so debounced regex-preview timers do not leak across tests.
-  abortTimers: (timerRef, abortRef) => {
-    Object.values(timerRef.current).forEach((t) => clearTimeout(t));
-    timerRef.current = {};
-    Object.values(abortRef.current).forEach((c) => {
-      try {
-        c.abort();
-      } catch {
-        // ignore
-      }
-    });
-    abortRef.current = {};
+vi.mock('../../tables/LiveGroupsTable.jsx', () => ({
+  default: ({
+    groups,
+    onToggleEnabled,
+    onToggleAutoSync,
+    onConfigure,
+    onBulkSetEnabled,
+    onBulkSetAutoSync,
+    onBulkConfigure,
+  }) => {
+    const ids = groups.map((g) => g.channel_group);
+    return (
+      <div data-testid="groups-table">
+        {groups.map((g) => (
+          <div
+            key={g.channel_group}
+            data-testid="group-card"
+            data-enabled={String(g.enabled)}
+            data-auto-sync={String(g.auto_channel_sync)}
+          >
+            <span>{g.name}</span>
+            <button
+              data-testid={`toggle-enabled-${g.channel_group}`}
+              onClick={() => onToggleEnabled(g.channel_group)}
+            />
+            <button
+              data-testid={`toggle-auto-sync-${g.channel_group}`}
+              onClick={() => onToggleAutoSync(g.channel_group)}
+            />
+            <button onClick={() => onConfigure(g)}>
+              <svg data-testid="icon-cog" />
+            </button>
+          </div>
+        ))}
+        <button
+          data-testid="bulk-enable"
+          onClick={() => onBulkSetEnabled(ids, true)}
+        />
+        <button
+          data-testid="bulk-disable"
+          onClick={() => onBulkSetEnabled(ids, false)}
+        />
+        <button
+          data-testid="bulk-auto-sync-on"
+          onClick={() => onBulkSetAutoSync(ids, true)}
+        />
+        <button
+          data-testid="bulk-auto-sync-off"
+          onClick={() => onBulkSetAutoSync(ids, false)}
+        />
+        <button
+          data-testid="bulk-configure"
+          onClick={() => onBulkConfigure(ids)}
+        />
+      </div>
+    );
   },
-  computeAutoSyncStart: vi.fn(() => 101),
-  getChannelsInRange: vi.fn().mockResolvedValue({ occupants: [] }),
-  getEPGs: vi.fn().mockResolvedValue([]),
-  getRegexOptions: vi.fn((find, replace, match, exclude) => ({
-    find,
-    replace,
-    match,
-    exclude,
-  })),
-  getStreamsRegexPreview: vi.fn().mockResolvedValue(null),
-  isExpectedOccupantForGroup: vi.fn(() => true),
-  isGroupVisible: vi.fn((group, filter, status) => {
-    if (status === 'enabled') return group.enabled;
-    if (status === 'disabled') return !group.enabled;
-    if (filter) return group.name.toLowerCase().includes(filter.toLowerCase());
-    return true;
-  }),
-  rangeFor: vi.fn(() => null),
 }));
+
+vi.mock('../GroupBatchConfigure.jsx', () => ({
+  default: ({ opened, groupCount, onClose, onApply }) =>
+    opened ? (
+      <div data-testid="batch-modal" data-count={groupCount}>
+        <button
+          data-testid="batch-apply"
+          onClick={() =>
+            onApply({
+              numberingMode: 'next_available',
+              epg: '__no_change__',
+              logo: '__no_change__',
+              groupOverride: '__no_change__',
+              profileMode: '__no_change__',
+              profileIds: [],
+              streamProfile: '__no_change__',
+              sortOrder: '__no_change__',
+              sortReverse: false,
+              compactNumbering: '__no_change__',
+            })
+          }
+        />
+        <button data-testid="batch-close" onClick={onClose} />
+      </div>
+    ) : null,
+}));
+
+vi.mock('../../../utils/notificationUtils.js', () => ({
+  showNotification: vi.fn(),
+}));
+
+// ── Utility mocks ─────────────────────────────────────────────────────────────
+vi.mock('../../../utils/forms/LiveGroupFilterUtils.js', () => {
+  return {
+    computeAutoSyncStart: vi.fn(() => 101),
+    // Real cleanup so debounced regex-preview timers do not leak across tests.
+    abortTimers: (timerRef, abortRef) => {
+      Object.values(timerRef.current).forEach((t) => clearTimeout(t));
+      timerRef.current = {};
+      Object.values(abortRef.current).forEach((c) => {
+        try {
+          c.abort();
+        } catch {
+          // ignore
+        }
+      });
+      abortRef.current = {};
+    },
+    getChannelsInRange: vi.fn().mockResolvedValue({ occupants: [] }),
+    effectiveSyncGroupId: vi.fn((group) => group?.channel_group),
+    getEPGs: vi.fn().mockResolvedValue([]),
+    getRegexOptions: vi.fn((find, replace, match, exclude) => ({
+      find,
+      replace,
+      match,
+      exclude,
+    })),
+    getStreamsRegexPreview: vi.fn().mockResolvedValue(null),
+    isExpectedOccupantForGroup: vi.fn(() => true),
+    isGroupVisible: vi.fn((group, filter, status) => {
+      if (status === 'enabled') return group.enabled;
+      if (status === 'disabled') return !group.enabled;
+      if (filter)
+        return group.name.toLowerCase().includes(filter.toLowerCase());
+      return true;
+    }),
+    rangeFor: vi.fn(() => null),
+  };
+});
 
 // ── Mantine core mock ─────────────────────────────────────────────────────────
 vi.mock('@mantine/core', async () => ({
@@ -220,10 +319,12 @@ import useChannelsStore from '../../../store/channels';
 import useStreamProfilesStore from '../../../store/streamProfiles';
 import { useChannelLogoSelection } from '../../../hooks/useSmartLogos';
 import {
+  getChannelsInRange,
   getEPGs,
   getRegexOptions,
   getStreamsRegexPreview,
   isGroupVisible,
+  rangeFor,
 } from '../../../utils/forms/LiveGroupFilterUtils.js';
 
 // ── Factories ─────────────────────────────────────────────────────────────────
@@ -385,10 +486,9 @@ describe('LiveGroupFilter', () => {
       expect(screen.getByTestId('seg-disabled')).toBeInTheDocument();
     });
 
-    it('renders Select Visible and Deselect Visible buttons', () => {
+    it('renders the groups table', () => {
       renderWith();
-      expect(screen.getByText('Select Visible')).toBeInTheDocument();
-      expect(screen.getByText('Deselect Visible')).toBeInTheDocument();
+      expect(screen.getByTestId('groups-table')).toBeInTheDocument();
     });
 
     it('renders a card for each group in groupStates', () => {
@@ -651,46 +751,129 @@ describe('LiveGroupFilter', () => {
     });
   });
 
-  // ── Select Visible / Deselect Visible ─────────────────────────────────────
+  // ── Row and bulk actions ──────────────────────────────────────────────────
 
-  describe('Select Visible / Deselect Visible', () => {
-    it('Select Visible enables all currently visible groups', () => {
-      renderWith({
-        initialGroups: [
-          makeGroup({ channel_group: 1, name: 'Sports', enabled: false }),
-          makeGroup({ channel_group: 2, name: 'News', enabled: false }),
-        ],
-      });
-      fireEvent.click(screen.getByText('Select Visible'));
-      // Both groups remain visible (isGroupVisible still returns true)
-      expect(screen.getAllByTestId('group-card')).toHaveLength(2);
-    });
+  describe('row and bulk actions', () => {
+    const cards = () => screen.getAllByTestId('group-card');
 
-    it('Deselect Visible disables all currently visible groups', () => {
+    it('toggles a single group enabled from its row switch', () => {
       renderWith({
         initialGroups: [
           makeGroup({ channel_group: 1, name: 'Sports', enabled: true }),
           makeGroup({ channel_group: 2, name: 'News', enabled: true }),
         ],
       });
-      // With status=all, isGroupVisible still returns true after deselect
-      fireEvent.click(screen.getByText('Deselect Visible'));
-      expect(screen.getAllByTestId('group-card')).toHaveLength(2);
+      fireEvent.click(screen.getByTestId('toggle-enabled-1'));
+      // Sorted by name: News, Sports
+      expect(cards()[0]).toHaveAttribute('data-enabled', 'true');
+      expect(cards()[1]).toHaveAttribute('data-enabled', 'false');
     });
 
-    it('Select Visible only applies to groups passing the current filter', () => {
-      // With Enabled filter active, only already-enabled groups are "visible"
-      // so disabling one and clicking Select Visible should not re-enable the hidden one
+    it('turns auto sync on for a single group from its row switch', () => {
+      renderWith({
+        initialGroups: [
+          makeGroup({ channel_group: 1, auto_channel_sync: false }),
+        ],
+      });
+      fireEvent.click(screen.getByTestId('toggle-auto-sync-1'));
+      expect(cards()[0]).toHaveAttribute('data-auto-sync', 'true');
+    });
+
+    it('bulk disable disables the selected groups', () => {
       renderWith({
         initialGroups: [
           makeGroup({ channel_group: 1, name: 'Sports', enabled: true }),
+          makeGroup({ channel_group: 2, name: 'News', enabled: true }),
+        ],
+      });
+      fireEvent.click(screen.getByTestId('bulk-disable'));
+      cards().forEach((c) =>
+        expect(c).toHaveAttribute('data-enabled', 'false')
+      );
+    });
+
+    it('bulk enable enables the selected groups', () => {
+      renderWith({
+        initialGroups: [
+          makeGroup({ channel_group: 1, name: 'Sports', enabled: false }),
           makeGroup({ channel_group: 2, name: 'News', enabled: false }),
         ],
       });
-      fireEvent.click(screen.getByTestId('seg-enabled'));
-      fireEvent.click(screen.getByText('Select Visible'));
-      // News (disabled) is not visible in Enabled filter, so it stays hidden
-      expect(screen.queryByText('News')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('bulk-enable'));
+      cards().forEach((c) => expect(c).toHaveAttribute('data-enabled', 'true'));
+    });
+
+    it('bulk auto sync on only affects enabled groups', () => {
+      renderWith({
+        initialGroups: [
+          makeGroup({
+            channel_group: 1,
+            name: 'Sports',
+            enabled: true,
+            auto_channel_sync: false,
+          }),
+          makeGroup({
+            channel_group: 2,
+            name: 'News',
+            enabled: false,
+            auto_channel_sync: false,
+          }),
+        ],
+      });
+      fireEvent.click(screen.getByTestId('bulk-auto-sync-on'));
+      // Sorted by name: News (disabled), Sports (enabled)
+      expect(cards()[0]).toHaveAttribute('data-auto-sync', 'false');
+      expect(cards()[1]).toHaveAttribute('data-auto-sync', 'true');
+    });
+
+    it('bulk auto sync off clears auto sync on the selected groups', () => {
+      renderWith({
+        initialGroups: [
+          makeGroup({ channel_group: 1, name: 'Sports' }),
+          makeGroup({ channel_group: 2, name: 'News' }),
+        ],
+      });
+      fireEvent.click(screen.getByTestId('bulk-auto-sync-off'));
+      cards().forEach((c) =>
+        expect(c).toHaveAttribute('data-auto-sync', 'false')
+      );
+    });
+  });
+
+  // ── Batch configure ───────────────────────────────────────────────────────
+
+  describe('batch configure', () => {
+    it('is closed until the bulk Configure action is used', () => {
+      renderWith({ initialGroups: [makeGroup()] });
+      expect(screen.queryByTestId('batch-modal')).not.toBeInTheDocument();
+    });
+
+    it('opens with the number of selected groups', () => {
+      renderWith({
+        initialGroups: [
+          makeGroup({ channel_group: 1, name: 'Sports' }),
+          makeGroup({ channel_group: 2, name: 'News' }),
+        ],
+      });
+      fireEvent.click(screen.getByTestId('bulk-configure'));
+      expect(screen.getByTestId('batch-modal')).toHaveAttribute(
+        'data-count',
+        '2'
+      );
+    });
+
+    it('closes without changing groups when dismissed', () => {
+      renderWith({ initialGroups: [makeGroup()] });
+      fireEvent.click(screen.getByTestId('bulk-configure'));
+      fireEvent.click(screen.getByTestId('batch-close'));
+      expect(screen.queryByTestId('batch-modal')).not.toBeInTheDocument();
+    });
+
+    it('applies the values and closes when applied', () => {
+      renderWith({ initialGroups: [makeGroup()] });
+      fireEvent.click(screen.getByTestId('bulk-configure'));
+      fireEvent.click(screen.getByTestId('batch-apply'));
+      expect(screen.queryByTestId('batch-modal')).not.toBeInTheDocument();
     });
   });
 
@@ -924,6 +1107,41 @@ describe('LiveGroupFilter', () => {
       // Group 1 name changed; Group 2 unchanged
       expect(screen.getByText('Modified By Advanced')).toBeInTheDocument();
       expect(screen.getByText('News')).toBeInTheDocument();
+    });
+  });
+
+  // ── Conflict scan ──────────────────────────────────────────────────────────
+
+  describe('channel conflict scan', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.mocked(rangeFor).mockImplementation(() => null);
+    });
+
+    const inRange = () => ({ start: 1, end: 1, startRaw: 1 });
+
+    it('scans a group range on load', async () => {
+      vi.useFakeTimers();
+      vi.mocked(rangeFor).mockImplementation(inRange);
+      renderWith({ initialGroups: [makeGroup()] });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(getChannelsInRange).toHaveBeenCalledTimes(1);
+    });
+
+    it('still scans on load when React StrictMode re-runs the effects', async () => {
+      vi.useFakeTimers();
+      vi.mocked(rangeFor).mockImplementation(inRange);
+      render(
+        <React.StrictMode>
+          <Wrapper initialGroups={[makeGroup()]} playlist={makePlaylist()} />
+        </React.StrictMode>
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(getChannelsInRange).toHaveBeenCalled();
     });
   });
 });
