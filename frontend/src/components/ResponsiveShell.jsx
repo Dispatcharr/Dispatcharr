@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActionIcon, AppShell, Box } from '@mantine/core';
+import { ActionIcon, AppShell, Box, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { Menu } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import useBrowserStorage from '../hooks/useBrowserStorage';
 import Sidebar from './Sidebar';
+import logo from '../images/logo.png';
 
 /** Viewport presentation never writes the saved desktop navigation intent. */
 export default function ResponsiveShell({ authenticated, children }) {
@@ -12,7 +13,9 @@ export default function ResponsiveShell({ authenticated, children }) {
     'dispatcharr_sidebar_open',
     true
   );
-  const narrow = useMediaQuery('(max-width: 48em)');
+  const narrow = useMediaQuery('(max-width: 48em)', undefined, {
+    getInitialValueInEffect: false,
+  });
   const [mobileOpen, setMobileOpen] = useState(false);
   const triggerRef = useRef(null);
   const location = useLocation();
@@ -50,10 +53,17 @@ export default function ResponsiveShell({ authenticated, children }) {
           >
             <Menu size={22} />
           </ActionIcon>
+          <img src={logo} width={26} height={26} alt="" />
+          <Text>Dispatcharr</Text>
         </Box>
       )}
       {authenticated && narrow && (
-        <div className="navigation-backdrop" data-open={mobileOpen || undefined} onClick={closeMobile} aria-hidden="true" />
+        <div
+          className="navigation-backdrop"
+          data-open={mobileOpen || undefined}
+          onClick={closeMobile}
+          aria-hidden="true"
+        />
       )}
       {authenticated && (
         <Sidebar
@@ -63,7 +73,9 @@ export default function ResponsiveShell({ authenticated, children }) {
           mobile={narrow}
           mobileOpen={mobileOpen}
           onNavigate={narrow ? closeMobile : undefined}
-          toggleDrawer={narrow ? closeMobile : () => setDesktopOpen((open) => !open)}
+          toggleDrawer={
+            narrow ? closeMobile : () => setDesktopOpen((open) => !open)
+          }
         />
       )}
       <AppShell.Main
@@ -72,7 +84,12 @@ export default function ResponsiveShell({ authenticated, children }) {
       >
         <Box
           className="application-content"
-          style={{ '--app-mobile-offset': authenticated && narrow ? 'calc(44px + env(safe-area-inset-top, 0px))' : '0px' }}
+          style={{
+            '--app-mobile-offset':
+              authenticated && narrow
+                ? 'calc(44px + env(safe-area-inset-top, 0px))'
+                : '0px',
+          }}
         >
           {children}
         </Box>
