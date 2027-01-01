@@ -416,10 +416,7 @@ class ChannelService:
                 success = manager.update_url(
                     new_url, stream_id, m3u_profile_id, reason='manual', channel=channel
                 )
-                # A refused switch changed nothing, so its metadata is left alone.
-                if not success and manager.switch_refused:
-                    return SwitchOutcome.REFUSED
-                logger.info(f"Stream URL changed from {old_url} to {new_url}, result: {success}")
+                logger.info(f"Stream URL change from {old_url} to {new_url}, result: {success}")
             else:
                 # update_url() returns False for the same URL. Treat it as success so
                 # the metadata is refreshed, without recording a new switch.
@@ -431,6 +428,10 @@ class ChannelService:
             if manager.stopping:
                 return SwitchOutcome.FAILED
 
+            # A refused switch changed nothing, so its metadata is left alone.
+            if not success and manager.switch_refused:
+                return SwitchOutcome.REFUSED
+
             if success:
                 manager.reset_failover_rotation_state()
 
@@ -440,14 +441,19 @@ class ChannelService:
                         channel_id, new_url, user_agent, stream_id, m3u_profile_id,
                         stream_name,
                         switch_reason='manual' if url_changed else None,
+                        manager=manager,
                     )
                 else:
                     # Describe whichever URL the manager will actually reconnect to.
-                    ChannelService._update_channel_metadata(channel_id, manager.url)
+                    ChannelService._update_channel_metadata(
+                        channel_id, manager.url, manager=manager
+                    )
             except Exception as e:
                 logger.error(f"Error updating Redis metadata: {e}", exc_info=True)
 
-            return SwitchOutcome.SWITCHED if success else SwitchOutcome.FAILED
+            if success and not manager.stopping:
+                return SwitchOutcome.SWITCHED
+            return SwitchOutcome.FAILED
 
     @staticmethod
     def _record_switch_outcome(result, outcome):
@@ -501,14 +507,15 @@ class ChannelService:
         in_local_managers = channel_id in proxy_server.stream_managers
         in_local_buffers = channel_id in proxy_server.stream_buffers
 
-        # KEYS scans the whole keyspace and blocks Redis, so only run it when this
-        # worker does not hold the channel and the keys may be needed to recover it.
+        # The channel's keys are only needed to recover it when this worker does
+        # not hold it. SCAN walks the keyspace in batches, so Redis is not blocked.
         # It runs before the existence check, which can delete them.
         redis_keys = None
         if proxy_server.redis_client and not (in_local_managers or in_local_buffers):
             try:
-                redis_keys = proxy_server.redis_client.keys(f"live:*:{channel_id}*")
-                redis_keys = [k for k in redis_keys] if redis_keys else []
+                redis_keys = list(proxy_server.redis_client.scan_iter(
+                    match=f"live:*:{channel_id}*", count=1000
+                ))
             except Exception as e:
                 logger.error(f"Error checking Redis keys: {e}")
 
@@ -1117,9 +1124,12 @@ class ChannelService:
     @staticmethod
     def _update_channel_metadata(
         channel_id, url, user_agent=None, stream_id=None, m3u_profile_id=None,
-        stream_name=None, switch_reason=None,
+        stream_name=None, switch_reason=None, manager=None,
     ):
-        """Update channel metadata in Redis"""
+        """Update channel metadata in Redis.
+
+        Writes nothing if manager, the channel's StreamManager, is stopping.
+        """
         try:
             proxy_server = ProxyServer.get_instance()
 
@@ -1154,6 +1164,11 @@ class ChannelService:
             if switch_reason:
                 metadata[ChannelMetadataField.STREAM_SWITCH_REASON] = switch_reason
 
+            # The reads above yield, so a stop may have started since. Its
+            # cleanup removes these keys.
+            if manager is not None and manager.stopping:
+                return False
+
             # Use the appropriate method based on the key type
             if key_type == 'hash':
                 proxy_server.redis_client.hset(metadata_key, mapping=metadata)
@@ -1163,10 +1178,6 @@ class ChannelService:
                 # If key exists with wrong type, delete it and recreate
                 proxy_server.redis_client.delete(metadata_key)
                 proxy_server.redis_client.hset(metadata_key, mapping=metadata)
-
-            # Set switch request flag to ensure all workers see it
-            switch_key = RedisKeys.switch_request(channel_id)
-            proxy_server.redis_client.setex(switch_key, 30, url)  # 30 second TTL
 
             logger.debug(f"Updated metadata for channel {channel_id} in Redis")
             return True

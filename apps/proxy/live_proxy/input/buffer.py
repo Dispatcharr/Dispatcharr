@@ -542,10 +542,13 @@ class StreamBuffer(DiscontinuitySidecarMixin):
            initial_discontinuity).
 
         Must be called after the old input is closed and before new bytes
-        are written.
+        are written. Writes nothing once the buffer is stopping, because the
+        channel's keys are being removed.
         """
         try:
             with self.lock:
+                if self.stopping:
+                    return None
                 flushed = self._flush_write_buffer_unlocked()
                 self._coalesce_started_at = None
                 # Incomplete trailing bytes belong to the old source and must
@@ -557,7 +560,9 @@ class StreamBuffer(DiscontinuitySidecarMixin):
                 next_index = self.index + 1
                 self._disc_stamp_active = True
                 self._disc_stamped_pids = set()
-                self._record_discontinuity_unlocked(next_index)
+                # The flush above yields, so a stop may have started since.
+                if not self.stopping:
+                    self._record_discontinuity_unlocked(next_index)
                 # New era gets a fresh media timeline. Clear under this same
                 # lock (clear_media_scores also takes the lock).
                 self._clear_media_maps()

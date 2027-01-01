@@ -1,6 +1,6 @@
 """Tests for StreamBuffer.mark_discontinuity flush + sidecar + in-band stamp."""
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
 
@@ -291,6 +291,30 @@ class MarkDiscontinuityTests(TestCase):
         self.assertEqual(buf.discontinuities_in_range(0, 2), [2])
         # After the first post-mark chunk, stamping is done.
         self.assertFalse(buf._disc_stamp_active)
+
+    def test_stopped_buffer_writes_nothing(self):
+        buf, redis = self._buffer()
+        buf._write_buffer = bytearray(_pkt(256, 0))
+        buf.stopping = True
+
+        self.assertIsNone(buf.mark_discontinuity())
+
+        self.assertEqual((redis.kv, redis.zsets), ({}, {}))
+
+    def test_stop_during_the_flush_records_no_discontinuity(self):
+        buf, redis = self._buffer()
+        buf._write_buffer = bytearray(_pkt(256, 0))
+        write_chunk = buf._write_chunk_unlocked
+
+        def stop_while_writing(data):
+            written = write_chunk(data)
+            buf.stopping = True
+            return written
+
+        with patch.object(buf, "_write_chunk_unlocked", side_effect=stop_while_writing):
+            buf.mark_discontinuity()
+
+        self.assertNotIn(buf.discontinuities_key, redis.zsets)
 
     def test_discontinuities_in_range_bounds(self):
         buf, redis = self._buffer()

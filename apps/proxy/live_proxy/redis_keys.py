@@ -40,11 +40,6 @@ class RedisKeys:
         return f"live:events:{channel_id}"
 
     @staticmethod
-    def switch_request(channel_id):
-        """Key for stream switch request"""
-        return f"live:channel:{channel_id}:switch_request"
-
-    @staticmethod
     def channel_owner(channel_id):
         """Key for storing channel owner worker ID"""
         return f"live:channel:{channel_id}:owner"

@@ -35,9 +35,12 @@ def _make_manager(**overrides):
     sm._switch_lock = threading.RLock()
     sm.running = True
     sm.connected = True
+    sm.stopping = False
     sm.stop_requested = False
     sm.needs_reconnect = False
     sm.needs_stream_switch = False
+    sm.buffering = False
+    sm.buffering_start_time = None
     sm.url_switching = False
     sm.url_switch_start_time = 0
     sm.url_switch_timeout = 10

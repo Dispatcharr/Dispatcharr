@@ -34,6 +34,10 @@ from apps.proxy.live_proxy.input.manager import StreamManager
 from apps.proxy.live_proxy.redis_keys import RedisKeys
 from apps.proxy.live_proxy.server import ProxyServer
 from apps.proxy.live_proxy.services.channel_service import ChannelService
+from apps.proxy.live_proxy.tests.test_buffering_state_recovery import (
+    _DictRedis,
+    _make_stream_manager,
+)
 from apps.proxy.live_proxy.tests.test_event_stream_attribution import (
     _make_switchable_manager,
 )
@@ -68,7 +72,7 @@ class ProxyRedis(FakeRedis):
 class ConcurrentSwitchCapacityTests(TestCase):
     def setUp(self):
         self.redis = ProxyRedis()
-        self.redis.keys = MagicMock(return_value=[])
+        self.redis.scan_iter = MagicMock(return_value=[])
         self.proxy = MagicMock()
         self.proxy.redis_client = self.redis
         self.proxy.worker_id = "owner"
@@ -188,6 +192,40 @@ class ConcurrentSwitchCapacityTests(TestCase):
             self.redis.hget(metadata_key, ChannelMetadataField.STREAM_ID), str(primary.id)
         )
 
+    def test_switch_records_the_stream_now_playing(self):
+        backup = self._account("backup", max_streams=1)
+        for number, destination in ((916, backup), (917, self.primary)):
+            with self.subTest(moves_profile=destination != self.primary):
+                channel, _, fallback, _ = self._running_channel(number, destination)
+
+                response = self.client.post(f"/proxy/ts/next_stream/{channel.uuid}")
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    self._count(M3URedisKeys.channel_stream(channel.id)), fallback.id
+                )
+
+    def test_recording_the_stream_does_not_undo_a_release(self):
+        channel, _, fallback, _ = self._running_channel(918, self.primary)
+        self.redis.delete(M3URedisKeys.channel_stream(channel.id))
+
+        self.assertTrue(
+            channel.update_stream_profile(self.primary.id, stream_id=fallback.id)
+        )
+
+        self.assertFalse(self.redis.exists(M3URedisKeys.channel_stream(channel.id)))
+
+    def test_unlimited_profile_is_not_counted_when_switched_to(self):
+        unlimited = self._account("unlimited", max_streams=0)
+        channel, _, fallback, manager = self._running_channel(919, unlimited)
+
+        response = self.client.post(f"/proxy/ts/next_stream/{channel.uuid}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(manager.url, fallback.url)
+        self.assertEqual(self._count(M3URedisKeys.profile_connections(unlimited.id)), 0)
+        self.assertEqual(self._count(M3URedisKeys.profile_connections(self.primary.id)), 0)
+
     def test_next_stream_loads_the_channel_once(self):
         backup = self._account("backup", max_streams=1)
         channel, _, fallback, manager = self._running_channel(914, backup)
@@ -240,7 +278,7 @@ class ConcurrentSwitchCapacityTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(manager.url, fallback.url)
         # This worker holds the channel, so the switch never scans the keyspace.
-        self.redis.keys.assert_not_called()
+        self.redis.scan_iter.assert_not_called()
         self.assertEqual(self._count(M3URedisKeys.profile_connections(extra.id)), 1)
         self.assertEqual(self._count(M3URedisKeys.profile_connections(self.primary.id)), 0)
 
@@ -336,6 +374,61 @@ class ConcurrentSwitchCapacityTests(TestCase):
         self.assertEqual(manager.url, stream_c.url)
         counts = [self._count(M3URedisKeys.profile_connections(p.id)) for p in (self.primary, b, c)]
         self.assertEqual(counts, [0, 0, 1])
+
+    def test_failover_tries_no_other_stream_once_the_channel_stops(self):
+        b = self._account("b", max_streams=1)
+        c = self._account("c", max_streams=1)
+        channel, primary, _, manager = self._running_channel(920, b)
+        self._add_stream(channel, c, 2)
+
+        def stop_while_closing(_manager):
+            manager.stopping = True
+
+        self.close_connection.side_effect = stop_while_closing
+
+        self.assertFalse(manager._try_next_stream())
+
+        self.assertEqual(self.close_connection.call_count, 1)
+        self.assertEqual(manager.url, primary.url)
+
+    def test_stop_during_a_failover_switch_writes_nothing_more(self):
+        backup = self._account("backup", max_streams=1)
+        channel, primary, _, manager = self._running_channel(921, backup)
+
+        def stop_during_flush():
+            manager.stopping = True
+
+        manager.buffer.mark_discontinuity.side_effect = stop_during_flush
+
+        with patch("apps.proxy.live_proxy.input.manager.log_system_event") as log:
+            self.assertFalse(manager._try_next_stream())
+
+        log.assert_not_called()
+        metadata_key = RedisKeys.channel_metadata(str(channel.uuid))
+        self.assertEqual(
+            self.redis.hget(metadata_key, ChannelMetadataField.URL), primary.url
+        )
+
+    def test_stop_while_manual_switch_metadata_is_prepared_writes_none(self):
+        backup = self._account("backup", max_streams=1)
+        channel, primary, fallback, manager = self._running_channel(922, backup)
+        read_type = self.redis.type
+
+        def stop_then_read(key):
+            manager.stopping = True
+            return read_type(key)
+
+        with patch.object(self.redis, "type", side_effect=stop_then_read):
+            outcome = ChannelService.apply_manual_switch(
+                manager, str(channel.uuid), fallback.url, stream_id=fallback.id,
+                m3u_profile_id=backup.id, channel=channel,
+            )
+
+        self.assertEqual(outcome, SwitchOutcome.FAILED)
+        metadata_key = RedisKeys.channel_metadata(str(channel.uuid))
+        self.assertEqual(
+            self.redis.hget(metadata_key, ChannelMetadataField.URL), primary.url
+        )
 
     def test_channel_can_move_between_accounts_sharing_its_own_login(self):
         group = ServerGroup.objects.create(name="own-login")
@@ -455,7 +548,7 @@ class SwitchSerializationTests(SimpleTestCase):
             (outcome, claimed_during_write), (SwitchOutcome.SWITCHED, [False])
         )
 
-    def test_switch_overtaken_by_a_stop_writes_no_metadata(self):
+    def test_switch_overtaken_by_a_stop_goes_no_further(self):
         manager = _make_switchable_manager(current_stream_id=100)
 
         def stop_while_closing(_manager):
@@ -465,13 +558,76 @@ class SwitchSerializationTests(SimpleTestCase):
             ChannelService, "_update_channel_metadata"
         ) as write_metadata, patch.object(
             StreamManager, "_close_connection", autospec=True, side_effect=stop_while_closing
-        ):
+        ), patch("apps.proxy.live_proxy.input.manager.log_system_event") as log:
             outcome = ChannelService.apply_manual_switch(
                 manager, manager.channel_id, "http://next"
             )
 
         self.assertEqual(outcome, SwitchOutcome.FAILED)
+        self.assertEqual(manager.url, "http://current")
+        manager.buffer.mark_discontinuity.assert_not_called()
+        log.assert_not_called()
         write_metadata.assert_not_called()
+
+    def test_slot_lost_to_a_stop_is_not_reported_as_no_capacity(self):
+        manager = _make_switchable_manager(current_stream_id=100)
+        channel = MagicMock()
+
+        def stop_then_refuse(*args, **kwargs):
+            manager.stopping = True
+            return False
+
+        channel.update_stream_profile.side_effect = stop_then_refuse
+
+        outcome = ChannelService.apply_manual_switch(
+            manager, manager.channel_id, "http://next",
+            stream_id=200, m3u_profile_id=7, channel=channel,
+        )
+
+        self.assertEqual(outcome, SwitchOutcome.FAILED)
+
+    def test_failover_does_nothing_on_a_stopping_channel(self):
+        manager = _make_switchable_manager(current_stream_id=100)
+        manager.stopping = True
+
+        with patch(
+            "apps.proxy.live_proxy.input.manager.Channel.objects"
+        ), patch(
+            "apps.proxy.live_proxy.input.manager.get_alternate_streams", return_value=[]
+        ) as alternates:
+            self.assertFalse(manager._try_next_stream())
+
+        alternates.assert_not_called()
+
+    def test_superseded_buffering_failover_leaves_the_new_stream_alone(self):
+        """Both buffering paths, when a manual switch gets there first."""
+        paths = {
+            "inline": lambda m: m._update_buffering_state(True, speed=0.5),
+            "spawned": lambda m: m._buffering_timeout_failover(10.0, 100, {}),
+        }
+        for name, fail_over in paths.items():
+            with self.subTest(path=name):
+                manager = _make_stream_manager(_DictRedis())
+                manager.current_stream_id = 100
+
+                @contextmanager
+                def manual_switch_finishes_first():
+                    manager.url = "http://manual"
+                    # The new stream has since started buffering on its own.
+                    manager.buffering_start_time = 50.0
+                    yield
+
+                manager._switch_lock = manual_switch_finishes_first()
+
+                with patch(
+                    "apps.proxy.live_proxy.input.manager.log_system_event"
+                ) as log:
+                    fail_over(manager)
+
+                log.assert_not_called()
+                self.assertEqual(
+                    (manager.buffering, manager.buffering_start_time), (True, 50.0)
+                )
 
     def test_owner_refuses_a_second_switch_event_while_the_first_runs(self):
         """Requests from other workers reach the owner as events on one listener."""

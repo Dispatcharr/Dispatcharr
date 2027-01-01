@@ -1793,7 +1793,7 @@ class StreamManager:
             self._evaluating_ingest = False
 
     def _reset_ingest_lag(self, publish=True):
-        """Forget ingest history after a stream switch, reconnect, or stop.
+        """Forget ingest history and end a buffering episode after a switch, reconnect, or stop.
 
         ``publish=False`` is for stop: it only drops local state. Channel
         teardown has already deleted the Redis metadata hash, so any write
@@ -1804,7 +1804,9 @@ class StreamManager:
         """
         tracker = self.ingest_lag
         if tracker is None:
-            # Feature off: no tracker, timers, or published speed to clear.
+            # Feature off: no tracker, timers, or published speed to clear, but
+            # FFmpeg speed may still have latched buffering.
+            self._end_buffering_episode(publish)
             return
         timer = self._ingest_timer
         if timer is not None:
@@ -1820,13 +1822,17 @@ class StreamManager:
         tracker.reset()
         if self.buffer is not None:
             self.buffer.clear_media_scores()
+        self._end_buffering_episode(publish)
+        if publish:
+            self._clear_published_ingest_stats()
+
+    def _end_buffering_episode(self, publish):
+        """Unlatch buffering so the next connection gets its own timeout."""
         if not publish:
             self.buffering = False
             self.buffering_start_time = None
-            return
-        if self.buffering:
+        elif self.buffering:
             self._update_buffering_state(False)
-        self._clear_published_ingest_stats()
 
     def _clear_published_ingest_stats(self):
         """Drop published ingest speed/budget so the card cannot show a prior timeline."""
@@ -1870,6 +1876,8 @@ class StreamManager:
                     if (
                         buffering_duration > self.buffering_timeout
                         and now >= getattr(self, "_buffering_failover_retry_at", 0)
+                        # A switch underway is already replacing this stream.
+                        and not self.url_switching
                     ):
                         if failover_async and self._buffering_failover_running:
                             # An attempt is already in flight. Do not log or
@@ -1898,18 +1906,14 @@ class StreamManager:
                                     previous_stream,
                                 )
                                 switched_after_buffering_timeout = True
-                            elif self._try_next_stream(
-                                reason="buffering_timeout",
-                                previous_stream_info=previous_stream,
-                            ):
-                                self._after_buffering_failover(
-                                    buffering_duration,
-                                    failed_stream_id,
-                                    previous_stream,
-                                )
-                                switched_after_buffering_timeout = True
                             else:
-                                self._buffering_timeout_no_stream(failed_stream_id)
+                                switched_after_buffering_timeout = (
+                                    self._attempt_buffering_failover(
+                                        buffering_duration,
+                                        failed_stream_id,
+                                        previous_stream,
+                                    )
+                                )
             else:
                 self.buffering = True
                 now = time.time()
@@ -2056,17 +2060,32 @@ class StreamManager:
                 logger.error(f"Could not log buffering timeout error event: {e}")
             self.buffering_timeout_error_stream_id = failed_stream_id
 
+    def _attempt_buffering_failover(self, buffering_duration, failed_stream_id, previous_stream):
+        """Fail over from a stream that buffered too long.
+
+        Returns False only when no other stream could be switched to.
+        """
+        switched = self._try_next_stream(
+            reason="buffering_timeout", previous_stream_info=previous_stream
+        )
+        if self.stopping or previous_stream.get("superseded"):
+            # No failover to report. A switch that replaced the stalled stream
+            # ended its episode, so any buffering now belongs to the new one.
+            return True
+        if switched:
+            self._after_buffering_failover(
+                buffering_duration, failed_stream_id, previous_stream
+            )
+        else:
+            self._buffering_timeout_no_stream(failed_stream_id)
+            return False
+        return True
+
     def _buffering_timeout_failover(self, buffering_duration, failed_stream_id, previous_stream):
         try:
-            if self._try_next_stream(
-                reason="buffering_timeout",
-                previous_stream_info=previous_stream,
-            ):
-                self._after_buffering_failover(
-                    buffering_duration, failed_stream_id, previous_stream
-                )
-            else:
-                self._buffering_timeout_no_stream(failed_stream_id)
+            self._attempt_buffering_failover(
+                buffering_duration, failed_stream_id, previous_stream
+            )
         finally:
             self._buffering_failover_running = False
 
@@ -2428,7 +2447,9 @@ class StreamManager:
         Returns False without touching the running connection when the new
         profile's connection slot cannot be taken. switch_refused is then True
         if the profile had no free connection. Read it before releasing a
-        claim_switch(), or a later switch may reset it.
+        claim_switch(), or a later switch may reset it. Also returns False,
+        after closing the current connection, when the channel stops during
+        the switch.
         """
         self.switch_refused = False
         if new_url == self.url:
@@ -2456,7 +2477,7 @@ class StreamManager:
             try:
                 if channel is None:
                     channel = Channel.objects.get(uuid=self.channel_id)
-                if not channel.update_stream_profile(m3u_profile_id):
+                if not channel.update_stream_profile(m3u_profile_id, stream_id=stream_id):
                     self.switch_refused = True
                     return False
 
@@ -2483,6 +2504,11 @@ class StreamManager:
             else:
                 logger.debug(f"Closing HTTP connection before URL change for channel {self.channel_id}")
                 self._close_connection()
+
+            # A stop does not wait for switches. Going on would write buffer keys
+            # back after its cleanup and log a switch for a stopped channel.
+            if self.stopping:
+                return False
 
             # Update URL and reset connection state
             old_url = self.url
@@ -2527,6 +2553,10 @@ class StreamManager:
                 except Exception as e2:
                     logger.warning(f"Failed to reset buffer position: {e2}")
             self._reset_ingest_lag()
+
+            # The writes above yield, so a stop may have started since.
+            if self.stopping:
+                return False
 
             # Log stream switch event
             try:
@@ -3256,16 +3286,19 @@ class StreamManager:
             reason: Why the switch is happening; recorded on the stream_switch
                 system event and in the channel metadata hash.
             previous_stream_info: Optional dict that receives the outgoing
-                stream's stream_name and provider_name for event attribution.
+                stream's stream_name and provider_name for event attribution,
+                and superseded=True when a stop or another switch got in before
+                this attempt started, so it tried nothing.
 
         Returns:
-            bool: True if successfully switched to a new stream, False otherwise
+            bool: True if the failing stream has been replaced, False otherwise
         """
         failing_url = self.url
         with self._switch_lock:
-            if self.url != failing_url:
-                # Another switch replaced this URL while we waited for it.
-                return True
+            if self.stopping or self.url != failing_url:
+                if previous_stream_info is not None:
+                    previous_stream_info["superseded"] = True
+                return not self.stopping
             return self._switch_to_alternate_stream(reason, previous_stream_info)
 
     def _switch_to_alternate_stream(self, reason, previous_stream_info):
@@ -3397,6 +3430,10 @@ class StreamManager:
                     previous_provider_name=previous_stream_info.get('provider_name'),
                     channel=channel,
                 )
+                # A stop can start at any point during a switch, and its cleanup
+                # removes this channel's keys. Write no more, try no other stream.
+                if self.stopping:
+                    return False
                 if not switch_result:
                     logger.error(f"Failed to update URL for stream ID {stream_id} for channel {self.channel_id}")
                     continue  # Try next stream

@@ -17,10 +17,10 @@ class InterleavingRedis(FakeAssignmentRedis):
     def __init__(self):
         super().__init__()
         self.after_profile_read = None
+        self.channel_profile_key = None
 
     def _profile_touched(self, key):
-        is_channel_profile = key.startswith("m3u:channel:") and key.endswith(":profile")
-        if is_channel_profile and self.after_profile_read:
+        if key == self.channel_profile_key and self.after_profile_read:
             hook, self.after_profile_read = self.after_profile_read, None
             hook()
 
@@ -61,8 +61,9 @@ class OverlappingTeardownReleaseTests(TestCase):
         ChannelStream.objects.create(channel=self.channel, stream=self.stream, order=0)
         self.metadata_key = RedisKeys.channel_metadata(str(self.channel.uuid))
 
+        self.redis.channel_profile_key = M3URedisKeys.channel_profile(self.channel.id)
         self.redis.set(M3URedisKeys.channel_stream(self.channel.id), self.stream.id)
-        self.redis.set(M3URedisKeys.channel_profile(self.channel.id), self.profile.id)
+        self.redis.set(self.redis.channel_profile_key, self.profile.id)
         self.redis.hset(
             self.metadata_key,
             {

@@ -41,7 +41,9 @@ class FakeRedis:
             return val.encode()
         return str(val).encode()
 
-    def set(self, key, value, ex=None):
+    def set(self, key, value, ex=None, xx=False):
+        if xx and key not in self._data:
+            return
         try:
             self._data[key] = int(value)
         except (ValueError, TypeError):

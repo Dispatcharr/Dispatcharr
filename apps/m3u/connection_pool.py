@@ -281,10 +281,8 @@ def move_profile_slot(
     # Profiles sharing a login share one counter, so that slot stays where it is.
     keeps_cred_slot = new_slot_key is not None and new_slot_key == held_cred_key
 
-    new_profile_key = M3URedisKeys.profile_connections(new_profile.id)
-    new_count = redis_client.incr(new_profile_key)
-    if new_profile.max_streams > 0 and new_count > new_profile.max_streams:
-        redis_client.decr(new_profile_key)
+    taken, _count = _take_profile_slot(new_profile, redis_client)
+    if not taken:
         return False
 
     cred_key = new_slot_key
@@ -293,13 +291,13 @@ def move_profile_slot(
             new_profile, redis_client, cred_key=new_slot_key
         )
         if not reserved:
-            redis_client.decr(new_profile_key)
+            _return_profile_slot(new_profile, redis_client)
             return False
 
     if not _replace_assignment(
         assignment_key, old_profile_id, new_profile.id, redis_client, cred_key=cred_key
     ):
-        redis_client.decr(new_profile_key)
+        _return_profile_slot(new_profile, redis_client)
         if cred_key and not keeps_cred_slot:
             redis_client.decr(cred_key)
         return False
@@ -425,6 +423,29 @@ def _reserve_server_group_slot_for_profile(
     return False, None
 
 
+def _take_profile_slot(profile, redis_client) -> Tuple[bool, int]:
+    """
+    INCR-first on the profile's own counter. Unlimited profiles are not counted.
+
+    Returns (taken, count). The count includes this connection when taken, and
+    is the number already in use when refused.
+    """
+    if profile.max_streams == 0:
+        return True, 0
+    profile_key = M3URedisKeys.profile_connections(profile.id)
+    count = redis_client.incr(profile_key)
+    if count > profile.max_streams:
+        redis_client.decr(profile_key)
+        return False, count - 1
+    return True, count
+
+
+def _return_profile_slot(profile, redis_client) -> None:
+    """Undo a successful _take_profile_slot."""
+    if profile.max_streams > 0:
+        redis_client.decr(M3URedisKeys.profile_connections(profile.id))
+
+
 def reserve_profile_slot(
     profile, redis_client
 ) -> Tuple[bool, int, Optional[ReserveFailureReason]]:
@@ -434,21 +455,15 @@ def reserve_profile_slot(
     Returns (reserved, profile_count_after_attempt, failure_reason).
     failure_reason is set when reserved is False.
     """
-    profile_key = M3URedisKeys.profile_connections(profile.id)
-    profile_count = 0
-
-    if profile.max_streams > 0:
-        profile_count = redis_client.incr(profile_key)
-        if profile_count > profile.max_streams:
-            redis_client.decr(profile_key)
-            return False, profile_count - 1, "profile_full"
+    taken, profile_count = _take_profile_slot(profile, redis_client)
+    if not taken:
+        return False, profile_count, "profile_full"
 
     cred_reserved, cred_key = _reserve_server_group_slot_for_profile(
         profile, redis_client
     )
     if not cred_reserved:
-        if profile.max_streams > 0:
-            redis_client.decr(profile_key)
+        _return_profile_slot(profile, redis_client)
         return (
             False,
             profile_count - 1 if profile.max_streams > 0 else 0,

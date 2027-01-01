@@ -1,5 +1,6 @@
 """Tests for stream switch confirmation and metadata persistence."""
 
+import fnmatch
 import json
 from unittest.mock import MagicMock, patch
 
@@ -35,8 +36,8 @@ class FakeRedis:
                 count += 1
         return count
 
-    def keys(self, pattern):
-        return []
+    def scan_iter(self, match=None, count=None):
+        return (key for key in [*self.store, *self.hashes] if fnmatch.fnmatch(key, match))
 
     def exists(self, key):
         return key in self.store or key in self.hashes
@@ -119,6 +120,21 @@ class OwnerPathTests(TestCase):
         metadata = redis.hashes[RedisKeys.channel_metadata(CHANNEL_ID)]
         self.assertEqual(metadata[ChannelMetadataField.STREAM_ID], "144065")
         self.assertNotIn(ChannelMetadataField.STREAM_SWITCH_REASON, metadata)
+
+
+class RecoveryPathTests(TestCase):
+    def test_channel_with_leftover_keys_is_recovered(self):
+        redis = FakeRedis()
+        redis.store[RedisKeys.channel_owner(CHANNEL_ID)] = "departed-worker"
+        proxy = make_proxy_server(redis, owner=False)
+        proxy.check_if_channel_exists.return_value = False
+
+        with patch.object(cs_module.ProxyServer, "get_instance", return_value=proxy), \
+             patch.object(cs_module, "STREAM_SWITCH_CONFIRM_TIMEOUT", 0.1), \
+             patch.object(cs_module, "STREAM_SWITCH_POLL_INTERVAL", 0.05):
+            ChannelService.change_stream_url(CHANNEL_ID, NEW_URL, "test-agent")
+
+        proxy.initialize_channel.assert_called_once_with(NEW_URL, CHANNEL_ID, "test-agent")
 
 
 class NonOwnerPathTests(TestCase):

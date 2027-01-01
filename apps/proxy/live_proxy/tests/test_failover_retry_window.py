@@ -24,6 +24,7 @@ def _make_manager(**overrides):
     sm._rotation_cooldown_until = None
     sm._had_successful_connection = True
     sm.running = True
+    sm.stopping = False
     sm.stop_requested = False
     for key, value in overrides.items():
         setattr(sm, key, value)

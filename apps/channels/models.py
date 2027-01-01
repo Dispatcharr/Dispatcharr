@@ -1200,12 +1200,14 @@ class Channel(models.Model):
             log_label=f"Channel {self.uuid}",
         )
 
-    def update_stream_profile(self, new_profile_id):
+    def update_stream_profile(self, new_profile_id, *, stream_id=None):
         """
         Move the channel's connection slot to another M3U profile.
 
         Args:
             new_profile_id: The ID of the M3U account profile to move to
+            stream_id: The stream the channel is switching to, recorded so the
+                assignment keeps naming the stream that is playing
 
         Returns:
             bool: False when the slot could not be moved, most often because the
@@ -1223,35 +1225,37 @@ class Channel(models.Model):
 
         current_profile_id = int(current_profile_id_bytes)
 
-        # Don't do anything if the profile is already set to the requested one
-        if current_profile_id == new_profile_id:
-            return True
+        if current_profile_id != new_profile_id:
+            from apps.m3u.connection_pool import move_profile_slot
+            from apps.m3u.models import M3UAccountProfile
 
-        from apps.m3u.connection_pool import move_profile_slot
-        from apps.m3u.models import M3UAccountProfile
+            new_profile = M3UAccountProfile.objects.select_related(
+                "m3u_account__server_group"
+            ).get(id=new_profile_id)
 
-        new_profile = M3UAccountProfile.objects.select_related(
-            "m3u_account__server_group"
-        ).get(id=new_profile_id)
-
-        if not move_profile_slot(
-            current_profile_id,
-            new_profile,
-            redis_client,
-            assignment_key=assignment_key,
-        ):
-            logger.warning(
-                "Channel %s: no free connection on profile %s, staying on profile %s",
-                self.uuid,
-                new_profile_id,
+            if not move_profile_slot(
                 current_profile_id,
-            )
-            return False
+                new_profile,
+                redis_client,
+                assignment_key=assignment_key,
+            ):
+                logger.warning(
+                    "Channel %s: no free connection on profile %s, staying on profile %s",
+                    self.uuid,
+                    new_profile_id,
+                    current_profile_id,
+                )
+                return False
 
-        logger.info(
-            f"Channel {self.uuid}: moved M3U profile slot from "
-            f"{current_profile_id} to {new_profile_id}"
-        )
+            logger.info(
+                f"Channel {self.uuid}: moved M3U profile slot from "
+                f"{current_profile_id} to {new_profile_id}"
+            )
+
+        if stream_id:
+            # xx replaces only an assignment that still exists, so a release
+            # that has already run is not undone.
+            redis_client.set(M3URedisKeys.channel_stream(self.id), stream_id, xx=True)
         return True
 
 
