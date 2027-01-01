@@ -34,6 +34,18 @@ def _empty_categories_should_abort(categories_data, account, category_type):
     ).exclude(category__name='Uncategorized').exists()
 
 
+def _empty_content_should_skip_cleanup(seen_count, account, relation_model):
+    """True when a scan saw no items of a type the account already has.
+
+    A valid empty list from the provider is far more likely a failed call than
+    an emptied catalogue. Running cleanup on it would delete every relation of
+    that type, and the next good refresh would recreate the rows with new ids.
+    """
+    if seen_count:
+        return False
+    return relation_model.objects.filter(m3u_account=account).exists()
+
+
 def _existing_vod_row(key, existing):
     """Exact (identity, language) row, otherwise the untagged row for that identity.
 
@@ -161,10 +173,10 @@ def _refresh_vod_content(account_id):
             }
 
             # Refresh movies with batch processing (pass scan start time)
-            refresh_movies(client, account, movie_categories, relations, scan_start_time=start_time)
+            movie_count = refresh_movies(client, account, movie_categories, relations, scan_start_time=start_time)
 
             # Refresh series with batch processing (pass scan start time)
-            refresh_series(client, account, series_categories, relations, scan_start_time=start_time)
+            series_count = refresh_series(client, account, series_categories, relations, scan_start_time=start_time)
 
         # Reconcile language once per account refresh, not per batch. Relations
         # stay pinned during the batch (see process_movie_batch /
@@ -181,16 +193,41 @@ def _refresh_vod_content(account_id):
         completion = f"Batch VOD refresh completed for account {account.name} in {duration:.2f} seconds{skip_note}"
         logger.info(completion)
 
+        # An empty list for a type the account already has is treated as a
+        # failed fetch: keep that type's relations instead of deleting them all.
+        skipped_types = []
+        cleanup_movies = not _empty_content_should_skip_cleanup(movie_count, account, M3UMovieRelation)
+        if not cleanup_movies:
+            skipped_types.append("movies")
+        cleanup_series = not _empty_content_should_skip_cleanup(series_count, account, M3USeriesRelation)
+        if not cleanup_series:
+            skipped_types.append("series")
+        cleanup_note = ""
+        if skipped_types:
+            skipped = " and ".join(skipped_types)
+            cleanup_note = (
+                f"; provider returned no {skipped}, so cleanup of existing {skipped} was skipped"
+            )
+            logger.warning(
+                f"Provider returned no {skipped} for account {account.id} ({account.name}) "
+                f"while existing {skipped} are present; skipping their cleanup to preserve them"
+            )
+
         # Cleanup orphaned VOD content after refresh (scoped to this account only)
         logger.info(f"Starting cleanup of orphaned VOD content for account {account.name}")
-        cleanup_result = cleanup_orphaned_vod_content(account_id=account_id, scan_start_time=start_time)
+        cleanup_result = cleanup_orphaned_vod_content(
+            account_id=account_id,
+            scan_start_time=start_time,
+            include_movies=cleanup_movies,
+            include_series=cleanup_series,
+        )
         logger.info(f"VOD cleanup completed: {cleanup_result}")
 
         # Send completion notification
         send_m3u_update(account_id, "vod_refresh", 100, status="success",
-                       message=f"VOD refresh completed in {duration:.2f} seconds{skip_note}")
+                       message=f"VOD refresh completed in {duration:.2f} seconds{skip_note}{cleanup_note}")
 
-        return completion
+        return completion + cleanup_note
 
     except Exception as e:
         import traceback
@@ -310,6 +347,7 @@ def refresh_movies(client, account, categories_by_provider, relations, scan_star
 
     del all_movies_data
     logger.info(f"Completed processing all {total_movies} movies in {total_chunks} chunks")
+    return total_movies
 
 
 def refresh_series(client, account, categories_by_provider, relations, scan_start_time=None):
@@ -365,6 +403,7 @@ def refresh_series(client, account, categories_by_provider, relations, scan_star
 
     del all_series_data
     logger.info(f"Completed processing all {total_series} series in {total_chunks} chunks")
+    return total_series
 
 
 def batch_create_categories(categories_data, category_type, account):
@@ -2759,8 +2798,13 @@ def reconcile_series_language_identity(account, scan_start_time):
 
 
 @shared_task
-def cleanup_orphaned_vod_content(stale_days=0, scan_start_time=None, account_id=None):
-    """Clean up VOD content that has no M3U relations or has stale relations"""
+def cleanup_orphaned_vod_content(stale_days=0, scan_start_time=None, account_id=None,
+                                 include_movies=True, include_series=True):
+    """Clean up VOD content that has no M3U relations or has stale relations.
+
+    include_movies / include_series set to False keep that type's stale
+    relations (used when the scan returned no items of that type).
+    """
     from datetime import timedelta
 
     # Use scan start time as reference, or current time if not provided
@@ -2778,15 +2822,19 @@ def cleanup_orphaned_vod_content(stale_days=0, scan_start_time=None, account_id=
         logger.info("Cleaning up stale VOD content across all accounts")
 
     # Clean up stale movie relations (haven't been seen in the specified days)
-    stale_movie_relations = M3UMovieRelation.objects.filter(**base_filters)
-    stale_movie_count = stale_movie_relations.count()
-    stale_movie_relations.delete()
+    stale_movie_count = 0
+    if include_movies:
+        stale_movie_relations = M3UMovieRelation.objects.filter(**base_filters)
+        stale_movie_count = stale_movie_relations.count()
+        stale_movie_relations.delete()
 
     # Clean up stale series relations.
     # Episode relations are removed via CASCADE on the series_relation FK.
-    stale_series_relations = M3USeriesRelation.objects.filter(**base_filters)
-    stale_series_count = stale_series_relations.count()
-    stale_series_relations.delete()
+    stale_series_count = 0
+    if include_series:
+        stale_series_relations = M3USeriesRelation.objects.filter(**base_filters)
+        stale_series_count = stale_series_relations.count()
+        stale_series_relations.delete()
 
     # Clean up movies with no relations (orphaned)
     # Safe to delete even during account-specific cleanup because if ANY account
