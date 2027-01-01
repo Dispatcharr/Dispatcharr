@@ -371,21 +371,14 @@ def fetch_m3u_lines(account, use_cache=False):
                             total_lines = sum(1 for _ in vf)
 
                         # Log first few lines for debugging (be careful not to log too much)
-                        preview_lines = head_lines[:5]
+                        # The "\r" of a CRLF file, escaped in the list below, defeats log redaction.
+                        preview_lines = [line.strip() for line in head_lines[:5]]
                         logger.info(f"Content preview (first 5 lines): {preview_lines}")
                         logger.info(f"Total lines in content: {total_lines}")
 
                         # Check if it's a valid M3U file (should start with #EXTM3U or contain M3U-like content)
                         is_valid_m3u = False
-
-                        # First, check if this looks like an error response disguised as 200 OK
                         head_lower = head_str.lower()
-                        if any(error_indicator in head_lower for error_indicator in [
-                            '<html', '<!doctype html', 'error', 'not found', '404', '403', '500',
-                            'access denied', 'unauthorized', 'forbidden', 'invalid', 'expired'
-                        ]):
-                            logger.warning(f"Content appears to be an error response disguised as HTTP 200: {head_str[:200]!r}")
-                            # Continue with M3U validation, but this gives us a clue
 
                         if head_lines and head_lines[0].strip().upper().startswith('#EXTM3U'):
                             is_valid_m3u = True
@@ -403,8 +396,19 @@ def fetch_m3u_lines(account, use_cache=False):
                             logger.info("Content validated as M3U: contains RTSP/RTP/UDP URLs")
 
                         if not is_valid_m3u:
-                            # Log what we actually received for debugging
-                            logger.error(f"Invalid M3U content received. First 200 characters: {head_str[:200]!r}")
+                            # Check if this looks like an error response disguised as 200 OK.
+                            # This warning and the error below log the matched word and the size,
+                            # not a content sample: it can hold a provider URL that log redaction
+                            # does not mask.
+                            error_indicator = next((
+                                indicator for indicator in [
+                                    '<html', '<!doctype html', 'error', 'not found', '404', '403', '500',
+                                    'access denied', 'unauthorized', 'forbidden', 'invalid', 'expired'
+                                ] if indicator in head_lower
+                            ), None)
+                            if error_indicator:
+                                logger.warning(f"Content appears to be an error response disguised as HTTP 200 (matched {error_indicator!r}, {downloaded} bytes)")
+                            logger.error(f"Invalid M3U content received ({downloaded} bytes)")
 
                             # Try to provide more specific error messages based on content
                             if '<html' in head_lower or '<!doctype html' in head_lower:
