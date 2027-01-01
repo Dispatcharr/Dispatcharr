@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Public IP geolocation can fall back to IP2Location.io.** If ipapi.co and ip-api.com fail, time out, or return no country, Dispatcharr now looks the address up over HTTPS at IP2Location.io. Keyless lookups are used by default. Set `IP2LOCATION_API_KEY` to send an API key with the request. A timeout or empty response from one provider now continues to the next. - Thanks [@kim-ip2location](https://github.com/kim-ip2location)
+
 ### Changed
 
 - **The Redis keys that track M3U connections are grouped under `m3u:`.** They were separate top-level keys with unrelated names, and `stream_profile` held an M3U account profile, not a Stream Profile. Channels now use `m3u:channel:{channel_id}:stream` and `m3u:channel:{channel_id}:profile`, stream previews `m3u:preview:{stream_id}:profile` and `m3u:preview:{stream_id}:pinned:{profile_id}`, profiles `m3u:profile:{profile_id}:connections` and `m3u:profile:{profile_id}:shared_login`, and Server Group logins `m3u:server_group:{group_id}:connections:{fingerprint}`. Plugins or scripts that read `channel_stream:*`, `stream_profile:*`, `profile_connections:*`, `profile_credential_release:*`, or `server_group_connections:*` need the new names.
