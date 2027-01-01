@@ -9,6 +9,7 @@ from .constants import EventType, ChannelState, ChannelMetadataField
 from .config_helper import ConfigHelper
 from .redis_keys import RedisKeys
 from .utils import get_logger
+from .output.hls.events import log_hls_disconnect
 from core.utils import send_websocket_update
 
 logger = get_logger()
@@ -343,6 +344,7 @@ class ClientManager:
                 client_username = username or "unknown"
                 if isinstance(client_username, bytes):
                     client_username = client_username.decode("utf-8")
+                log_hls_disconnect(self.redis_client, self.channel_id, client_id)
                 if isinstance(hls_token, bytes):
                     hls_token = hls_token.decode("utf-8")
 
