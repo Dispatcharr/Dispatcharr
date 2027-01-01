@@ -272,8 +272,12 @@ def assign_compact_numbers_for_channels(channel_ids):
     return results
 
 
-def repack_group(group_relation):
+def repack_group(group_relation, channel_order=None):
     """Renumber every auto-created channel in the given group+account.
+
+    ``channel_order`` maps channel id to its position in the sync's stream
+    order and drives provider order. A manual repack has no provider catalog,
+    so without it channels keep the order of their current numbers.
 
     Visible non-override channels are assigned sequentially in
     [start, end] using the group's configured channel_sort_order.
@@ -289,10 +293,10 @@ def repack_group(group_relation):
     (HDHR/M3U/EPG output paths) never observe a half-packed state.
     """
     with transaction.atomic():
-        return _repack_inner(group_relation)
+        return _repack_inner(group_relation, channel_order or {})
 
 
-def _repack_inner(group_relation):
+def _repack_inner(group_relation, channel_order):
     account_id = group_relation.m3u_account_id
     group_id = group_relation.channel_group_id
 
@@ -325,11 +329,6 @@ def _repack_inner(group_relation):
     # into the SAME target group, their channels are indistinguishable
     # here (channels carry no source-group back-reference), so each repack
     # renumbers the shared target's channels into its own range.
-    # order_by("id") makes the pack deterministic. Without it the query
-    # returns rows in unspecified physical order, which shifts after the
-    # renumber's own UPDATEs and autovacuum, so the default "provider" sort
-    # below would repack channels into different numbers on every sync.
-    # id order is creation order, which tracks the provider stream order.
     channels = list(
         Channel.objects.filter(
             auto_created=True,
@@ -350,9 +349,8 @@ def _repack_inner(group_relation):
             visible.append(ch)
 
     # Sort the visible set by the group's configured channel_sort_order.
-    # Provider order (the default) keeps the id order from the query above.
-    # Each explicit sort carries c.id as a secondary key so equal values
-    # (e.g. blank tvg_id) break ties deterministically instead of churning.
+    # Every sort carries c.id as the last key so equal values (e.g. blank
+    # tvg_id) break ties deterministically instead of churning.
     if sort_order == "name":
         visible.sort(
             key=lambda c: (natural_sort_key(c.name or ""), c.id),
@@ -367,6 +365,17 @@ def _repack_inner(group_relation):
         visible.sort(
             key=lambda c: (c.updated_at, c.id),
             reverse=sort_reverse,
+        )
+    else:
+        # Provider order (the default). sort_reverse is already applied to
+        # both channel_order and the current numbers. Unnumbered go last.
+        visible.sort(
+            key=lambda c: (
+                channel_order.get(c.id, len(channel_order)),
+                c.channel_number is None,
+                c.channel_number or 0,
+                c.id,
+            )
         )
 
     # Exclude every channel in this group: the pinned channel's raw value
