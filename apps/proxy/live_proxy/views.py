@@ -891,6 +891,19 @@ def stream_ts(
                     {"error": "Channel setup failed or timed out"}, status=503
                 )
 
+        # Resolve output options before local initialize so a follower can
+        # register as soon as its buffer and client manager exist.
+        if not output_options_resolved:
+            resolved_output_profile = _resolve_output_profile(request, user)
+            resolved_output_format = _resolve_output_format(user, force_output_format, request)
+            output_options_resolved = True
+        # When an output profile is active, append :p{id} to the format key so each
+        # (format, profile) pair gets its own independent remux pipeline in Redis.
+        resolved_format = (
+            f'{resolved_output_format}:p{resolved_output_profile.id}'
+            if resolved_output_profile else resolved_output_format
+        )
+
         if not _local_channel_resources_ready(proxy_server, channel_id):
             logger.debug(
                 f"[{client_id}] Channel {channel_id} exists in Redis but not initialized in this worker - initializing now"
@@ -952,26 +965,9 @@ def stream_ts(
                 f"[{client_id}] Successfully initialized channel {channel_id} locally"
             )
 
-        if ChannelService.is_channel_unavailable_for_new_clients(channel_id):
-            if _client_pre_registered:
-                _drop_pre_registered_client(proxy_server, channel_id, client_id)
-            logger.info(
-                f"[{client_id}] Channel {channel_id} became unavailable during setup, rejecting"
-            )
-            return _channel_stopping_response()
-
-        if not output_options_resolved:
-            resolved_output_profile = _resolve_output_profile(request, user)
-            resolved_output_format = _resolve_output_format(user, force_output_format, request)
-        # When an output profile is active, append :p{id} to the format key so each
-        # (format, profile) pair gets its own independent remux pipeline in Redis.
-        resolved_format = (
-            f'{resolved_output_format}:p{resolved_output_profile.id}'
-            if resolved_output_profile else resolved_output_format
-        )
-
-        # Pre-register before slow setup (ensure_output_profile) so the non-owner
-        # cleanup thread does not tear down local resources while connecting.
+        # Register as soon as local resources exist. Non-owner cleanup removes a
+        # follower with zero local clients, including one that has created its
+        # buffer and has not registered yet.
         if not _client_pre_registered:
             client_manager = proxy_server.client_managers.get(channel_id)
             if not client_manager:
@@ -997,6 +993,14 @@ def stream_ts(
                 f"[{client_id}] Client registered with channel {channel_id} "
                 f"(output: {resolved_format}, profile: {resolved_output_profile.id if resolved_output_profile else None})"
             )
+
+        if ChannelService.is_channel_unavailable_for_new_clients(channel_id):
+            if _client_pre_registered:
+                _drop_pre_registered_client(proxy_server, channel_id, client_id)
+            logger.info(
+                f"[{client_id}] Channel {channel_id} became unavailable during setup, rejecting"
+            )
+            return _channel_stopping_response()
 
         if resolved_output_profile:
             cmd = resolved_output_profile.build_command()

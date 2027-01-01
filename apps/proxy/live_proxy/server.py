@@ -2171,6 +2171,10 @@ class ProxyServer:
                                 # Method 3: Check if metadata still exists
                                 metadata_key = RedisKeys.channel_metadata(channel_id)
                                 if not self.redis_client.exists(metadata_key):
+                                    # A live owner can hold the lock before metadata is
+                                    # written, while it is still fetching the stream URL.
+                                    # Keep local follower resources until that worker
+                                    # publishes metadata or its heartbeat expires.
                                     if self.redis_client.exists(RedisKeys.worker_heartbeat(owner)):
                                         continue
                                     logger.debug(f"Non-owner cleanup: Channel {channel_id} has no metadata in Redis, cleaning up local resources")
