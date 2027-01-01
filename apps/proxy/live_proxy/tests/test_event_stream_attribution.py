@@ -292,7 +292,7 @@ STREAM_INFO = {
 
 class StreamSwitchEventAttributionTests(SimpleTestCase):
     @patch.object(StreamManager, "_clear_connection_failure_history")
-    @patch.object(StreamManager, "_close_connection")
+    @patch.object(StreamManager, "_close_socket")
     @patch("apps.channels.models.Channel.objects")
     def test_manual_switch_reads_previous_name_from_metadata_hash(
         self, channel_objects, _close, _clear
@@ -319,7 +319,7 @@ class StreamSwitchEventAttributionTests(SimpleTestCase):
         self.assertEqual(sm.current_stream_id, 200)
 
     @patch.object(StreamManager, "_clear_connection_failure_history")
-    @patch.object(StreamManager, "_close_connection")
+    @patch.object(StreamManager, "_close_socket")
     @patch("apps.channels.models.Channel.objects")
     def test_update_url_prefers_supplied_previous_names(self, channel_objects, _close, _clear):
         redis = MagicMock()
@@ -381,7 +381,7 @@ class StreamSwitchEventAttributionTests(SimpleTestCase):
         self.assertEqual(metadata[ChannelMetadataField.STREAM_SWITCH_REASON], "unknown")
 
     @patch.object(StreamManager, "_clear_connection_failure_history")
-    @patch.object(StreamManager, "_close_connection")
+    @patch.object(StreamManager, "_close_socket")
     @patch("apps.channels.models.Channel.objects")
     def test_stream_switch_omits_previous_names_when_unavailable(
         self, channel_objects, _close, _clear
@@ -401,7 +401,7 @@ class StreamSwitchEventAttributionTests(SimpleTestCase):
         self.assertNotIn("previous_provider_name", call.kwargs)
 
     @patch.object(StreamManager, "_clear_connection_failure_history")
-    @patch.object(StreamManager, "_close_connection")
+    @patch.object(StreamManager, "_close_socket")
     @patch("apps.channels.models.Channel.objects")
     def test_update_url_without_reason_logs_unknown(
         self, channel_objects, _close, _clear
@@ -421,7 +421,7 @@ class StreamSwitchEventAttributionTests(SimpleTestCase):
         )
 
     @patch.object(StreamManager, "_clear_connection_failure_history")
-    @patch.object(StreamManager, "_close_connection")
+    @patch.object(StreamManager, "_close_socket")
     @patch("apps.channels.models.Channel.objects")
     def test_update_url_clears_buffering_timeout_error_guard_for_new_stream(
         self, channel_objects, _close, _clear

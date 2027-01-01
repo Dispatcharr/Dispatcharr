@@ -33,7 +33,6 @@ def _make_stream_manager(tried_stream_ids=None, max_retries=3):
     sm.tried_stream_ids = tried_stream_ids if tried_stream_ids is not None else set()
     sm.running = False  # while-loop exits immediately
     sm.connected = False
-    sm.transcode_process_active = False
     sm._buffer_check_timers = []
     sm.url = "http://example.com/stream"
     sm.url_switching = False
@@ -43,8 +42,8 @@ def _make_stream_manager(tried_stream_ids=None, max_retries=3):
     sm.stopping = False
     sm.socket = None
     sm.transcode_process = None
-    sm.current_response = None
-    sm.current_session = None
+    sm._close_lock = threading.Lock()
+    sm._close_in_progress = False
     sm.current_stream_id = None
 
     buffer = MagicMock()

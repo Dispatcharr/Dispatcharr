@@ -1,5 +1,6 @@
 """StreamManager side of channel init: promote-on-chunk, latch, polling, reconnect."""
 
+import os
 from unittest.mock import MagicMock, Mock, patch
 
 from django.test import SimpleTestCase
@@ -314,12 +315,18 @@ class FetchChunkInitPromotionTests(SimpleTestCase):
                 self.index += 1
             return self._success
 
+    def _pipe_with_chunk(self):
+        read_fd, write_fd = os.pipe()
+        os.set_blocking(read_fd, False)
+        os.write(write_fd, b"x" * 188)
+        sock = os.fdopen(read_fd, "rb", buffering=0)
+        self.addCleanup(sock.close)
+        self.addCleanup(os.close, write_fd)
+        return sock
+
     def _fetch(self, *, advanced_stream_analysis=True, promoted=False, **buffer_kwargs):
-        sock = MagicMock()
-        sock.recv.return_value = b"x" * 188
-        sock.gettimeout.return_value = 1.0
         sm = _make_fetch_manager(
-            socket=sock,
+            socket=self._pipe_with_chunk(),
             buffer=self._Buffer(**buffer_kwargs),
             advanced_stream_analysis=advanced_stream_analysis,
             _init_buffer_promoted=promoted,
@@ -362,11 +369,8 @@ class FetchChunkInitPromotionTests(SimpleTestCase):
         evaluate.assert_not_called()
 
     def test_check_failure_does_not_drop_the_read(self):
-        sock = MagicMock()
-        sock.recv.return_value = b"x" * 188
-        sock.gettimeout.return_value = 1.0
         sm = _make_fetch_manager(
-            socket=sock,
+            socket=self._pipe_with_chunk(),
             buffer=self._Buffer(),
             advanced_stream_analysis=True,
             _init_buffer_promoted=False,

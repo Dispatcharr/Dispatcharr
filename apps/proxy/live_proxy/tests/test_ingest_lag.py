@@ -1461,7 +1461,7 @@ class IngestSampleGateTests(SimpleTestCase):
         self.assertTrue(manager.ingest_lag.is_armed)
         self.assertIsNotNone(manager.ingest_lag.locked_pid)
 
-        with patch.object(manager, "_close_connection"), patch.object(
+        with patch.object(manager, "_close_socket"), patch.object(
             manager, "_wait_for_existing_processes_to_close", return_value=True
         ), patch.object(
             manager, "_establish_http_connection", return_value=True
@@ -1877,8 +1877,6 @@ class IngestStopSafetyTests(SimpleTestCase):
         manager = self._latched_manager(redis)
         manager._close_socket = MagicMock()
         manager._buffer_check_timers = []
-        manager.current_response = None
-        manager.current_session = None
         manager._smoothed_output_bitrate = None
         arm_with_burst(manager.ingest_lag)
 

@@ -110,11 +110,6 @@ class RedisKeys:
         return f"live:channel:{channel_id}:input:buffer:discontinuities"
 
     @staticmethod
-    def transcode_active(channel_id):
-        """Key indicating active transcode process"""
-        return f"live:channel:{channel_id}:transcode_active"
-
-    @staticmethod
     def client_metadata(channel_id, client_id):
         """Key for client metadata hash"""
         return f"live:channel:{channel_id}:clients:{client_id}"

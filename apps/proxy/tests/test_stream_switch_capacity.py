@@ -95,7 +95,7 @@ class ConcurrentSwitchCapacityTests(TestCase):
         self.enterContext(patch("apps.proxy.live_proxy.input.manager.log_system_event"))
         self.enterContext(patch.object(StreamManager, "_clear_connection_failure_history"))
         self.close_connection = self.enterContext(
-            patch.object(StreamManager, "_close_connection", autospec=True)
+            patch.object(StreamManager, "_close_socket", autospec=True)
         )
 
         self.primary = self._account("primary", max_streams=2)
@@ -539,7 +539,7 @@ class SwitchSerializationTests(SimpleTestCase):
 
         with patch.object(
             ChannelService, "_update_channel_metadata", side_effect=write_metadata
-        ), patch.object(StreamManager, "_close_connection", autospec=True):
+        ), patch.object(StreamManager, "_close_socket", autospec=True):
             outcome = ChannelService.apply_manual_switch(
                 manager, manager.channel_id, "http://next"
             )
@@ -557,7 +557,7 @@ class SwitchSerializationTests(SimpleTestCase):
         with patch.object(
             ChannelService, "_update_channel_metadata"
         ) as write_metadata, patch.object(
-            StreamManager, "_close_connection", autospec=True, side_effect=stop_while_closing
+            StreamManager, "_close_socket", autospec=True, side_effect=stop_while_closing
         ), patch("apps.proxy.live_proxy.input.manager.log_system_event") as log:
             outcome = ChannelService.apply_manual_switch(
                 manager, manager.channel_id, "http://next"
@@ -686,7 +686,7 @@ class SwitchSerializationTests(SimpleTestCase):
                  return_value=pubsub_client,
              ), \
              patch.object(ProxyServer, "get_instance", return_value=server), \
-             patch.object(StreamManager, "_close_connection", autospec=True, side_effect=close):
+             patch.object(StreamManager, "_close_socket", autospec=True, side_effect=close):
             try:
                 server._start_event_listener()
                 second_status = wait_for_status("second")

@@ -38,8 +38,7 @@ class StreamManagerShutdownTests(TestCase):
         self.enterContext(patch.object(ProxyServer, 'get_instance', return_value=self.server))
         self.enterContext(patch.object(self.manager, '_monitor_health'))
         self.enterContext(patch.object(self.manager, '_ensure_owner_or_stop', return_value=True))
-        self.enterContext(patch.object(self.manager, '_close_socket'))
-        self.cleanup = self.enterContext(patch.object(self.manager, '_close_all_connections'))
+        self.cleanup = self.enterContext(patch.object(self.manager, '_close_socket'))
         self.enterContext(patch.object(self.manager, '_try_next_stream_with_cooldown', return_value=False))
         self.enterContext(patch('apps.proxy.live_proxy.input.manager.close_old_connections'))
         self.db_connection = self.enterContext(patch('apps.proxy.live_proxy.input.manager.connection'))
@@ -52,7 +51,7 @@ class StreamManagerShutdownTests(TestCase):
     def assert_no_failure_published(self):
         self.redis.hset.assert_not_called()
         self.redis.setex.assert_not_called()
-        self.cleanup.assert_called_once_with()
+        self.cleanup.assert_called_with()
         self.db_connection.close.assert_called_once_with()
         self.assertNotIn(self.manager.channel_id, self.server._live_stream_managers)
 

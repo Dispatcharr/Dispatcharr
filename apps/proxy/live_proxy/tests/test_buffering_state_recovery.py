@@ -275,7 +275,7 @@ class ManualSwitchDuringBufferingTests(TestCase):
     @patch.object(StreamManager, "_update_ffmpeg_stats_in_redis")
     @patch.object(StreamManager, "_try_next_stream")
     @patch.object(StreamManager, "_clear_connection_failure_history")
-    @patch.object(StreamManager, "_close_connection")
+    @patch.object(StreamManager, "_close_socket")
     def test_slow_new_stream_is_not_failed_over_immediately(
         self, _close, _clear, try_next, _stats
     ):
@@ -314,7 +314,7 @@ class ManualSwitchDuringBufferingTests(TestCase):
         )
 
     @patch.object(StreamManager, "_clear_connection_failure_history")
-    @patch.object(StreamManager, "_close_connection")
+    @patch.object(StreamManager, "_close_socket")
     def test_no_failover_is_decided_while_a_switch_is_underway(self, _close, _clear):
         sm = self._buffering_manager(_DictRedis())
         sm.buffering_start_time = 0.0
