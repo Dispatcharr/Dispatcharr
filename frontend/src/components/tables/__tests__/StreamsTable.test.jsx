@@ -54,6 +54,7 @@ vi.mock(
   '../../../utils/tables/StreamsTableUtils.js',
   async (importOriginal) => ({
     addStreamsToChannel: vi.fn().mockResolvedValue(undefined),
+    linkSelectedStreams: vi.fn().mockResolvedValue(undefined),
     appendFetchPageParams: vi.fn(),
     createChannelFromStream: vi.fn().mockResolvedValue(undefined),
     createChannelsFromStreamsAsync: vi
@@ -146,6 +147,7 @@ vi.mock('../CustomTable/useTable', () => ({
 
 // ── Mantine core ───────────────────────────────────────────────────────────────
 vi.mock('@mantine/core', () => ({
+  Alert: ({ children }) => <div role="alert">{children}</div>,
   ActionIcon: ({ children, onClick, disabled, ...rest }) => (
     <button
       data-testid="action-icon"
@@ -1150,7 +1152,7 @@ describe('StreamsTable', () => {
   // ── "Add to Channel" action ────────────────────────────────────────────────
 
   describe('"Add to Channel" action', () => {
-    it('calls addStreamsToChannel with selected streams', async () => {
+    it('passes selected IDs to the cross-page linking command', async () => {
       const stream = makeStream({ id: 5 });
       setupMocks({
         streams: [stream],
@@ -1162,10 +1164,11 @@ describe('StreamsTable', () => {
         screen.getByLabelText('Add selected stream(s) to the target channel')
       );
       await waitFor(() => {
-        expect(StreamsTableUtils.addStreamsToChannel).toHaveBeenCalledWith(
+        expect(StreamsTableUtils.linkSelectedStreams).toHaveBeenCalledWith(
           42,
-          undefined,
-          expect.arrayContaining([expect.objectContaining({ id: 5 })])
+          [5],
+          expect.arrayContaining([expect.objectContaining({ id: 5 })]),
+          undefined
         );
       });
     });

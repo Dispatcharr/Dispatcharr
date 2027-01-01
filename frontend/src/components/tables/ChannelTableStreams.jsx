@@ -10,6 +10,8 @@ import { buildLiveStreamUrl } from '../../utils/components/FloatingVideoUtils.js
 import {
   ChevronDown,
   ChevronRight,
+  ArrowUp,
+  ArrowDown,
   Eye,
   GripHorizontal,
   SquareMinus,
@@ -23,6 +25,7 @@ import {
   Collapse,
   Flex,
   Group,
+  Stack,
   Text,
   Tooltip,
   useMantineTheme,
@@ -33,6 +36,8 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import './table.css';
+import useContainerWidth from '../../hooks/useContainerWidth';
+import { useMediaQuery } from '@mantine/hooks';
 import useChannelsTableStore from '../../store/channelsTable';
 import usePlaylistsStore from '../../store/playlists';
 import useVideoStore from '../../store/useVideoStore';
@@ -52,6 +57,7 @@ import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
 import {
   arrayMove,
   SortableContext,
+  sortableKeyboardCoordinates,
   useSortable,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
@@ -157,7 +163,9 @@ const DraggableRow = React.memo(
     );
   },
   (prev, next) =>
-    prev.row.original === next.row.original && prev.index === next.index
+    prev.row.original === next.row.original &&
+    prev.index === next.index &&
+    prev.mobile === next.mobile
 );
 
 // Stats category display component
@@ -450,6 +458,11 @@ const StreamInfoCell = React.memo(
 // ── Main component ───────────────────────────────────────────────────────────
 
 const ChannelStreams = ({ channel }) => {
+  const [containerRef, width] = useContainerWidth();
+  const mobileViewport = useMediaQuery('(max-width: 1050px)', undefined, {
+    getInitialValueInEffect: false,
+  });
+  const mobile = mobileViewport && width < 600;
   const theme = useMantineTheme();
 
   const channelStreams = useChannelsTableStore(
@@ -559,6 +572,27 @@ const ChannelStreams = ({ channel }) => {
       newStreamList.map((s) => s.id)
     );
   }, []);
+  const moveStreamPriority = useCallback(
+    (streamId, direction) => {
+      if (authUser.user_level !== USER_LEVELS.ADMIN) return;
+      const current = dataRef.current;
+      const index = current.findIndex((stream) => stream.id === streamId);
+      if (
+        index < 0 ||
+        index + direction < 0 ||
+        index + direction >= current.length
+      )
+        return;
+      const next = arrayMove(current, index, index + direction);
+      dataRef.current = next;
+      setData(next);
+      reorderChannelStreams(
+        channelRef.current.id,
+        next.map((stream) => stream.id)
+      );
+    },
+    [authUser.user_level]
+  );
 
   // M3U account map for quick lookup
   const m3uAccountsMap = useMemo(() => {
@@ -593,7 +627,38 @@ const ChannelStreams = ({ channel }) => {
       {
         id: 'drag-handle',
         header: 'Move',
-        cell: ({ row }) => <RowDragHandleCell rowId={row.id} />,
+        cell: ({ row }) =>
+          mobile ? (
+            <Stack gap={0}>
+              <ActionIcon
+                aria-label={`Increase priority of ${row.original.name}`}
+                className="reorder-action"
+                variant="transparent"
+                size={28}
+                disabled={
+                  authUser.user_level !== USER_LEVELS.ADMIN || row.index === 0
+                }
+                onClick={() => moveStreamPriority(row.original.id, -1)}
+              >
+                <ArrowUp size={14} />
+              </ActionIcon>
+              <ActionIcon
+                aria-label={`Decrease priority of ${row.original.name}`}
+                className="reorder-action"
+                variant="transparent"
+                size={28}
+                disabled={
+                  authUser.user_level !== USER_LEVELS.ADMIN ||
+                  row.index === dataRef.current.length - 1
+                }
+                onClick={() => moveStreamPriority(row.original.id, 1)}
+              >
+                <ArrowDown size={14} />
+              </ActionIcon>
+            </Stack>
+          ) : (
+            <RowDragHandleCell rowId={row.id} />
+          ),
         size: 30,
       },
       {
@@ -618,17 +683,49 @@ const ChannelStreams = ({ channel }) => {
       {
         id: 'actions',
         header: '',
-        size: 30,
+        size: mobile ? 28 : 84,
         cell: ({ row }) => (
-          <Center>
-            <ActionIcon variant="transparent" size="xs">
-              <SquareMinus
-                color={theme.tailwind.red[6]}
-                onClick={() => removeStream(row.original)}
-                disabled={authUser.user_level != USER_LEVELS.ADMIN}
-              />
+          <Group gap={0} wrap="nowrap">
+            {!mobile && (
+              <ActionIcon
+                aria-label={`Increase priority of ${row.original.name}`}
+                className="reorder-action"
+                variant="transparent"
+                size={28}
+                disabled={
+                  authUser.user_level !== USER_LEVELS.ADMIN || row.index === 0
+                }
+                onClick={() => moveStreamPriority(row.original.id, -1)}
+              >
+                <ArrowUp size={14} />
+              </ActionIcon>
+            )}
+            {!mobile && (
+              <ActionIcon
+                aria-label={`Decrease priority of ${row.original.name}`}
+                className="reorder-action"
+                variant="transparent"
+                size={28}
+                disabled={
+                  authUser.user_level !== USER_LEVELS.ADMIN ||
+                  row.index === dataRef.current.length - 1
+                }
+                onClick={() => moveStreamPriority(row.original.id, 1)}
+              >
+                <ArrowDown size={14} />
+              </ActionIcon>
+            )}
+            <ActionIcon
+              aria-label={`Unlink ${row.original.name}`}
+              variant="transparent"
+              size={28}
+              color={theme.tailwind.red[6]}
+              onClick={() => removeStream(row.original)}
+              disabled={authUser.user_level !== USER_LEVELS.ADMIN}
+            >
+              <SquareMinus size={14} />
             </ActionIcon>
-          </Center>
+          </Group>
         ),
       },
     ],
@@ -638,6 +735,9 @@ const ChannelStreams = ({ channel }) => {
       authUser.user_level,
       toggleAdvancedStats,
       handleWatchStream,
+      moveStreamPriority,
+      removeStream,
+      mobile,
     ]
   );
 
@@ -681,14 +781,17 @@ const ChannelStreams = ({ channel }) => {
 
   const sensors = useSensors(
     useSensor(MouseSensor, {}),
-    useSensor(TouchSensor, {}),
-    useSensor(KeyboardSensor, {})
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 250, tolerance: 8 },
+    }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
 
   const rows = table.getRowModel().rows;
 
   return (
     <Box
+      ref={containerRef}
       className="channel-streams-container"
       style={{ width: '100%', padding: 10, backgroundColor: '#163632' }}
     >
@@ -738,7 +841,12 @@ const ChannelStreams = ({ channel }) => {
               )}
               {rows.length > 0 &&
                 rows.map((row, index) => (
-                  <DraggableRow key={row.id} row={row} index={index} />
+                  <DraggableRow
+                    key={row.id}
+                    row={row}
+                    index={index}
+                    mobile={mobile}
+                  />
                 ))}
             </SortableContext>
           </Box>

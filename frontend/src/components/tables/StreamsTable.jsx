@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import {
   ActionIcon,
+  Alert,
   Box,
   Button,
   Card,
@@ -53,7 +54,6 @@ import {
   TextInput,
   Title,
   Tooltip,
-  UnstyledButton,
   useMantineTheme,
 } from '@mantine/core';
 import { useNavigate } from 'react-router-dom';
@@ -64,6 +64,8 @@ import useWarningsStore from '../../store/warnings';
 import { CustomTable } from './CustomTable';
 import { useTable } from './CustomTable/useTable';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
+import useContainerWidth from '../../hooks/useContainerWidth';
+import { useMediaQuery } from '@mantine/hooks';
 import ConfirmationDialog from '../ConfirmationDialog';
 import CreateChannelModal from '../modals/CreateChannelModal';
 import useStreamsTableStore from '../../store/streamsTable';
@@ -71,7 +73,7 @@ import { showNotification } from '../../utils/notificationUtils.js';
 import { requeryChannels } from '../../utils/forms/ChannelUtils.js';
 import API from '../../api.js';
 import {
-  addStreamsToChannel,
+  linkSelectedStreams,
   appendFetchPageParams,
   createChannelFromStream,
   createChannelsFromStreamsAsync,
@@ -107,24 +109,41 @@ export const StreamRowActions = ({
   handleDeleteStream,
   handleWatchStream,
   handleCreateChannelFromStream,
-  table,
+  narrow = false,
 }) => {
   const [menuOpened, setMenuOpened] = useState(false);
-  const tableSize = table?.tableSize ?? 'default';
-  const expandedChannelId = useChannelsTableStore((s) => s.expandedChannelId);
-  const selectedChannelIds = useChannelsTableStore((s) => s.selectedChannelIds);
-  const targetChannelId =
-    expandedChannelId ||
-    (selectedChannelIds.length === 1 ? selectedChannelIds[0] : null);
+  const [linking, setLinking] = useState(false);
+  const targetChannelId = useChannelsTableStore(
+    (state) =>
+      state.expandedChannelId ||
+      (state.selectedChannelIds.length === 1
+        ? state.selectedChannelIds[0]
+        : null)
+  );
   const channelSelectionStreams = useChannelsTableStore(
     (state) =>
       state.channels.find((chan) => chan.id === targetChannelId)?.streams
   );
 
   const addStreamToChannel = async () => {
-    await addStreamsToChannel(targetChannelId, channelSelectionStreams, [
-      row.original,
-    ]);
+    if (linking) return;
+    setLinking(true);
+    try {
+      await linkSelectedStreams(
+        targetChannelId,
+        [row.original.id],
+        [row.original],
+        channelSelectionStreams
+      );
+    } catch (error) {
+      showNotification({
+        title: 'Streams not linked',
+        message: error.message,
+        color: 'red',
+      });
+    } finally {
+      setLinking(false);
+    }
   };
 
   const onEdit = useCallback(() => {
@@ -147,64 +166,90 @@ export const StreamRowActions = ({
     handleWatchStream(row.original.stream_hash, row.original.name);
   }, [row.original, handleWatchStream]); // Add proper dependencies to ensure correct stream
 
-  const iconSize =
-    tableSize == 'default' ? 'sm' : tableSize == 'compact' ? 'xs' : 'md';
+  const iconSize = 28;
 
   return (
     <>
-      <Tooltip label="Add to Channel" openDelay={500}>
-        <span>
-          <ActionIcon
-            aria-label="Add to Channel"
-            size={iconSize}
-            color={theme.tailwind.blue[6]}
-            variant="transparent"
-            onClick={addStreamToChannel}
-            style={{ background: 'none' }}
-            disabled={
-              !targetChannelId ||
-              (channelSelectionStreams &&
-                channelSelectionStreams
-                  .map((s) => s.id)
-                  .includes(row.original.id))
-            }
-          >
-            <ListPlus size="18" fontSize="small" />
-          </ActionIcon>
-        </span>
-      </Tooltip>
+      {!narrow && (
+        <Tooltip label="Add to Channel" openDelay={500}>
+          <span>
+            <ActionIcon
+              aria-label="Add to Channel"
+              size={iconSize}
+              color={theme.tailwind.blue[6]}
+              variant="transparent"
+              onClick={addStreamToChannel}
+              style={{ background: 'none' }}
+              disabled={
+                linking ||
+                !targetChannelId ||
+                (channelSelectionStreams &&
+                  channelSelectionStreams
+                    .map((s) => s.id)
+                    .includes(row.original.id))
+              }
+            >
+              <ListPlus size={16} />
+            </ActionIcon>
+          </span>
+        </Tooltip>
+      )}
 
-      <Tooltip label="Create New Channel" openDelay={500}>
-        <span>
-          <ActionIcon
-            aria-label="Create New Channel"
-            size={iconSize}
-            color={theme.tailwind.green[5]}
-            variant="transparent"
-            onClick={() => handleCreateChannelFromStream(row.original)}
-          >
-            <SquarePlus size="18" fontSize="small" />
-          </ActionIcon>
-        </span>
-      </Tooltip>
+      {!narrow && (
+        <Tooltip label="Create New Channel" openDelay={500}>
+          <span>
+            <ActionIcon
+              aria-label="Create New Channel"
+              size={iconSize}
+              color={theme.tailwind.green[5]}
+              variant="transparent"
+              onClick={() => handleCreateChannelFromStream(row.original)}
+            >
+              <SquarePlus size={16} />
+            </ActionIcon>
+          </span>
+        </Tooltip>
+      )}
 
       {menuOpened ? (
         <Menu opened onChange={setMenuOpened}>
           <MenuTarget>
-            <ActionIcon variant="transparent" size={iconSize}>
+            <ActionIcon
+              aria-label="More stream actions"
+              variant="transparent"
+              size={iconSize}
+            >
               <EllipsisVertical size="18" />
             </ActionIcon>
           </MenuTarget>
 
           <MenuDropdown>
-            <MenuItem leftSection={<Copy size="14" />}>
-              <UnstyledButton
-                variant="unstyled"
-                size="xs"
-                onClick={() => copyToClipboard(row.original.url)}
-              >
-                <Text size="xs">Copy URL</Text>
-              </UnstyledButton>
+            {narrow && (
+              <>
+                <MenuItem
+                  onClick={addStreamToChannel}
+                  disabled={
+                    linking ||
+                    !targetChannelId ||
+                    channelSelectionStreams?.some(
+                      (stream) => stream.id === row.original.id
+                    )
+                  }
+                >
+                  Add to Channel
+                </MenuItem>
+                <MenuItem
+                  onClick={() => handleCreateChannelFromStream(row.original)}
+                >
+                  Create New Channel
+                </MenuItem>
+              </>
+            )}
+            <MenuItem
+              leftSection={<Copy size="14" />}
+              onClick={() => copyToClipboard(row.original.url)}
+            >
+              <Text size="xs">Copy URL</Text>
             </MenuItem>
             <MenuItem onClick={onEdit} disabled={!row.original.is_custom}>
               <Text size="xs">Edit</Text>
@@ -232,6 +277,17 @@ export const StreamRowActions = ({
 };
 
 const StreamsTable = ({ onReady }) => {
+  const [paneRef, paneWidth] = useContainerWidth();
+  const compactActions = paneWidth < 650;
+  const mobileViewport = useMediaQuery('(max-width: 1050px)', undefined, {
+    getInitialValueInEffect: false,
+  });
+  const mobileRows = mobileViewport && paneWidth < 600;
+  const [headerPinned, setHeaderPinned] = useBrowserStorage(
+    'channels-streams-header-pinned',
+    true,
+    { sync: true }
+  );
   const theme = useMantineTheme();
   const hasSignaledReady = useRef(false);
   const hasFetchedOnce = useRef(false);
@@ -245,11 +301,14 @@ const StreamsTable = ({ onReady }) => {
   const [stream, setStream] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [groupOptions, setGroupOptions] = useState([]);
+  const [filtersOpened, setFiltersOpened] = useState(false);
+  const [linking, setLinking] = useState(false);
   const [m3uOptions, setM3uOptions] = useState([]);
   const [hasStreams, setHasStreams] = useState(null);
 
   const [paginationString, setPaginationString] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  const [queryError, setQueryError] = useState(false);
   const fetchVersionRef = useRef(0); // Track fetch version to prevent stale updates
   const lastFetchParamsRef = useRef(null); // Track last fetch params to prevent duplicate requests
   const fetchInProgressRef = useRef(false); // Track if a fetch is currently in progress
@@ -305,7 +364,8 @@ const StreamsTable = ({ onReady }) => {
     if (!scrollContainer) return;
 
     const updateOverflow = () => {
-      const overflow = scrollContainer.scrollWidth - scrollContainer.clientWidth;
+      const overflow =
+        scrollContainer.scrollWidth - scrollContainer.clientWidth;
       scrollContainer.style.overflowX = overflow > 1 ? 'auto' : 'hidden';
     };
 
@@ -419,16 +479,24 @@ const StreamsTable = ({ onReady }) => {
   const fetchChannelGroups = useChannelsStore((s) => s.fetchChannelGroups);
   const channelGroups = useChannelsStore((s) => s.channelGroups);
 
-  const expandedChannelId = useChannelsTableStore((s) => s.expandedChannelId);
-  const selectedChannelIds = useChannelsTableStore((s) => s.selectedChannelIds);
-  const targetChannelId =
-    expandedChannelId ||
-    (selectedChannelIds.length === 1 ? selectedChannelIds[0] : null);
+  const targetChannelId = useChannelsTableStore(
+    (state) =>
+      state.expandedChannelId ||
+      (state.selectedChannelIds.length === 1
+        ? state.selectedChannelIds[0]
+        : null)
+  );
   const channelSelectionStreams = useChannelsTableStore(
     (state) =>
       state.channels.find((chan) => chan.id === targetChannelId)?.streams
   );
   const channelProfiles = useChannelsStore((s) => s.profiles);
+  const targetChannelName = useChannelsTableStore((state) => {
+    const target = state.channels.find(
+      (channel) => channel.id === targetChannelId
+    );
+    return target?.effective_name ?? target?.name;
+  });
   const selectedProfileId = useChannelsStore((s) => s.selectedProfileId);
   const env_mode = useSettingsStore((s) => s.environment.env_mode);
   const showVideo = useVideoStore((s) => s.showVideo);
@@ -438,19 +506,26 @@ const StreamsTable = ({ onReady }) => {
   const pageCount = useStreamsTableStore((s) => s.pageCount);
   const totalCount = useStreamsTableStore((s) => s.totalCount);
   const previousTotalCount = useRef(totalCount);
+  const rowPresentationKey = useMemo(
+    () => ({}),
+    [
+      targetChannelId,
+      channelSelectionStreams,
+      compactActions,
+      channelGroups,
+      playlists,
+    ]
+  );
   const allRowIds = useStreamsTableStore((s) => s.allQueryIds);
   const setAllRowIds = useStreamsTableStore((s) => s.setAllQueryIds);
   const pagination = useStreamsTableStore((s) => s.pagination);
   const setPagination = useStreamsTableStore((s) => s.setPagination);
   const sorting = useStreamsTableStore((s) => s.sorting);
   const setSorting = useStreamsTableStore((s) => s.setSorting);
-  const resetColumnSizing = useCallback(
-    () => {
-      setColumnSizing({ ...defaultStreamColumnSizing });
-      setSorting([{ id: 'name', desc: false }]);
-    },
-    [setColumnSizing, setSorting]
-  );
+  const resetColumnSizing = useCallback(() => {
+    setColumnSizing({ ...defaultStreamColumnSizing });
+    setSorting([{ id: 'name', desc: false }]);
+  }, [setColumnSizing, setSorting]);
   const selectedStreamIds = useStreamsTableStore((s) => s.selectedStreamIds);
   const setSelectedStreamIds = useStreamsTableStore(
     (s) => s.setSelectedStreamIds
@@ -472,8 +547,8 @@ const StreamsTable = ({ onReady }) => {
     () => [
       {
         id: 'actions',
-        size: columnSizing.actions || 75,
-        minSize: 65,
+        size: compactActions ? 32 : 84,
+        minSize: 0,
         enableResizing: false,
       },
       {
@@ -642,7 +717,7 @@ const StreamsTable = ({ onReady }) => {
     ],
     // Column sizing is managed by TanStack after initialization.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [channelGroups, playlists, lastResizableColumnId]
+    [channelGroups, playlists, lastResizableColumnId, compactActions]
   );
 
   /**
@@ -721,6 +796,7 @@ const StreamsTable = ({ onReady }) => {
       if (showLoader) {
         setIsLoading(true);
       }
+      setQueryError(false);
 
       try {
         const result = await queryStreamsTable(params);
@@ -730,6 +806,7 @@ const StreamsTable = ({ onReady }) => {
         if (currentFetchVersion !== fetchVersionRef.current) {
           return;
         }
+        if (!Array.isArray(result?.results)) setQueryError(true);
 
         if (result?.count > 0) {
           streamsExistRef.current = true;
@@ -747,6 +824,7 @@ const StreamsTable = ({ onReady }) => {
           return;
         }
         console.error('Error fetching data:', error);
+        setQueryError(true);
       }
 
       if (currentFetchVersion !== fetchVersionRef.current) {
@@ -852,6 +930,7 @@ const StreamsTable = ({ onReady }) => {
 
       // Clear selection since the task has started
       setSelectedStreamIds([]);
+      table.setSelectedTableIds([]);
 
       // Note: This is a background task, so the update happens on WebSocket completion
     } catch (error) {
@@ -1048,14 +1127,24 @@ const StreamsTable = ({ onReady }) => {
   };
 
   const handleAddStreamsToChannel = async () => {
-    // Look up full stream objects from the current page data
-    const selectedIdSet = new Set(selectedStreamIds);
-    const newStreams = data.filter((s) => selectedIdSet.has(s.id));
-    await addStreamsToChannel(
-      targetChannelId,
-      channelSelectionStreams,
-      newStreams
-    );
+    if (linking) return;
+    setLinking(true);
+    try {
+      await linkSelectedStreams(
+        targetChannelId,
+        selectedStreamIds,
+        data,
+        channelSelectionStreams
+      );
+    } catch (error) {
+      showNotification({
+        title: 'Streams not linked',
+        message: error.message,
+        color: 'red',
+      });
+    } finally {
+      setLinking(false);
+    }
   };
 
   const onRowSelectionChange = (updatedIds) => {
@@ -1142,14 +1231,21 @@ const StreamsTable = ({ onReady }) => {
               leftSection={<Search size={14} opacity={0.5} />}
               style={{ flex: 1, minWidth: 0 }}
               rightSectionPointerEvents="auto"
-              rightSection={React.createElement(sortingIcon, {
-                onClick: (e) => {
-                  e.stopPropagation();
-                  onSortingChange('name');
-                },
-                size: 14,
-                style: { cursor: 'pointer' },
-              })}
+              rightSectionWidth={32}
+              rightSection={
+                <ActionIcon
+                  className="workspace-sort-control"
+                  variant="transparent"
+                  size={28}
+                  aria-label="Sort streams by name"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSortingChange('name');
+                  }}
+                >
+                  {React.createElement(sortingIcon, { size: 14 })}
+                </ActionIcon>
+              }
             />
           </Flex>
         );
@@ -1161,13 +1257,14 @@ const StreamsTable = ({ onReady }) => {
         return (
           <MultiSelect
             placeholder="Group"
+            comboboxProps={{ withinPortal: !header.inPopover }}
             searchable
             size="xs"
             nothingFoundMessage="No options"
             onClick={handleSelectClick}
             onChange={handleGroupChange}
             value={selectedGroups}
-            data={groupOptions}
+            data={[...new Set([...groupOptions, ...selectedGroups])]}
             variant="unstyled"
             className="table-input-header custom-multiselect"
             clearable
@@ -1193,6 +1290,7 @@ const StreamsTable = ({ onReady }) => {
           <Flex align="center" style={{ width: '100%', flex: 1 }}>
             <MultiSelect
               placeholder="M3U"
+              comboboxProps={{ withinPortal: !header.inPopover }}
               searchable
               clearable
               size="xs"
@@ -1200,7 +1298,20 @@ const StreamsTable = ({ onReady }) => {
               onClick={handleSelectClick}
               onChange={handleM3UChange}
               value={selectedM3Us}
-              data={m3uOptions}
+              data={[
+                ...m3uOptions,
+                ...selectedM3Us
+                  .filter(
+                    (id) => !m3uOptions.some((option) => option.value === id)
+                  )
+                  .map((value) => ({
+                    value,
+                    label:
+                      playlists.find(
+                        (playlist) => String(playlist.id) === value
+                      )?.name ?? `Provider ${value}`,
+                  })),
+              ]}
               variant="unstyled"
               className="table-input-header custom-multiselect"
               style={{ flex: 1, minWidth: 0 }}
@@ -1271,27 +1382,27 @@ const StreamsTable = ({ onReady }) => {
     }
   };
 
-  const renderBodyCell = useCallback(
-    ({ cell, row }) => {
-      switch (cell.column.id) {
-        case 'actions':
-          return (
-            <StreamRowActions
-              key={row.original.id}
-              theme={theme}
-              row={row}
-              editStream={editStream}
-              handleDeleteStream={handleDeleteStream}
-              handleWatchStream={handleWatchStream}
-              handleCreateChannelFromStream={handleCreateChannelFromStream}
-            />
-          );
-      }
-    },
-    [theme, editStream, handleDeleteStream, handleWatchStream]
-  );
+  const renderBodyCell = ({ cell, row }) => {
+    switch (cell.column.id) {
+      case 'actions':
+        return (
+          <StreamRowActions
+            key={row.original.id}
+            theme={theme}
+            row={row}
+            editStream={editStream}
+            handleDeleteStream={handleDeleteStream}
+            handleWatchStream={handleWatchStream}
+            handleCreateChannelFromStream={handleCreateChannelFromStream}
+            narrow={compactActions}
+          />
+        );
+    }
+  };
 
   const table = useTable({
+    headerPinned,
+    setHeaderPinned,
     columns,
     data,
     allRowIds,
@@ -1302,6 +1413,37 @@ const StreamsTable = ({ onReady }) => {
     setColumnSizing,
     pairedColumnSizing,
     tableId: 'streams-table',
+    className: `workspace-table ${mobileRows ? 'workspace-mobile-table' : ''}`,
+    accessibleLabel: 'Streams',
+    activateRowOnClick: true,
+    expandedRowRenderer: ({ row }) => (
+      <Box p="sm" className="workspace-stream-details">
+        <Text size="sm" style={{ overflowWrap: 'anywhere' }}>
+          {row.original.name}
+        </Text>
+        <Text size="xs" style={{ overflowWrap: 'anywhere' }}>
+          URL: {row.original.url}
+        </Text>
+        <Text size="xs">TVG-ID: {row.original.tvg_id || 'None'}</Text>
+        <Text size="xs">
+          Group: {channelGroups[row.original.channel_group]?.name || 'None'}
+        </Text>
+        <Text size="xs">
+          M3U:{' '}
+          {playlists.find(
+            (playlist) => playlist.id === row.original.m3u_account
+          )?.name || 'None'}
+        </Text>
+        <Text size="xs" style={{ whiteSpace: 'pre-wrap' }}>
+          {row.original.stream_stats
+            ? getStatsTooltip(row.original.stream_stats).tooltipContent
+            : 'No stream statistics available'}
+        </Text>
+      </Box>
+    ),
+    rowStateKey: rowPresentationKey,
+    isRowUnavailable: (stream) =>
+      channelSelectionStreams?.some((linked) => linked.id === stream.id),
     onResetColumnSizing: resetColumnSizing,
     fillHeight: true,
     onColumnVisibilityChange: setColumnVisibility,
@@ -1313,7 +1455,9 @@ const StreamsTable = ({ onReady }) => {
     state: {
       pagination,
       sorting,
-      columnVisibility,
+      columnVisibility: mobileRows
+        ? { ...columnVisibility, name: true, group: true, m3u: true }
+        : columnVisibility,
     },
     headerCellRenderFns: {
       name: renderHeaderCell,
@@ -1486,69 +1630,48 @@ const StreamsTable = ({ onReady }) => {
     setPaginationString(`${startItem} to ${endItem} of ${totalCount}`);
   }, [pagination.pageIndex, pagination.pageSize, totalCount]);
 
-  // Clear dependent filters if selected values are no longer in filtered options
-  useEffect(() => {
-    // Clear group filter if the selected groups are no longer available
-    if (filters.channel_group) {
-      const selectedGroups = filters.channel_group.split(',').filter(Boolean);
-      const stillValid = selectedGroups.filter((group) =>
-        groupOptions.includes(group)
-      );
-
-      if (stillValid.length !== selectedGroups.length) {
-        setFilters((prev) => ({
-          ...prev,
-          channel_group: stillValid.join(','),
-        }));
-      }
-    }
-
-    // Clear M3U filter if the selected M3Us are no longer available
-    if (filters.m3u_account) {
-      const selectedIds = filters.m3u_account.split(',').filter(Boolean);
-      const availableIds = m3uOptions.map((opt) => opt.value);
-      const stillValid = selectedIds.filter((id) => availableIds.includes(id));
-
-      if (stillValid.length !== selectedIds.length) {
-        setFilters((prev) => ({
-          ...prev,
-          m3u_account: stillValid.join(','),
-        }));
-      }
-    }
-  }, [
-    groupOptions,
-    m3uOptions,
-    filters.channel_group,
-    filters.m3u_account,
-    setFilters,
-  ]);
+  // Filter-options describe matches, not validity. Keep an intentional zero-
+  // result selection until the user changes it or explicitly clears filters.
 
   return (
-    <>
+    <Box ref={paneRef} className="workspace-table-content">
       <Flex
+        className="workspace-table-title"
         style={{ display: 'flex', alignItems: 'center', paddingBottom: 12 }}
         gap={15}
       >
         <Text
           w={88}
-          h={24}
           style={{
             fontFamily: 'Inter, sans-serif',
             fontWeight: 500,
             fontSize: '20px',
-            lineHeight: 1,
+            lineHeight: '24px',
             letterSpacing: '-0.3px',
             marginBottom: 0,
           }}
         >
           Streams
         </Text>
+        <Text
+          className="workspace-target-context"
+          size="xs"
+          truncate
+          style={{ minWidth: 0, flex: 1 }}
+          title={targetChannelName}
+        >
+          {targetChannelId
+            ? `Link to: ${targetChannelName ?? `Channel ${targetChannelId}`}`
+            : 'Choose a channel to link streams'}
+        </Text>
       </Flex>
 
       <Paper
         style={{
-          height: 'calc(var(--app-content-height, 100vh) - 60px)',
+          height:
+            'calc(var(--app-content-height, 100vh) - var(--workspace-navigation-height, 0px) - 60px)',
+          display: 'flex',
+          flexDirection: 'column',
           backgroundColor: '#27272A',
         }}
       >
@@ -1557,7 +1680,8 @@ const StreamsTable = ({ onReady }) => {
           justify="space-between"
           align="center"
           wrap="nowrap"
-          style={{ padding: 10 }}
+          className="workspace-toolbar"
+          style={{ padding: 6 }}
           gap={6}
         >
           <Flex gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
@@ -1566,6 +1690,8 @@ const StreamsTable = ({ onReady }) => {
               openDelay={500}
             >
               <Button
+                aria-label="Link selected streams"
+                loading={linking}
                 variant={
                   selectedStreamIds.length > 0 && targetChannelId
                     ? 'light'
@@ -1599,6 +1725,7 @@ const StreamsTable = ({ onReady }) => {
               openDelay={500}
             >
               <Button
+                aria-label="Create channels from selected streams"
                 variant="default"
                 size="xs"
                 onClick={createChannelsFromSelection}
@@ -1611,16 +1738,62 @@ const StreamsTable = ({ onReady }) => {
           </Flex>
 
           <Flex gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
-            <Menu shadow="md" width={200}>
+            <Menu
+              shadow="md"
+              width={280}
+              opened={filtersOpened}
+              onChange={setFiltersOpened}
+              closeOnItemClick={false}
+            >
               <MenuTarget>
                 <Tooltip label="Filters" openDelay={500}>
-                  <Button size="xs" variant="default">
+                  <Button
+                    aria-label="Stream filters"
+                    size="xs"
+                    variant="default"
+                    p={5}
+                  >
                     <Filter size={18} />
                   </Button>
                 </Tooltip>
               </MenuTarget>
 
               <MenuDropdown>
+                {filtersOpened && (
+                  <Box p="xs">
+                    <Stack gap="xs">
+                      {columnVisibility.name === false &&
+                        renderHeaderCell({ id: 'name' })}
+                      {(mobileRows || columnVisibility.group === false) &&
+                        renderHeaderCell({ id: 'group', inPopover: true })}
+                      {(mobileRows || columnVisibility.m3u === false) &&
+                        renderHeaderCell({ id: 'm3u', inPopover: true })}
+                      {columnVisibility.tvg_id === false &&
+                        renderHeaderCell({ id: 'tvg_id' })}
+                      <NativeSelect
+                        aria-label="Sort streams"
+                        value={`${sorting[0]?.id ?? 'name'}:${sorting[0]?.desc ? 'desc' : 'asc'}`}
+                        onChange={(e) => {
+                          const [id, direction] =
+                            e.currentTarget.value.split(':');
+                          setSorting([{ id, desc: direction === 'desc' }]);
+                        }}
+                        data={['name', 'group', 'm3u', 'tvg_id'].flatMap(
+                          (id) => [
+                            { value: `${id}:asc`, label: `${id} ascending` },
+                            { value: `${id}:desc`, label: `${id} descending` },
+                          ]
+                        )}
+                      />
+                      <Button
+                        variant="default"
+                        onClick={() => setFilters(DEFAULT_STREAMS_FILTERS)}
+                      >
+                        Clear filters
+                      </Button>
+                    </Stack>
+                  </Box>
+                )}
                 <MenuItem
                   onClick={toggleUnassignedOnly}
                   leftSection={
@@ -1662,6 +1835,7 @@ const StreamsTable = ({ onReady }) => {
 
             <Tooltip label="Create a new custom stream" openDelay={500}>
               <Button
+                aria-label="Create custom stream"
                 variant="light"
                 size="xs"
                 onClick={() => editStream()}
@@ -1679,6 +1853,7 @@ const StreamsTable = ({ onReady }) => {
 
             <Tooltip label="Delete selected stream(s)" openDelay={500}>
               <Button
+                aria-label="Delete selected streams"
                 variant="default"
                 size="xs"
                 onClick={handleDeleteStreams}
@@ -1692,81 +1867,107 @@ const StreamsTable = ({ onReady }) => {
             <Menu shadow="md" width={200}>
               <MenuTarget>
                 <Tooltip label="Table Settings" openDelay={500}>
-                  <ActionIcon variant="default" size={30}>
+                  <ActionIcon
+                    aria-label="Stream table settings"
+                    variant="default"
+                    size={30}
+                  >
                     <EllipsisVertical size={18} />
                   </ActionIcon>
                 </Tooltip>
               </MenuTarget>
 
               <MenuDropdown>
-                <MenuLabel>Toggle Columns</MenuLabel>
-                <MenuItem
-                  onClick={() => toggleColumnVisibility('name')}
-                  leftSection={
-                    columnVisibility.name !== false ? (
-                      <Eye size={18} />
-                    ) : (
-                      <EyeOff size={18} />
-                    )
-                  }
-                >
-                  <Text size="xs">Name</Text>
-                </MenuItem>
-                <MenuItem
-                  onClick={() => toggleColumnVisibility('group')}
-                  leftSection={
-                    columnVisibility.group !== false ? (
-                      <Eye size={18} />
-                    ) : (
-                      <EyeOff size={18} />
-                    )
-                  }
-                >
-                  <Text size="xs">Group</Text>
-                </MenuItem>
-                <MenuItem
-                  onClick={() => toggleColumnVisibility('m3u')}
-                  leftSection={
-                    columnVisibility.m3u !== false ? (
-                      <Eye size={18} />
-                    ) : (
-                      <EyeOff size={18} />
-                    )
-                  }
-                >
-                  <Text size="xs">M3U</Text>
-                </MenuItem>
-                <MenuItem
-                  onClick={() => toggleColumnVisibility('tvg_id')}
-                  leftSection={
-                    columnVisibility.tvg_id !== false ? (
-                      <Eye size={18} />
-                    ) : (
-                      <EyeOff size={18} />
-                    )
-                  }
-                >
-                  <Text size="xs">TVG-ID</Text>
-                </MenuItem>
-                <MenuItem
-                  onClick={() => toggleColumnVisibility('stats')}
-                  leftSection={
-                    columnVisibility.stats !== false ? (
-                      <Eye size={18} />
-                    ) : (
-                      <EyeOff size={18} />
-                    )
-                  }
-                >
-                  <Text size="xs">Stats</Text>
-                </MenuItem>
-                <MenuDivider />
-                <MenuItem
-                  onClick={resetColumnVisibility}
-                  leftSection={<RotateCcw size={18} />}
-                >
-                  <Text size="xs">Reset to Default</Text>
-                </MenuItem>
+                {!mobileRows && (
+                  <>
+                    <MenuLabel>Toggle Columns</MenuLabel>
+                    <MenuItem
+                      onClick={() => toggleColumnVisibility('name')}
+                      leftSection={
+                        columnVisibility.name !== false ? (
+                          <Eye size={18} />
+                        ) : (
+                          <EyeOff size={18} />
+                        )
+                      }
+                    >
+                      <Text size="xs">Name</Text>
+                    </MenuItem>
+                    <MenuItem
+                      onClick={() => toggleColumnVisibility('group')}
+                      leftSection={
+                        columnVisibility.group !== false ? (
+                          <Eye size={18} />
+                        ) : (
+                          <EyeOff size={18} />
+                        )
+                      }
+                    >
+                      <Text size="xs">Group</Text>
+                    </MenuItem>
+                    <MenuItem
+                      onClick={() => toggleColumnVisibility('m3u')}
+                      leftSection={
+                        columnVisibility.m3u !== false ? (
+                          <Eye size={18} />
+                        ) : (
+                          <EyeOff size={18} />
+                        )
+                      }
+                    >
+                      <Text size="xs">M3U</Text>
+                    </MenuItem>
+                    <MenuItem
+                      onClick={() => toggleColumnVisibility('tvg_id')}
+                      leftSection={
+                        columnVisibility.tvg_id !== false ? (
+                          <Eye size={18} />
+                        ) : (
+                          <EyeOff size={18} />
+                        )
+                      }
+                    >
+                      <Text size="xs">TVG-ID</Text>
+                    </MenuItem>
+                    <MenuItem
+                      onClick={() => toggleColumnVisibility('stats')}
+                      leftSection={
+                        columnVisibility.stats !== false ? (
+                          <Eye size={18} />
+                        ) : (
+                          <EyeOff size={18} />
+                        )
+                      }
+                    >
+                      <Text size="xs">Stats</Text>
+                    </MenuItem>
+                    <MenuDivider />
+                    <MenuItem
+                      onClick={resetColumnVisibility}
+                      leftSection={<RotateCcw size={18} />}
+                    >
+                      <Text size="xs">Reset to Default</Text>
+                    </MenuItem>
+                    <MenuDivider />
+                    <MenuLabel>Row density</MenuLabel>
+                  </>
+                )}
+                {mobileRows && <MenuLabel>Row density</MenuLabel>}
+                {['compact', 'default', 'large'].map((density) => (
+                  <MenuItem
+                    key={density}
+                    onClick={() => table.setTableSize(density)}
+                    leftSection={
+                      table.tableSize === density ? (
+                        <SquareCheck size={16} />
+                      ) : (
+                        <Square size={16} />
+                      )
+                    }
+                  >
+                    {density[0].toUpperCase() + density.slice(1)} rows
+                  </MenuItem>
+                ))}
               </MenuDropdown>
             </Menu>
           </Flex>
@@ -1838,13 +2039,16 @@ const StreamsTable = ({ onReady }) => {
             style={{
               display: 'flex',
               flexDirection: 'column',
-              height: 'calc(var(--app-content-height, 100vh) - 100px)',
+              flex: 1,
+              minHeight: 0,
             }}
           >
             <Box
               ref={tableScrollRef}
               style={{
                 flex: 1,
+                minHeight: 0,
+                position: 'relative',
                 overflowY: 'hidden',
                 overflowX: 'auto',
                 border: 'solid 1px rgb(68,68,68)',
@@ -1852,18 +2056,48 @@ const StreamsTable = ({ onReady }) => {
               }}
             >
               <LoadingOverlay visible={isLoading} />
+              {queryError && (
+                <Alert
+                  color="red"
+                  className="workspace-query-error"
+                  title="Streams could not be loaded"
+                >
+                  Existing rows and selection are unchanged.
+                  <Button
+                    size="xs"
+                    variant="default"
+                    onClick={() => fetchPageData()}
+                  >
+                    Retry streams
+                  </Button>
+                </Alert>
+              )}
+              {!isLoading && !queryError && data.length === 0 && (
+                <Box role="status" className="workspace-empty">
+                  <Text size="sm">No streams match the current filters.</Text>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    onClick={() => setFilters(DEFAULT_STREAMS_FILTERS)}
+                  >
+                    Clear stream filters
+                  </Button>
+                </Box>
+              )}
               <CustomTable table={table} />
             </Box>
 
             <Box
               style={{
                 position: 'sticky',
+                flexShrink: 0,
                 bottom: 0,
                 zIndex: 3,
                 backgroundColor: '#27272A',
               }}
             >
               <Group
+                className="workspace-pagination"
                 gap={5}
                 justify="center"
                 style={{
@@ -1873,6 +2107,7 @@ const StreamsTable = ({ onReady }) => {
               >
                 <Text size="xs">Page Size</Text>
                 <NativeSelect
+                  aria-label="Streams page size"
                   size="xxs"
                   value={pagination.pageSize}
                   data={['25', '50', '100', '250', '500']}
@@ -1888,6 +2123,15 @@ const StreamsTable = ({ onReady }) => {
                   style={{ paddingRight: 20 }}
                 />
                 <Text size="xs">{paginationString}</Text>
+                <span
+                  className="mantine-visually-hidden"
+                  aria-live="polite"
+                  data-selection-count={selectedStreamIds.length}
+                >
+                  {selectedStreamIds.length > 0
+                    ? `${selectedStreamIds.length} streams selected`
+                    : ''}
+                </span>
               </Group>
             </Box>
           </Box>
@@ -1968,7 +2212,7 @@ This action cannot be undone.`}
         loading={deleting}
         size="md"
       />
-    </>
+    </Box>
   );
 };
 

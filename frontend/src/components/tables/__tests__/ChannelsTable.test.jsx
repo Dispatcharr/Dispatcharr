@@ -12,6 +12,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('@dnd-kit/core', () => ({
   DndContext: ({ children }) => <div>{children}</div>,
   PointerSensor: class PointerSensor {},
+  MouseSensor: class MouseSensor {},
+  TouchSensor: class TouchSensor {},
+  KeyboardSensor: class KeyboardSensor {},
   closestCenter: vi.fn(),
   useSensor: vi.fn(),
   useSensors: vi.fn(() => []),
@@ -20,6 +23,7 @@ vi.mock('@dnd-kit/core', () => ({
 vi.mock('@dnd-kit/sortable', () => ({
   SortableContext: ({ children }) => <div>{children}</div>,
   verticalListSortingStrategy: vi.fn(),
+  sortableKeyboardCoordinates: vi.fn(),
 }));
 
 // ── Store mocks ────────────────────────────────────────────────────────────────
@@ -70,7 +74,7 @@ vi.mock('../../../utils/tables/ChannelsTableUtils.js', () => ({
   getAllChannelIds: vi.fn().mockResolvedValue([1, 2]),
   hdhrUrlBase: 'http://localhost/hdhr',
   m3uUrlBase: 'http://localhost/output/m3u',
-  queryChannels: vi.fn().mockResolvedValue(undefined),
+  queryChannels: vi.fn().mockResolvedValue({ count: 0, results: [] }),
   reorderChannel: vi.fn().mockResolvedValue(undefined),
   updateProfileChannel: vi.fn().mockResolvedValue(undefined),
   updateProfileChannels: vi.fn().mockResolvedValue(undefined),
@@ -246,6 +250,8 @@ vi.mock('@mantine/core', () => ({
     </button>
   ),
   Center: ({ children, style }) => <div style={style}>{children}</div>,
+  Alert: ({ children }) => <div role="alert">{children}</div>,
+  LoadingOverlay: () => null,
   Flex: ({ children, style }) => <div style={style}>{children}</div>,
   Group: ({ children, style }) => <div style={style}>{children}</div>,
   Menu: Object.assign(
@@ -410,6 +416,7 @@ vi.mock('lucide-react', () => ({
   ArrowDownWideNarrow: () => <svg data-testid="icon-arrow-down" />,
   ArrowUpDown: () => <svg data-testid="icon-arrow-up-down" />,
   ArrowUpNarrowWide: () => <svg data-testid="icon-arrow-up" />,
+  ChevronDown: () => <svg data-testid="icon-chevron-down" />,
   CirclePlay: () => <svg data-testid="icon-circle-play" />,
   Copy: () => <svg data-testid="icon-copy" />,
   EllipsisVertical: () => <svg data-testid="icon-ellipsis" />,
@@ -580,7 +587,7 @@ describe('ChannelsTable', () => {
     capturedTableOptions = null;
     vi.mocked(deleteChannel).mockResolvedValue(undefined);
     vi.mocked(deleteChannels).mockResolvedValue(undefined);
-    vi.mocked(queryChannels).mockResolvedValue(undefined);
+    vi.mocked(queryChannels).mockResolvedValue({ count: 0, results: [] });
     vi.mocked(getAllChannelIds).mockResolvedValue([1]);
     vi.mocked(requeryChannels).mockResolvedValue(undefined);
   });
@@ -1097,7 +1104,7 @@ describe('ChannelsTable', () => {
         col.cell({ row: { original: channel }, table: tableInstance })
       );
       fireEvent.click(getByTestId('icon-ellipsis').closest('button'));
-      const menuItems = getAllByTestId('unstyled-button');
+      const menuItems = getAllByTestId('menu-item');
       const copyBtn = menuItems.find((el) =>
         el.textContent.includes('Copy URL')
       );
@@ -1264,9 +1271,7 @@ describe('ChannelsTable', () => {
       setupMocks({ setSorting });
       vi.mocked(useBrowserStorage).mockImplementation((key, defaultValue) => [
         defaultValue,
-        key === 'channels-table-column-sizing'
-          ? setColumnSizing
-          : vi.fn(),
+        key === 'channels-table-column-sizing' ? setColumnSizing : vi.fn(),
       ]);
       render(<ChannelsTable />);
 
@@ -1332,18 +1337,14 @@ describe('ChannelsTable', () => {
       setupMocks({ channels });
       const view = render(<ChannelsTable />);
       // Once from the normal mount fetch, once from the self-heal effect.
-      await waitFor(() =>
-        expect(queryChannels).toHaveBeenCalledTimes(2)
-      );
+      await waitFor(() => expect(queryChannels).toHaveBeenCalledTimes(2));
 
       setupMocks({ channels });
       view.rerender(<ChannelsTable />);
 
       // The regular fetch effect runs again because the test store creates a
       // new pagination object, but the repair effect does not issue another fetch.
-      await waitFor(() =>
-        expect(queryChannels).toHaveBeenCalledTimes(3)
-      );
+      await waitFor(() => expect(queryChannels).toHaveBeenCalledTimes(3));
     });
   });
 
@@ -1380,7 +1381,7 @@ describe('ChannelsTable', () => {
 
       vi.mocked(queryChannels)
         .mockReturnValueOnce(firstQuery)
-        .mockResolvedValue(undefined);
+        .mockResolvedValue({ count: 0, results: [] });
       vi.mocked(getAllChannelIds)
         .mockReturnValueOnce(firstIds)
         .mockResolvedValue([2, 1]);

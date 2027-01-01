@@ -89,6 +89,7 @@ const CreateProfilePopover = React.memo(() => {
     >
       <PopoverTarget>
         <ActionIcon
+          aria-label="Create channel profile"
           variant="transparent"
           color={theme.tailwind.green[5]}
           onClick={setOpen}
@@ -102,6 +103,7 @@ const CreateProfilePopover = React.memo(() => {
         <Stack gap="xs">
           <Group>
             <TextInput
+              aria-label="New channel profile name"
               placeholder="Profile Name"
               value={name}
               onChange={(event) => setName(event.currentTarget.value)}
@@ -109,6 +111,7 @@ const CreateProfilePopover = React.memo(() => {
             />
 
             <ActionIcon
+              aria-label="Save channel profile"
               variant="transparent"
               color={theme.tailwind.green[5]}
               size="sm"
@@ -132,7 +135,6 @@ const CreateProfilePopover = React.memo(() => {
 });
 
 const ChannelTableHeader = ({
-  rows,
   editChannel,
   deleteChannels,
   selectedTableIds,
@@ -149,10 +151,16 @@ const ChannelTableHeader = ({
   setShowOnlyCatchupChannels,
   visibilityFilter,
   setVisibilityFilter,
+  compact = false,
+  mobileRows = false,
+  columnVisibility = { epg: true, channel_group: true, logo: true },
+  setColumnVisibility,
+  renderColumnFilters,
 }) => {
   const theme = useMantineTheme();
 
   const [assignNumbersModalOpen, setAssignNumbersModalOpen] = useState(false);
+  const [filtersOpened, setFiltersOpened] = useState(false);
   const [groupManagerOpen, setGroupManagerOpen] = useState(false);
   const [epgMatchModalOpen, setEpgMatchModalOpen] = useState(false);
   const [addToProfileModalOpen, setAddToProfileModalOpen] = useState(false);
@@ -264,9 +272,14 @@ const ChannelTableHeader = ({
   };
 
   return (
-    <Group justify="space-between">
-      <Group gap={5} style={{ paddingLeft: 10 }}>
+    <Group justify="space-between" wrap="nowrap" className="workspace-toolbar">
+      <Group
+        gap={5}
+        wrap="nowrap"
+        style={{ paddingLeft: 6, flex: 1, minWidth: 0 }}
+      >
         <Select
+          aria-label="Channel profile"
           size="xs"
           allowDeselect={false}
           value={selectedProfileId}
@@ -276,14 +289,14 @@ const ChannelTableHeader = ({
             value: `${profile.id}`,
           }))}
           renderOption={renderModalOption}
-          style={{ minWidth: 190 }}
+          style={{ minWidth: 70, maxWidth: 190, flex: 1 }}
         />
 
         <Tooltip label="Create Profile">
           <CreateProfilePopover />
         </Tooltip>
 
-        {isUnlocked && (
+        {isUnlocked && !compact && (
           <Text
             size="xs"
             c="yellow.5"
@@ -305,18 +318,33 @@ const ChannelTableHeader = ({
         style={{
           display: 'flex',
           justifyContent: 'flex-end',
-          padding: 10,
+          padding: 6,
+          flexShrink: 0,
         }}
       >
         <Flex gap={6}>
-          <Menu shadow="md" width={200}>
+          <Menu
+            shadow="md"
+            width={280}
+            opened={filtersOpened}
+            onChange={setFiltersOpened}
+            closeOnItemClick={false}
+          >
             <MenuTarget>
-              <Button size="xs" variant="default" onClick={() => {}}>
+              <Button
+                aria-label="Channel filters"
+                size="xs"
+                variant="default"
+                p={5}
+              >
                 <Filter size={18} />
               </Button>
             </MenuTarget>
 
             <MenuDropdown>
+              {filtersOpened && renderColumnFilters && (
+                <Box p="xs">{renderColumnFilters()}</Box>
+              )}
               <MenuItem
                 onClick={toggleShowDisabled}
                 leftSection={
@@ -410,53 +438,63 @@ const ChannelTableHeader = ({
             </MenuDropdown>
           </Menu>
 
-          <Tooltip label="Edit" openDelay={500}>
-            <Button
-              variant="default"
-              size="xs"
-              onClick={() => editChannel()}
-              disabled={
-                selectedTableIds.length == 0 ||
-                authUser.user_level != USER_LEVELS.ADMIN
-              }
-              p={5}
-            >
-              <SquarePen size={18} />
-            </Button>
-          </Tooltip>
+          {!compact && (
+            <Tooltip label="Edit" openDelay={500}>
+              <Button
+                aria-label="Edit selected channels"
+                variant="default"
+                size="xs"
+                onClick={() => editChannel()}
+                disabled={
+                  selectedTableIds.length == 0 ||
+                  authUser.user_level != USER_LEVELS.ADMIN
+                }
+                p={5}
+              >
+                <SquarePen size={18} />
+              </Button>
+            </Tooltip>
+          )}
 
-          <Tooltip label="Delete" openDelay={500}>
-            <Button
-              variant="default"
-              size="xs"
-              onClick={deleteChannels}
-              disabled={
-                selectedTableIds.length == 0 ||
-                authUser.user_level != USER_LEVELS.ADMIN
-              }
-              p={5}
-            >
-              <SquareMinus size={18} />
-            </Button>
-          </Tooltip>
+          {!compact && (
+            <Tooltip label="Delete" openDelay={500}>
+              <Button
+                aria-label="Delete selected channels"
+                variant="default"
+                size="xs"
+                onClick={deleteChannels}
+                disabled={
+                  selectedTableIds.length == 0 ||
+                  authUser.user_level != USER_LEVELS.ADMIN
+                }
+                p={5}
+              >
+                <SquareMinus size={18} />
+              </Button>
+            </Tooltip>
+          )}
 
-          <Tooltip label="Add to Profile" openDelay={500}>
-            <Button
-              variant="default"
-              size="xs"
-              onClick={() => setAddToProfileModalOpen(true)}
-              disabled={
-                selectedTableIds.length == 0 ||
-                authUser.user_level != USER_LEVELS.ADMIN
-              }
-              p={5}
-            >
-              <FolderPlus size={18} />
-            </Button>
-          </Tooltip>
+          {!compact && (
+            <Tooltip label="Add to Profile" openDelay={500}>
+              <Button
+                aria-label="Add selected channels to profile"
+                variant="default"
+                size="xs"
+                onClick={() => setAddToProfileModalOpen(true)}
+                disabled={
+                  selectedTableIds.length == 0 ||
+                  authUser.user_level != USER_LEVELS.ADMIN
+                }
+                p={5}
+              >
+                <FolderPlus size={18} />
+              </Button>
+            </Tooltip>
+          )}
 
           <Tooltip label="Add Channel" openDelay={500}>
             <Button
+              aria-label="Add Channel"
               variant="light"
               size="xs"
               onClick={() => editChannel(null, { forceAdd: true })}
@@ -477,12 +515,109 @@ const ChannelTableHeader = ({
 
           <Menu>
             <MenuTarget>
-              <ActionIcon variant="default" size={30}>
+              <ActionIcon
+                aria-label="Channel table settings"
+                variant="default"
+                size={30}
+              >
                 <EllipsisVertical size={18} />
               </ActionIcon>
             </MenuTarget>
 
             <MenuDropdown>
+              {compact && (
+                <>
+                  <MenuItem
+                    onClick={() => editChannel()}
+                    disabled={
+                      !selectedTableIds.length ||
+                      authUser.user_level !== USER_LEVELS.ADMIN
+                    }
+                  >
+                    Edit selected channels
+                  </MenuItem>
+                  <MenuItem
+                    onClick={deleteChannels}
+                    disabled={
+                      !selectedTableIds.length ||
+                      authUser.user_level !== USER_LEVELS.ADMIN
+                    }
+                  >
+                    Delete selected channels
+                  </MenuItem>
+                  <MenuItem
+                    onClick={() => setAddToProfileModalOpen(true)}
+                    disabled={
+                      !selectedTableIds.length ||
+                      authUser.user_level !== USER_LEVELS.ADMIN
+                    }
+                  >
+                    Add selected channels to profile
+                  </MenuItem>
+                </>
+              )}
+              {setColumnVisibility && (
+                <>
+                  <MenuLabel>Columns</MenuLabel>
+                  {[
+                    ['epg', 'EPG'],
+                    ['channel_group', 'Group'],
+                    ['logo', 'Logo'],
+                  ]
+                    .filter(([id]) => !mobileRows || id === 'logo')
+                    .map(([id, label]) => (
+                      <MenuItem
+                        key={id}
+                        onClick={() =>
+                          setColumnVisibility((previous) => ({
+                            ...previous,
+                            [id]: previous[id] === false,
+                          }))
+                        }
+                        leftSection={
+                          columnVisibility[id] === false ? (
+                            <EyeOff size={16} />
+                          ) : (
+                            <Eye size={16} />
+                          )
+                        }
+                      >
+                        {label}
+                      </MenuItem>
+                    ))}
+                  {!mobileRows && (
+                    <MenuItem
+                      onClick={() =>
+                        setColumnVisibility({
+                          epg: true,
+                          channel_group: true,
+                          logo: true,
+                        })
+                      }
+                    >
+                      Restore all columns
+                    </MenuItem>
+                  )}
+                  <MenuDivider />
+                </>
+              )}
+              <MenuLabel>Row density</MenuLabel>
+              {['compact', 'default', 'large'].map((density) => (
+                <MenuItem
+                  key={density}
+                  onClick={() => table.setTableSize(density)}
+                  leftSection={
+                    table.tableSize === density ? (
+                      <SquareCheck size={16} />
+                    ) : (
+                      <Square size={16} />
+                    )
+                  }
+                >
+                  {density[0].toUpperCase() + density.slice(1)} rows
+                </MenuItem>
+              ))}
+              <MenuDivider />
               <MenuItem
                 leftSection={
                   headerPinned ? <Pin size={18} /> : <PinOff size={18} />
@@ -502,7 +637,13 @@ const ChannelTableHeader = ({
                 disabled={authUser.user_level != USER_LEVELS.ADMIN}
               >
                 <Text size="xs">
-                  {isUnlocked ? 'Lock Table' : 'Unlock for Editing'}
+                  {mobileRows
+                    ? isUnlocked
+                      ? 'Disable reordering'
+                      : 'Enable reordering'
+                    : isUnlocked
+                      ? 'Lock Table'
+                      : 'Unlock for Editing'}
                 </Text>
               </MenuItem>
 

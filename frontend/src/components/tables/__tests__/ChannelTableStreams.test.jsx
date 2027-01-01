@@ -43,9 +43,9 @@ vi.mock('../../../utils/tables/ChannelTableStreamsUtils.js', () => ({
 vi.mock('@dnd-kit/core', () => ({
   closestCenter: vi.fn(),
   DndContext: vi.fn(({ children, onDragEnd }) => (
-  <div data-testid="dnd-context" data-ondragend={typeof onDragEnd}>
-    {children}
-  </div>
+    <div data-testid="dnd-context" data-ondragend={typeof onDragEnd}>
+      {children}
+    </div>
   )),
   KeyboardSensor: vi.fn(),
   MouseSensor: vi.fn(),
@@ -80,6 +80,7 @@ vi.mock('@dnd-kit/sortable', () => ({
     isDragging: false,
   })),
   verticalListSortingStrategy: vi.fn(),
+  sortableKeyboardCoordinates: vi.fn(),
 }));
 
 vi.mock('@dnd-kit/utilities', () => ({
@@ -122,9 +123,7 @@ vi.mock('@mantine/core', () => ({
   Center: ({ children }) => <div data-testid="center">{children}</div>,
   Collapse: ({ children, in: open }) =>
     open ? <div data-testid="collapse-open">{children}</div> : null,
-  Flex: ({ children, style }) => (
-    <div style={style}>{children}</div>
-  ),
+  Flex: ({ children, style }) => <div style={style}>{children}</div>,
   Group: ({ children }) => <div>{children}</div>,
   Text: ({ children, size }) => (
     <span data-testid="text" data-size={size}>
@@ -141,6 +140,8 @@ vi.mock('@mantine/core', () => ({
 vi.mock('lucide-react', () => ({
   ChevronDown: () => <svg data-testid="icon-chevron-down" />,
   ChevronRight: () => <svg data-testid="icon-chevron-right" />,
+  ArrowUp: () => <svg data-testid="icon-arrow-up" />,
+  ArrowDown: () => <svg data-testid="icon-arrow-down" />,
   Eye: () => <svg data-testid="icon-eye" />,
   GripHorizontal: () => <svg data-testid="icon-grip" />,
   SquareMinus: ({ onClick, disabled, color }) => (

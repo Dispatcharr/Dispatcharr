@@ -8,12 +8,15 @@ import React, {
 import {
   closestCenter,
   DndContext,
-  PointerSensor,
+  KeyboardSensor,
+  MouseSensor,
+  TouchSensor,
   useSensor,
   useSensors,
 } from '@dnd-kit/core';
 import {
   SortableContext,
+  sortableKeyboardCoordinates,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import useChannelsStore from '../../store/channels';
@@ -25,8 +28,11 @@ import useVideoStore from '../../store/useVideoStore';
 import useSettingsStore from '../../store/settings';
 import {
   ArrowDownWideNarrow,
+  ArrowUp,
+  ArrowDown,
   ArrowUpDown,
   ArrowUpNarrowWide,
+  ChevronDown,
   CirclePlay,
   Copy,
   EllipsisVertical,
@@ -47,11 +53,13 @@ import {
 import { buildLiveStreamUrl } from '../../utils/components/FloatingVideoUtils.js';
 import {
   ActionIcon,
+  Alert,
   Box,
   Button,
   Center,
   Flex,
   Group,
+  LoadingOverlay,
   Menu,
   MenuDropdown,
   MenuItem,
@@ -70,7 +78,6 @@ import {
   Text,
   TextInput,
   Tooltip,
-  UnstyledButton,
   useMantineTheme,
 } from '@mantine/core';
 import './table.css';
@@ -79,6 +86,8 @@ import ChannelTableStreams from './ChannelTableStreams';
 import CatchupIndicator from '../CatchupIndicator';
 import LazyLogo from '../LazyLogo';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
+import useContainerWidth from '../../hooks/useContainerWidth';
+import { useMediaQuery } from '@mantine/hooks';
 import useEPGsStore from '../../store/epgs';
 import { useChannelLogoSelection } from '../../hooks/useSmartLogos';
 import { CustomTable } from './CustomTable';
@@ -135,38 +144,39 @@ const defaultColumnSizing = Object.fromEntries(
   flexibleColumns.map(({ id, size }) => [id, size])
 );
 
-const ChannelEnabledSwitch = React.memo(
-  ({ rowId, selectedProfileId, selectedTableIds }) => {
-    // Directly extract the channels set once to avoid re-renders on every change.
-    const isEnabled = useChannelsStore(
-      useCallback(
-        (state) =>
-          selectedProfileId === '0' ||
-          state.profiles[selectedProfileId]?.channels.has(rowId),
-        [rowId, selectedProfileId]
-      )
-    );
+const ChannelEnabledSwitch = React.memo(({ rowId, selectedProfileId }) => {
+  // Directly extract the channels set once to avoid re-renders on every change.
+  const isEnabled = useChannelsStore(
+    useCallback(
+      (state) =>
+        selectedProfileId === '0' ||
+        state.profiles[selectedProfileId]?.channels.has(rowId),
+      [rowId, selectedProfileId]
+    )
+  );
 
-    const handleToggle = () => {
-      if (selectedTableIds.length > 1) {
-        updateProfileChannels(selectedTableIds, selectedProfileId, !isEnabled);
-      } else {
-        updateProfileChannel(rowId, selectedProfileId, !isEnabled);
-      }
-    };
+  const handleToggle = () => {
+    const selectedTableIds =
+      useChannelsTableStore.getState().selectedChannelIds;
+    if (selectedTableIds.length > 1) {
+      updateProfileChannels(selectedTableIds, selectedProfileId, !isEnabled);
+    } else {
+      updateProfileChannel(rowId, selectedProfileId, !isEnabled);
+    }
+  };
 
-    return (
-      <Center style={{ width: '100%' }}>
-        <Switch
-          size="xs"
-          checked={isEnabled}
-          onChange={handleToggle}
-          disabled={selectedProfileId === '0'}
-        />
-      </Center>
-    );
-  }
-);
+  return (
+    <Center style={{ width: '100%' }}>
+      <Switch
+        aria-label={`Enable channel ${rowId} in selected profile`}
+        size="xs"
+        checked={isEnabled}
+        onChange={handleToggle}
+        disabled={selectedProfileId === '0'}
+      />
+    </Center>
+  );
+});
 
 const ChannelRowActions = React.memo(
   ({
@@ -178,90 +188,120 @@ const ChannelRowActions = React.memo(
     handleWatchStream,
     createRecording,
     getChannelURL,
+    onOpenStreams,
+    narrow = false,
+    onMove,
   }) => {
     const channelId = row.original.id;
-    const channelUuid = row.original.uuid;
     const [menuOpened, setMenuOpened] = useState(false);
 
     const authUser = useAuthStore((s) => s.user);
 
-    const onEdit = useCallback(() => {
-      // Use the ID directly to avoid issues with filtered tables
-      console.log(`Editing channel ID: ${channelId}`);
-      editChannel(row.original);
-    }, [channelId, row.original]);
+    const onEdit = () => editChannel(row.original);
+    const onDelete = () => deleteChannel(channelId);
+    const onPreview = () => handleWatchStream(row.original);
+    const onRecord = () => createRecording(row.original);
 
-    const onDelete = useCallback(() => {
-      console.log(`Deleting channel ID: ${channelId}`);
-      deleteChannel(channelId);
-    }, [channelId]);
-
-    const onPreview = useCallback(() => {
-      // Use direct channel UUID for preview to avoid issues
-      console.log(`Previewing channel UUID: ${channelUuid}`);
-      handleWatchStream(row.original);
-    }, [channelUuid]);
-
-    const onRecord = useCallback(() => {
-      console.log(`Recording channel ID: ${channelId}`);
-      createRecording(row.original);
-    }, [channelId]);
-
-    const tableSize = table?.tableSize ?? 'default';
-    const iconSize =
-      tableSize == 'default' ? 'sm' : tableSize == 'compact' ? 'xs' : 'md';
+    const iconSize = 28;
 
     return (
       <Box style={{ width: '100%', justifyContent: 'left' }}>
         <Center>
-          <ActionIcon
-            aria-label="Edit channel"
-            size={iconSize}
-            variant="transparent"
-            color={theme.tailwind.yellow[3]}
-            onClick={onEdit}
-            disabled={authUser.user_level != USER_LEVELS.ADMIN}
-          >
-            <SquarePen size="18" />
-          </ActionIcon>
+          {!narrow && (
+            <ActionIcon
+              aria-label="Edit channel"
+              size={iconSize}
+              variant="transparent"
+              color={theme.tailwind.yellow[3]}
+              onClick={onEdit}
+              disabled={authUser.user_level != USER_LEVELS.ADMIN}
+            >
+              <SquarePen size={16} />
+            </ActionIcon>
+          )}
 
-          <ActionIcon
-            aria-label="Delete channel"
-            size={iconSize}
-            variant="transparent"
-            color={theme.tailwind.red[6]}
-            onClick={onDelete}
-            disabled={authUser.user_level != USER_LEVELS.ADMIN}
-          >
-            <SquareMinus size="18" />
-          </ActionIcon>
+          {!narrow && (
+            <ActionIcon
+              aria-label="Delete channel"
+              size={iconSize}
+              variant="transparent"
+              color={theme.tailwind.red[6]}
+              onClick={onDelete}
+              disabled={authUser.user_level != USER_LEVELS.ADMIN}
+            >
+              <SquareMinus size={16} />
+            </ActionIcon>
+          )}
 
-          <ActionIcon
-            aria-label="Preview channel"
-            size={iconSize}
-            variant="transparent"
-            color={theme.tailwind.green[5]}
-            onClick={onPreview}
-          >
-            <CirclePlay size="18" />
-          </ActionIcon>
+          {!narrow && (
+            <ActionIcon
+              aria-label="Preview channel"
+              size={iconSize}
+              variant="transparent"
+              color={theme.tailwind.green[5]}
+              onClick={onPreview}
+            >
+              <CirclePlay size={16} />
+            </ActionIcon>
+          )}
 
           {menuOpened ? (
             <Menu opened onChange={setMenuOpened}>
               <MenuTarget>
-                <ActionIcon variant="transparent" size={iconSize}>
+                <ActionIcon
+                  aria-label="More channel actions"
+                  variant="transparent"
+                  size={iconSize}
+                >
                   <EllipsisVertical size="18" />
                 </ActionIcon>
               </MenuTarget>
 
               <MenuDropdown>
-                <MenuItem leftSection={<Copy size="14" />}>
-                  <UnstyledButton
-                    size="xs"
-                    onClick={() => copyToClipboard(getChannelURL(row.original))}
-                  >
-                    <Text size="xs">Copy URL</Text>
-                  </UnstyledButton>
+                {onOpenStreams && (
+                  <MenuItem onClick={onOpenStreams}>Link streams</MenuItem>
+                )}
+                {narrow && (
+                  <>
+                    <MenuItem
+                      onClick={onEdit}
+                      disabled={authUser.user_level !== USER_LEVELS.ADMIN}
+                    >
+                      Edit channel
+                    </MenuItem>
+                    <MenuItem
+                      onClick={onDelete}
+                      disabled={authUser.user_level !== USER_LEVELS.ADMIN}
+                      color="red"
+                    >
+                      Delete channel
+                    </MenuItem>
+                    <MenuItem onClick={onPreview}>Preview channel</MenuItem>
+                  </>
+                )}
+                {onMove && (
+                  <>
+                    <MenuItem
+                      onClick={() => onMove(row.id, -1)}
+                      disabled={row.index < 2}
+                    >
+                      Move before previous channel
+                    </MenuItem>
+                    <MenuItem
+                      onClick={() => onMove(row.id, 1)}
+                      disabled={
+                        row.index === table.getRowModel().rows.length - 1
+                      }
+                    >
+                      Move after next channel
+                    </MenuItem>
+                  </>
+                )}
+                <MenuItem
+                  leftSection={<Copy size="14" />}
+                  onClick={() => copyToClipboard(getChannelURL(row.original))}
+                >
+                  <Text size="xs">Copy URL</Text>
                 </MenuItem>
                 <MenuItem
                   onClick={onRecord}
@@ -295,14 +335,22 @@ const ChannelRowActions = React.memo(
         </Center>
       </Box>
     );
-  },
-  // Custom comparator: skip re-render when the channel's data object hasn't
-  // changed. row.original is stable when the underlying channel hasn't been
-  // updated; it becomes a new reference when the store replaces that channel.
-  (prevProps, nextProps) => prevProps.row.original === nextProps.row.original
+  }
 );
 
-const ChannelsTable = ({ onReady }) => {
+const ChannelsTable = ({ onReady, onOpenStreams }) => {
+  const linkedTableRef = useRef(null);
+  const [paneRef, paneWidth] = useContainerWidth();
+  const compactActions = paneWidth < 650;
+  const mobileViewport = useMediaQuery('(max-width: 1050px)', undefined, {
+    getInitialValueInEffect: false,
+  });
+  const mobileRows = mobileViewport && paneWidth < 600;
+  const [headerPinned, setHeaderPinned] = useBrowserStorage(
+    'channels-streams-header-pinned',
+    true,
+    { sync: true }
+  );
   // EPG data lookup
   const tvgsById = useEPGsStore((s) => s.tvgsById);
   const epgs = useEPGsStore((s) => s.epgs);
@@ -315,6 +363,7 @@ const ChannelsTable = ({ onReady }) => {
   const { ensureLogosLoaded } = useChannelLogoSelection();
 
   const theme = useMantineTheme();
+  const authUser = useAuthStore((s) => s.user);
   const channelGroups = useChannelsStore((s) => s.channelGroups);
   const hasSignaledReady = useRef(false);
   const hasAttemptedChannelRepair = useRef(false);
@@ -330,6 +379,19 @@ const ChannelsTable = ({ onReady }) => {
     () =>
       rawChannels.some((c) => !c) ? rawChannels.filter(Boolean) : rawChannels,
     [rawChannels]
+  );
+  const channelNumberDigits = useMemo(
+    () =>
+      Math.max(
+        3,
+        ...data.map(
+          (channel) =>
+            String(
+              channel.effective_channel_number ?? channel.channel_number ?? ''
+            ).length
+        )
+      ),
+    [data]
   );
   const pageCount = useChannelsTableStore((s) => s.pageCount);
 
@@ -463,9 +525,11 @@ const ChannelsTable = ({ onReady }) => {
     setTableFilters((prev) => ({ ...prev, visibilityFilter: value }));
 
   const [paginationString, setPaginationString] = useState('');
-  const [, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(true);
+  const [queryError, setQueryError] = useState(false);
 
   const [hdhrUrl, setHDHRUrl] = useState(hdhrUrlBase);
+  const [outputLink, setOutputLink] = useState(null);
   const [hdhrOutputProfileId, setHdhrOutputProfileId] = useState('');
   const [epgUrl, setEPGUrl] = useState(epgUrlBase);
   const [m3uUrl, setM3UUrl] = useState(m3uUrlBase);
@@ -484,11 +548,15 @@ const ChannelsTable = ({ onReady }) => {
 
   // Drag-and-drop sensors
   const sensors = useSensors(
-    useSensor(PointerSensor, {
+    useSensor(MouseSensor, {
       activationConstraint: {
         distance: 8, // Require 8px movement before dragging starts
       },
-    })
+    }),
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 250, tolerance: 8 },
+    }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
 
   // Column sizing state for resizable columns.
@@ -501,6 +569,28 @@ const ChannelsTable = ({ onReady }) => {
     setColumnSizing({ ...defaultColumnSizing });
     setSorting([{ id: 'channel_number', desc: false }]);
   }, [setColumnSizing, setSorting]);
+  const [columnVisibility, setColumnVisibility] = useBrowserStorage(
+    'channels-table-column-visibility',
+    { epg: true, channel_group: true, logo: true }
+  );
+  const pairedColumnSizing = useMemo(
+    () => flexibleColumns.filter(({ id }) => columnVisibility[id] !== false),
+    [columnVisibility]
+  );
+  const isUnlocked = useChannelsTableStore((s) => s.isUnlocked);
+  const rowPresentationKey = useMemo(
+    () => ({}),
+    [
+      compactActions,
+      isUnlocked,
+      isGroupOrder,
+      selectedProfileId,
+      tvgsById,
+      epgs,
+      tvgsLoaded,
+      channelGroups,
+    ]
+  );
 
   // M3U and EPG URL configuration state
   const [m3uParams, setM3uParams] = useState({
@@ -590,8 +680,57 @@ const ChannelsTable = ({ onReady }) => {
     [pagination.pageSize, setTablePrefs, setAllRowIds, onReady, tvgsLoaded]
   );
 
-  const fetchData = useCallback(async ({ force = false } = {}) => {
-    const params = buildFetchParams({
+  const fetchData = useCallback(
+    async ({ force = false } = {}) => {
+      const params = buildFetchParams({
+        pagination,
+        sorting,
+        debouncedFilters,
+        selectedProfileId,
+        showDisabled,
+        showOnlyStreamlessChannels,
+        showOnlyStaleChannels,
+        showOnlyOverriddenChannels,
+        visibilityFilter,
+        showOnlyCatchupChannels,
+      });
+      const paramsString = params.toString();
+
+      if (
+        !force &&
+        fetchInProgressRef.current &&
+        lastFetchParamsRef.current === paramsString
+      )
+        return;
+
+      const currentFetchVersion = ++fetchVersionRef.current;
+      lastFetchParamsRef.current = paramsString;
+      fetchInProgressRef.current = true;
+      setIsLoading(true);
+      setQueryError(false);
+
+      try {
+        const [result, ids] = await Promise.all([
+          queryChannels(params),
+          getAllChannelIds(params),
+        ]);
+        if (currentFetchVersion !== fetchVersionRef.current) return;
+        if (!Array.isArray(result?.results) || !Array.isArray(ids)) {
+          setQueryError(true);
+        } else {
+          handleFetchSuccess(ids);
+        }
+        fetchInProgressRef.current = false;
+        setIsLoading(false);
+      } catch (error) {
+        if (currentFetchVersion !== fetchVersionRef.current) return;
+        fetchInProgressRef.current = false;
+        setIsLoading(false);
+        console.error('Failed to load channel table:', error);
+        setQueryError(true);
+      }
+    },
+    [
       pagination,
       sorting,
       debouncedFilters,
@@ -602,49 +741,9 @@ const ChannelsTable = ({ onReady }) => {
       showOnlyOverriddenChannels,
       visibilityFilter,
       showOnlyCatchupChannels,
-    });
-    const paramsString = params.toString();
-
-    if (
-      !force &&
-      fetchInProgressRef.current &&
-      lastFetchParamsRef.current === paramsString
-    )
-      return;
-
-    const currentFetchVersion = ++fetchVersionRef.current;
-    lastFetchParamsRef.current = paramsString;
-    fetchInProgressRef.current = true;
-    setIsLoading(true);
-
-    try {
-      const [, ids] = await Promise.all([
-        queryChannels(params),
-        getAllChannelIds(params),
-      ]);
-      if (currentFetchVersion !== fetchVersionRef.current) return;
-      fetchInProgressRef.current = false;
-      setIsLoading(false);
-      handleFetchSuccess(ids);
-    } catch (error) {
-      if (currentFetchVersion !== fetchVersionRef.current) return;
-      fetchInProgressRef.current = false;
-      setIsLoading(false);
-      throw error;
-    }
-  }, [
-    pagination,
-    sorting,
-    debouncedFilters,
-    selectedProfileId,
-    showDisabled,
-    showOnlyStreamlessChannels,
-    showOnlyStaleChannels,
-    showOnlyOverriddenChannels,
-    visibilityFilter,
-    showOnlyCatchupChannels,
-    handleFetchSuccess,
-  ]);
+      handleFetchSuccess,
+    ]
+  );
 
   const stopPropagation = useCallback((e) => {
     e.stopPropagation();
@@ -818,12 +917,18 @@ const ChannelsTable = ({ onReady }) => {
     setSelectedChannelIds(newSelection);
   };
 
-  const onRowExpansionChange = useCallback(
-    (expandedIds) => {
-      setExpandedChannelId(expandedIds.length > 0 ? expandedIds[0] : null);
-    },
-    [setExpandedChannelId]
-  );
+  const onRowExpansionChange = (expandedIds) => {
+    const activeId = useChannelsTableStore.getState().expandedChannelId;
+    if (expandedIds.length === 0) {
+      if (
+        useChannelsTableStore.getState().selectedChannelIds.length === 1 &&
+        useChannelsTableStore.getState().selectedChannelIds[0] === activeId
+      ) {
+        table.updateSelectedTableIds([]);
+      }
+    }
+    setExpandedChannelId(expandedIds.length > 0 ? expandedIds[0] : null);
+  };
 
   const onPageSizeChange = (e) => {
     setPagination({
@@ -945,6 +1050,11 @@ const ChannelsTable = ({ onReady }) => {
       await requeryChannels();
     }
   };
+  const moveChannel = (id, direction) => {
+    const index = rows.findIndex((row) => row.id === id);
+    const neighbor = rows[index + direction];
+    if (neighbor) handleDragEnd({ active: { id }, over: { id: neighbor.id } });
+  };
 
   /**
    * useEffect
@@ -1021,11 +1131,9 @@ const ChannelsTable = ({ onReady }) => {
 
   const columns = useMemo(
     () => [
-      {
-        id: 'expand',
-        size: 20,
-        enableResizing: false,
-      },
+      ...(!mobileRows
+        ? [{ id: 'expand', size: 24, enableResizing: false }]
+        : []),
       {
         id: 'select',
         size: 30,
@@ -1035,12 +1143,11 @@ const ChannelsTable = ({ onReady }) => {
         id: 'enabled',
         size: 45,
         enableResizing: false,
-        cell: ({ row, table }) => {
+        cell: ({ row }) => {
           return (
             <ChannelEnabledSwitch
               rowId={row.original.id}
               selectedProfileId={selectedProfileId}
-              selectedTableIds={table.getState().selectedTableIds}
             />
           );
         },
@@ -1055,6 +1162,7 @@ const ChannelsTable = ({ onReady }) => {
         minSize: 0,
         grow: true,
         flexRatio: true,
+        enableResizing: pairedColumnSizing.at(-1)?.id !== 'channel_number',
         cell: (props) => <EditableNumberCell {...props} />,
       },
       {
@@ -1064,6 +1172,7 @@ const ChannelsTable = ({ onReady }) => {
         minSize: 0,
         grow: true,
         flexRatio: true,
+        enableResizing: pairedColumnSizing.at(-1)?.id !== 'name',
         cell: (props) => {
           const row = props.row?.original || {};
           const overriddenLabels = listOverriddenFields(row);
@@ -1123,6 +1232,7 @@ const ChannelsTable = ({ onReady }) => {
         minSize: 0,
         grow: true,
         flexRatio: true,
+        enableResizing: pairedColumnSizing.at(-1)?.id !== 'epg',
       },
       {
         id: 'channel_group',
@@ -1145,7 +1255,7 @@ const ChannelsTable = ({ onReady }) => {
       {
         id: 'logo',
         accessorFn: (row) => row.effective_logo_id ?? row.logo_id,
-        size: 75,
+        size: 44,
         minSize: 50,
         maxSize: 120,
         enableResizing: false,
@@ -1160,7 +1270,7 @@ const ChannelsTable = ({ onReady }) => {
       },
       {
         id: 'actions',
-        size: 100,
+        size: compactActions ? 32 : 112,
         enableResizing: false,
         header: '',
         cell: ({ row, table }) => (
@@ -1174,6 +1284,24 @@ const ChannelsTable = ({ onReady }) => {
             handleWatchStream={handleWatchStream}
             createRecording={createRecording}
             getChannelURL={getChannelURL}
+            onOpenStreams={
+              onOpenStreams
+                ? () => {
+                    const current = linkedTableRef.current;
+                    if (!current.expandedRowIds.includes(row.original.id))
+                      current.onRowExpansion(row);
+                    onOpenStreams();
+                  }
+                : undefined
+            }
+            narrow={compactActions}
+            onMove={
+              isUnlocked &&
+              !isGroupOrder &&
+              authUser.user_level === USER_LEVELS.ADMIN
+                ? moveChannel
+                : undefined
+            }
           />
         ),
       },
@@ -1184,9 +1312,24 @@ const ChannelsTable = ({ onReady }) => {
     // the actual sizes through its own state after initialization.
     // Note: logos is intentionally excluded - LazyLogo components handle their own logo data
     // from the store, so we don't need to recreate columns when logos load.
-    // Note: tvgsLoaded is intentionally excluded - EditableEPGCell handles loading state internally
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedProfileId, channelGroups, theme, tvgsById, epgs, editChannel]
+    [
+      selectedProfileId,
+      channelGroups,
+      theme,
+      tvgsById,
+      epgs,
+      tvgsLoaded,
+      editChannel,
+      compactActions,
+      isUnlocked,
+      isGroupOrder,
+      data,
+      authUser.user_level,
+      pairedColumnSizing,
+      mobileRows,
+      onOpenStreams,
+    ]
   );
 
   const renderHeaderCell = (header) => {
@@ -1204,6 +1347,7 @@ const ChannelsTable = ({ onReady }) => {
         return (
           <MultiSelect
             placeholder="EPG"
+            comboboxProps={{ withinPortal: !header.inPopover }}
             variant="unstyled"
             data={epgSelectOptions}
             className="table-input-header"
@@ -1270,14 +1414,21 @@ const ChannelsTable = ({ onReady }) => {
             leftSection={<Search size={14} opacity={0.5} />}
             style={{ width: '100%' }}
             rightSectionPointerEvents="auto"
-            rightSection={React.createElement(sortingIcon, {
-              onClick: (e) => {
-                e.stopPropagation();
-                onSortingChange('name');
-              },
-              size: 14,
-              style: { cursor: 'pointer' },
-            })}
+            rightSectionWidth={32}
+            rightSection={
+              <ActionIcon
+                className="workspace-sort-control"
+                variant="transparent"
+                size={28}
+                aria-label="Sort channels by name"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSortingChange('name');
+                }}
+              >
+                {React.createElement(sortingIcon, { size: 14 })}
+              </ActionIcon>
+            }
           />
         );
 
@@ -1285,6 +1436,7 @@ const ChannelsTable = ({ onReady }) => {
         return (
           <MultiSelect
             placeholder="Group"
+            comboboxProps={{ withinPortal: !header.inPopover }}
             className="table-input-header"
             variant="unstyled"
             data={groupOptions}
@@ -1316,6 +1468,8 @@ const ChannelsTable = ({ onReady }) => {
   };
 
   const table = useTable({
+    headerPinned,
+    setHeaderPinned,
     data,
     columns,
     allRowIds,
@@ -1325,7 +1479,39 @@ const ChannelsTable = ({ onReady }) => {
     sorting,
     columnSizing,
     setColumnSizing,
-    pairedColumnSizing: flexibleColumns,
+    pairedColumnSizing,
+    className: `workspace-table ${mobileRows ? 'workspace-mobile-table' : ''}`,
+    accessibleLabel: 'Channels',
+    activateRowOnClick: true,
+    rowReorderControls: mobileRows
+      ? (row) => (
+          <Stack gap={0}>
+            <ActionIcon
+              aria-label={`Move ${row.original.name} up`}
+              className="reorder-action"
+              variant="transparent"
+              size={24}
+              disabled={row.index < 2}
+              onClick={() => moveChannel(row.id, -1)}
+            >
+              <ArrowUp size={14} />
+            </ActionIcon>
+            <ActionIcon
+              aria-label={`Move ${row.original.name} down`}
+              className="reorder-action"
+              variant="transparent"
+              size={24}
+              disabled={row.index === rows.length - 1}
+              onClick={() => moveChannel(row.id, 1)}
+            >
+              <ArrowDown size={14} />
+            </ActionIcon>
+          </Stack>
+        )
+      : undefined,
+    rowStateKey: rowPresentationKey,
+    ignoreCellActivation: isUnlocked,
+    onColumnVisibilityChange: setColumnVisibility,
     tableId: 'channels-table',
     onResetColumnSizing: resetColumnSizing,
     fillHeight: true,
@@ -1333,12 +1519,15 @@ const ChannelsTable = ({ onReady }) => {
     manualSorting: true,
     manualFiltering: true,
     enableRowSelection: true,
-    enableDragDrop: !isGroupOrder,
+    enableDragDrop: !isGroupOrder && authUser.user_level === USER_LEVELS.ADMIN,
     onRowSelectionChange: onRowSelectionChange,
     onRowExpansionChange: onRowExpansionChange,
     state: {
       pagination,
       sorting,
+      columnVisibility: mobileRows
+        ? { ...columnVisibility, epg: true, channel_group: true }
+        : columnVisibility,
     },
     columnResizeMode: 'onChange',
     expandedRowRenderer: ({ row }) => {
@@ -1366,20 +1555,29 @@ const ChannelsTable = ({ onReady }) => {
   });
 
   const rows = table.getRowModel().rows;
+  linkedTableRef.current = table;
 
   return (
     <>
-      <Box>
+      <Box
+        ref={paneRef}
+        className="workspace-table-content"
+        style={{ '--channel-number-digits': channelNumberDigits }}
+      >
         {/* Header Row: outside the Paper */}
-        <Flex style={{ alignItems: 'center', paddingBottom: 10 }} gap={15}>
+        <Flex
+          className="workspace-table-title"
+          data-mobile={mobileRows || undefined}
+          style={{ alignItems: 'center', paddingBottom: 10 }}
+          gap={15}
+        >
           <Text
             w={88}
-            h={24}
             style={{
               fontFamily: 'Inter, sans-serif',
               fontWeight: 500,
               fontSize: '20px',
-              lineHeight: 1,
+              lineHeight: '24px',
               letterSpacing: '-0.3px',
               color: 'gray.6', // Adjust this to match MUI's theme.palette.text.secondary
               marginBottom: 0,
@@ -1387,346 +1585,353 @@ const ChannelsTable = ({ onReady }) => {
           >
             Channels
           </Text>
-          <Flex
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              marginLeft: 10,
+          <Popover
+            opened={outputLink !== null}
+            onChange={(opened) => {
+              if (!opened) setOutputLink(null);
             }}
+            returnFocus
+            withArrow
+            shadow="md"
+            zIndex={1000}
+            position="bottom-start"
+            withinPortal
           >
-            <Text
-              w={37}
-              h={17}
-              style={{
-                fontFamily: 'Inter, sans-serif',
-                fontWeight: 400,
-                fontSize: '14px',
-                lineHeight: 1,
-                letterSpacing: '-0.3px',
-                color: 'gray.6', // Adjust this to match MUI's theme.palette.text.secondary
-              }}
-            >
-              Links:
-            </Text>
-            <Group gap={5} style={{ paddingLeft: 10 }}>
-              <Popover
-                withArrow
-                shadow="md"
-                zIndex={1000}
-                position="bottom-start"
-                withinPortal
-              >
-                <PopoverTarget>
-                  <Button
-                    leftSection={<Tv2 size={18} />}
-                    size="compact-sm"
-                    p={5}
-                    color="green"
-                    variant="subtle"
-                    style={{
-                      borderColor: theme.palette.custom.greenMain,
-                      color: theme.palette.custom.greenMain,
-                    }}
-                  >
-                    HDHR
-                  </Button>
-                </PopoverTarget>
-                <PopoverDropdown>
-                  <Stack
-                    gap="sm"
-                    style={{
-                      minWidth: 300,
-                      maxWidth: 'min(500px, 90vw)',
-                      width: 'max-content',
-                    }}
-                    onClick={stopPropagation}
-                    onMouseDown={stopPropagation}
-                  >
-                    <Text size="sm" c="dimmed">
-                      Use this URL in HDHomeRun-compatible apps and IPTV
-                      clients.
-                    </Text>
-                    <TextInput
-                      value={buildHDHRUrl(hdhrOutputProfileId, hdhrUrl)}
-                      size="sm"
-                      readOnly
-                      label="Generated URL"
-                      style={{ width: '100%' }}
-                      rightSection={
-                        <ActionIcon
-                          onClick={copyHDHRUrl}
-                          size="sm"
-                          variant="transparent"
-                          color="gray.5"
-                        >
-                          <Copy size="16" />
-                        </ActionIcon>
+            <PopoverTarget>
+              <Group className="channel-output-links" gap={5} wrap="nowrap">
+                {mobileRows ? (
+                  <Menu>
+                    <MenuTarget>
+                      <Button
+                        className="channel-output-links-trigger"
+                        size="compact-sm"
+                        variant="subtle"
+                        color="gray"
+                        rightSection={<ChevronDown size={14} />}
+                        aria-label="Channel output links"
+                      >
+                        Links
+                      </Button>
+                    </MenuTarget>
+                    <MenuDropdown>
+                      <MenuItem
+                        leftSection={<Tv2 size={16} />}
+                        onClick={() => setOutputLink('hdhr')}
+                      >
+                        HDHR
+                      </MenuItem>
+                      <MenuItem
+                        leftSection={<ScreenShare size={16} />}
+                        onClick={() => setOutputLink('m3u')}
+                      >
+                        M3U
+                      </MenuItem>
+                      <MenuItem
+                        leftSection={<Scroll size={16} />}
+                        onClick={() => setOutputLink('epg')}
+                      >
+                        EPG
+                      </MenuItem>
+                    </MenuDropdown>
+                  </Menu>
+                ) : (
+                  <>
+                    <Text size="sm">Links:</Text>
+                    <Button
+                      onClick={() =>
+                        setOutputLink((link) =>
+                          link === 'hdhr' ? null : 'hdhr'
+                        )
                       }
-                    />
-                    <Select
-                      label="Output Profile"
-                      description="Pre-delivery transcode profile. Overrides the system-wide HDHR default."
-                      clearable
-                      searchable
-                      placeholder="System default"
-                      value={hdhrOutputProfileId || null}
-                      onChange={(value) => setHdhrOutputProfileId(value || '')}
-                      comboboxProps={{ withinPortal: false }}
-                      data={outputProfiles
-                        .filter((p) => p.is_active)
-                        .map((p) => ({ value: `${p.id}`, label: p.name }))}
-                    />
-                  </Stack>
-                </PopoverDropdown>
-              </Popover>
-              <Popover
-                withArrow
-                shadow="md"
-                zIndex={1000}
-                position="bottom-start"
-                withinPortal
-              >
-                <PopoverTarget>
-                  <Button
-                    leftSection={<ScreenShare size={18} />}
-                    size="compact-sm"
-                    p={5}
-                    variant="subtle"
-                    style={{
-                      borderColor: theme.palette.custom.indigoMain,
-                      color: theme.palette.custom.indigoMain,
-                    }}
-                  >
-                    M3U
-                  </Button>
-                </PopoverTarget>
-                <PopoverDropdown>
-                  <Stack
-                    gap="sm"
-                    style={{
-                      minWidth: 300,
-                      maxWidth: 'min(500px, 90vw)',
-                      width: 'max-content',
-                    }}
-                    onClick={stopPropagation}
-                    onMouseDown={stopPropagation}
-                  >
-                    <Text size="sm" c="dimmed">
-                      Use this URL in your media player or IPTV app to load your
-                      channel list.
-                    </Text>
-                    <TextInput
-                      value={buildM3UUrl(m3uParams, m3uUrl)}
-                      size="sm"
-                      readOnly
-                      label="Generated URL"
-                      rightSection={
-                        <ActionIcon
-                          onClick={copyM3UUrl}
-                          size="sm"
-                          variant="transparent"
-                          color="gray.5"
-                        >
-                          <Copy size="16" />
-                        </ActionIcon>
+                      leftSection={<Tv2 size={18} />}
+                      size="compact-sm"
+                      p={5}
+                      color="green"
+                      variant="subtle"
+                      style={{
+                        borderColor: theme.palette.custom.greenMain,
+                        color: theme.palette.custom.greenMain,
+                      }}
+                    >
+                      HDHR
+                    </Button>
+                    <Button
+                      leftSection={<ScreenShare size={18} />}
+                      size="compact-sm"
+                      p={5}
+                      variant="subtle"
+                      style={{ color: theme.palette.custom.indigoMain }}
+                      onClick={() =>
+                        setOutputLink((link) => (link === 'm3u' ? null : 'm3u'))
                       }
-                    />
-                    <Switch
-                      label="Use cached logos"
-                      description="Proxy channel logos through Dispatcharr"
-                      size="sm"
-                      checked={m3uParams.cachedlogos}
-                      onChange={(event) =>
-                        setM3uParams((prev) => ({
-                          ...prev,
-                          cachedlogos: event.target.checked,
-                        }))
+                    >
+                      M3U
+                    </Button>
+                    <Button
+                      leftSection={<Scroll size={18} />}
+                      size="compact-sm"
+                      p={5}
+                      variant="subtle"
+                      style={{ color: theme.palette.custom.greyBorder }}
+                      onClick={() =>
+                        setOutputLink((link) => (link === 'epg' ? null : 'epg'))
                       }
-                    />
-                    <Switch
-                      label="Direct stream URLs"
-                      description="Bypass the Dispatcharr proxy; client connects directly to the source"
-                      size="sm"
-                      checked={m3uParams.direct}
-                      onChange={(event) =>
-                        setM3uParams((prev) => ({
-                          ...prev,
-                          direct: event.target.checked,
-                        }))
-                      }
-                    />
-                    <Select
-                      label="TVG-ID Source"
-                      description="Value used as the tvg-id attribute in the M3U"
-                      size="sm"
-                      value={m3uParams.tvg_id_source}
-                      onChange={(value) =>
-                        setM3uParams((prev) => ({
-                          ...prev,
-                          tvg_id_source: value,
-                        }))
-                      }
-                      comboboxProps={{ withinPortal: false }}
-                      data={[
-                        { value: 'channel_number', label: 'Channel Number' },
-                        { value: 'tvg_id', label: 'TVG-ID' },
-                        { value: 'gracenote', label: 'Gracenote Station ID' },
-                      ]}
-                    />
-                    <Select
-                      label="Output Format"
-                      description="Container format for streams embedded in this M3U"
-                      clearable
-                      placeholder="Server default"
-                      value={m3uParams.output_format || null}
-                      onChange={(value) =>
-                        setM3uParams((prev) => ({
-                          ...prev,
-                          output_format: value || '',
-                        }))
-                      }
-                      comboboxProps={{ withinPortal: false }}
-                      data={OUTPUT_FORMAT_OPTIONS}
-                    />
-                    <Select
-                      label="Output Profile"
-                      description="Pre-delivery transcode profile applied to all streams in this M3U"
-                      clearable
-                      searchable
-                      placeholder="No transcoding"
-                      value={m3uParams.output_profile || null}
-                      onChange={(value) =>
-                        setM3uParams((prev) => ({
-                          ...prev,
-                          output_profile: value || '',
-                        }))
-                      }
-                      comboboxProps={{ withinPortal: false }}
-                      data={outputProfiles
-                        .filter((p) => p.is_active)
-                        .map((p) => ({ value: `${p.id}`, label: p.name }))}
-                    />
-                  </Stack>
-                </PopoverDropdown>
-              </Popover>
-              <Popover
-                withArrow
-                shadow="md"
-                zIndex={1000}
-                position="bottom-start"
-                withinPortal
-              >
-                <PopoverTarget>
-                  <Button
-                    leftSection={<Scroll size={18} />}
-                    size="compact-sm"
-                    p={5}
-                    variant="subtle"
-                    color="gray.5"
-                    style={{
-                      borderColor: theme.palette.custom.greyBorder,
-                      color: theme.palette.custom.greyBorder,
-                    }}
-                  >
-                    EPG
-                  </Button>
-                </PopoverTarget>
-                <PopoverDropdown>
-                  <Stack
-                    gap="sm"
-                    style={{
-                      minWidth: 300,
-                      maxWidth: 'min(450px, 85vw)',
-                      width: 'max-content',
-                    }}
-                    onClick={stopPropagation}
-                    onMouseDown={stopPropagation}
-                  >
-                    <Text size="sm" c="dimmed">
-                      Use this URL in your IPTV app for program guide data.
-                      Per-user defaults for days forward/back can be set in
-                      account settings, which apply automatically for XC
-                      clients.
-                    </Text>
-                    <TextInput
-                      value={buildEPGUrl(epgParams, epgUrl)}
-                      size="sm"
-                      readOnly
-                      label="Generated URL"
-                      rightSection={
-                        <ActionIcon
-                          onClick={copyEPGUrl}
-                          size="sm"
-                          variant="transparent"
-                          color="gray.5"
-                        >
-                          <Copy size="16" />
-                        </ActionIcon>
-                      }
-                    />
-                    <Switch
-                      label="Use cached logos"
-                      description="Proxy channel logos through Dispatcharr"
-                      size="sm"
-                      checked={epgParams.cachedlogos}
-                      onChange={(event) =>
-                        setEpgParams((prev) => ({
-                          ...prev,
-                          cachedlogos: event.target.checked,
-                        }))
-                      }
-                    />
-                    <Select
-                      label="TVG-ID Source"
-                      description="Value used to match EPG channels to M3U streams"
-                      size="sm"
-                      value={epgParams.tvg_id_source}
-                      onChange={(value) =>
-                        setEpgParams((prev) => ({
-                          ...prev,
-                          tvg_id_source: value,
-                        }))
-                      }
-                      comboboxProps={{ withinPortal: false }}
-                      data={[
-                        { value: 'channel_number', label: 'Channel Number' },
-                        { value: 'tvg_id', label: 'TVG-ID' },
-                        { value: 'gracenote', label: 'Gracenote Station ID' },
-                      ]}
-                    />
-                    <NumberInput
-                      label="Days forward (0 = all)"
-                      description="Limit EPG to this many future days; 0 returns all available data"
-                      size="sm"
-                      min={0}
-                      max={365}
-                      value={epgParams.days}
-                      onChange={(value) =>
-                        setEpgParams((prev) => ({
-                          ...prev,
-                          days: value || 0,
-                        }))
-                      }
-                    />
-                    <NumberInput
-                      label="Days back (0 = none)"
-                      description="Include this many past days of EPG data (max 30)"
-                      size="sm"
-                      min={0}
-                      max={30}
-                      value={epgParams.prev_days}
-                      onChange={(value) =>
-                        setEpgParams((prev) => ({
-                          ...prev,
-                          prev_days: value || 0,
-                        }))
-                      }
-                    />
-                  </Stack>
-                </PopoverDropdown>
-              </Popover>
-            </Group>
-          </Flex>
+                    >
+                      EPG
+                    </Button>
+                  </>
+                )}
+              </Group>
+            </PopoverTarget>
+            <PopoverDropdown>
+              {outputLink === 'hdhr' && (
+                <Stack
+                  gap="sm"
+                  style={{
+                    width: 'min(400px, calc(100vw - 56px))',
+                    maxWidth: 'min(500px, 90vw)',
+                  }}
+                  onClick={stopPropagation}
+                  onMouseDown={stopPropagation}
+                >
+                  <Text size="sm" c="dimmed">
+                    Use this URL in HDHomeRun-compatible apps and IPTV clients.
+                  </Text>
+                  <TextInput
+                    value={buildHDHRUrl(hdhrOutputProfileId, hdhrUrl)}
+                    size="sm"
+                    readOnly
+                    label="Generated URL"
+                    style={{ width: '100%' }}
+                    rightSection={
+                      <ActionIcon
+                        onClick={copyHDHRUrl}
+                        aria-label="Copy HDHR output URL"
+                        size="sm"
+                        variant="transparent"
+                        color="gray.5"
+                      >
+                        <Copy size="16" />
+                      </ActionIcon>
+                    }
+                  />
+                  <Select
+                    label="Output Profile"
+                    description="Pre-delivery transcode profile. Overrides the system-wide HDHR default."
+                    clearable
+                    searchable
+                    placeholder="System default"
+                    value={hdhrOutputProfileId || null}
+                    onChange={(value) => setHdhrOutputProfileId(value || '')}
+                    comboboxProps={{ withinPortal: false }}
+                    data={outputProfiles
+                      .filter((p) => p.is_active)
+                      .map((p) => ({ value: `${p.id}`, label: p.name }))}
+                  />
+                </Stack>
+              )}
+              {outputLink === 'm3u' && (
+                <Stack
+                  gap="sm"
+                  style={{
+                    width: 'min(400px, calc(100vw - 56px))',
+                    maxWidth: 'min(500px, 90vw)',
+                  }}
+                  onClick={stopPropagation}
+                  onMouseDown={stopPropagation}
+                >
+                  <Text size="sm" c="dimmed">
+                    Use this URL in your media player or IPTV app to load your
+                    channel list.
+                  </Text>
+                  <TextInput
+                    value={buildM3UUrl(m3uParams, m3uUrl)}
+                    size="sm"
+                    readOnly
+                    label="Generated URL"
+                    rightSection={
+                      <ActionIcon
+                        onClick={copyM3UUrl}
+                        aria-label="Copy M3U output URL"
+                        size="sm"
+                        variant="transparent"
+                        color="gray.5"
+                      >
+                        <Copy size="16" />
+                      </ActionIcon>
+                    }
+                  />
+                  <Switch
+                    label="Use cached logos"
+                    description="Proxy channel logos through Dispatcharr"
+                    size="sm"
+                    checked={m3uParams.cachedlogos}
+                    onChange={(event) =>
+                      setM3uParams((prev) => ({
+                        ...prev,
+                        cachedlogos: event.target.checked,
+                      }))
+                    }
+                  />
+                  <Switch
+                    label="Direct stream URLs"
+                    description="Bypass the Dispatcharr proxy; client connects directly to the source"
+                    size="sm"
+                    checked={m3uParams.direct}
+                    onChange={(event) =>
+                      setM3uParams((prev) => ({
+                        ...prev,
+                        direct: event.target.checked,
+                      }))
+                    }
+                  />
+                  <Select
+                    label="TVG-ID Source"
+                    description="Value used as the tvg-id attribute in the M3U"
+                    size="sm"
+                    value={m3uParams.tvg_id_source}
+                    onChange={(value) =>
+                      setM3uParams((prev) => ({
+                        ...prev,
+                        tvg_id_source: value,
+                      }))
+                    }
+                    comboboxProps={{ withinPortal: false }}
+                    data={[
+                      { value: 'channel_number', label: 'Channel Number' },
+                      { value: 'tvg_id', label: 'TVG-ID' },
+                      { value: 'gracenote', label: 'Gracenote Station ID' },
+                    ]}
+                  />
+                  <Select
+                    label="Output Format"
+                    description="Container format for streams embedded in this M3U"
+                    clearable
+                    placeholder="Server default"
+                    value={m3uParams.output_format || null}
+                    onChange={(value) =>
+                      setM3uParams((prev) => ({
+                        ...prev,
+                        output_format: value || '',
+                      }))
+                    }
+                    comboboxProps={{ withinPortal: false }}
+                    data={OUTPUT_FORMAT_OPTIONS}
+                  />
+                  <Select
+                    label="Output Profile"
+                    description="Pre-delivery transcode profile applied to all streams in this M3U"
+                    clearable
+                    searchable
+                    placeholder="No transcoding"
+                    value={m3uParams.output_profile || null}
+                    onChange={(value) =>
+                      setM3uParams((prev) => ({
+                        ...prev,
+                        output_profile: value || '',
+                      }))
+                    }
+                    comboboxProps={{ withinPortal: false }}
+                    data={outputProfiles
+                      .filter((p) => p.is_active)
+                      .map((p) => ({ value: `${p.id}`, label: p.name }))}
+                  />
+                </Stack>
+              )}
+              {outputLink === 'epg' && (
+                <Stack
+                  gap="sm"
+                  style={{
+                    width: 'min(400px, calc(100vw - 56px))',
+                    maxWidth: 'min(450px, 85vw)',
+                  }}
+                  onClick={stopPropagation}
+                  onMouseDown={stopPropagation}
+                >
+                  <Text size="sm" c="dimmed">
+                    Use this URL in your IPTV app for program guide data.
+                    Per-user defaults for days forward/back can be set in
+                    account settings, which apply automatically for XC clients.
+                  </Text>
+                  <TextInput
+                    value={buildEPGUrl(epgParams, epgUrl)}
+                    size="sm"
+                    readOnly
+                    label="Generated URL"
+                    rightSection={
+                      <ActionIcon
+                        onClick={copyEPGUrl}
+                        aria-label="Copy EPG output URL"
+                        size="sm"
+                        variant="transparent"
+                        color="gray.5"
+                      >
+                        <Copy size="16" />
+                      </ActionIcon>
+                    }
+                  />
+                  <Switch
+                    label="Use cached logos"
+                    description="Proxy channel logos through Dispatcharr"
+                    size="sm"
+                    checked={epgParams.cachedlogos}
+                    onChange={(event) =>
+                      setEpgParams((prev) => ({
+                        ...prev,
+                        cachedlogos: event.target.checked,
+                      }))
+                    }
+                  />
+                  <Select
+                    label="TVG-ID Source"
+                    description="Value used to match EPG channels to M3U streams"
+                    size="sm"
+                    value={epgParams.tvg_id_source}
+                    onChange={(value) =>
+                      setEpgParams((prev) => ({
+                        ...prev,
+                        tvg_id_source: value,
+                      }))
+                    }
+                    comboboxProps={{ withinPortal: false }}
+                    data={[
+                      { value: 'channel_number', label: 'Channel Number' },
+                      { value: 'tvg_id', label: 'TVG-ID' },
+                      { value: 'gracenote', label: 'Gracenote Station ID' },
+                    ]}
+                  />
+                  <NumberInput
+                    label="Days forward (0 = all)"
+                    description="Limit EPG to this many future days; 0 returns all available data"
+                    size="sm"
+                    min={0}
+                    max={365}
+                    value={epgParams.days}
+                    onChange={(value) =>
+                      setEpgParams((prev) => ({
+                        ...prev,
+                        days: value || 0,
+                      }))
+                    }
+                  />
+                  <NumberInput
+                    label="Days back (0 = none)"
+                    description="Include this many past days of EPG data (max 30)"
+                    size="sm"
+                    min={0}
+                    max={30}
+                    value={epgParams.prev_days}
+                    onChange={(value) =>
+                      setEpgParams((prev) => ({
+                        ...prev,
+                        prev_days: value || 0,
+                      }))
+                    }
+                  />
+                </Stack>
+              )}
+            </PopoverDropdown>
+          </Popover>
         </Flex>
 
         {/* Paper container: contains top toolbar and table (or ghost state) */}
@@ -1734,12 +1939,30 @@ const ChannelsTable = ({ onReady }) => {
           style={{
             display: 'flex',
             flexDirection: 'column',
-            height: 'calc(var(--app-content-height, 100vh) - 60px)',
+            height:
+              'calc(var(--app-content-height, 100vh) - var(--workspace-navigation-height, 0px) - 60px)',
             backgroundColor: '#27272A',
+            position: 'relative',
           }}
         >
+          <LoadingOverlay visible={isLoading} />
+          {queryError && (
+            <Alert
+              color="red"
+              className="workspace-query-error"
+              title="Channels could not be loaded"
+            >
+              Existing rows and selection are unchanged.
+              <Button
+                size="xs"
+                variant="default"
+                onClick={() => fetchData({ force: true })}
+              >
+                Retry channels
+              </Button>
+            </Alert>
+          )}
           <ChannelTableHeader
-            rows={rows}
             editChannel={editChannel}
             deleteChannels={handleDeleteChannels}
             selectedTableIds={table.selectedTableIds}
@@ -1756,6 +1979,49 @@ const ChannelsTable = ({ onReady }) => {
             setShowOnlyCatchupChannels={setShowOnlyCatchupChannels}
             visibilityFilter={visibilityFilter}
             setVisibilityFilter={setVisibilityFilter}
+            compact={paneWidth < 600}
+            mobileRows={mobileRows}
+            columnVisibility={columnVisibility}
+            setColumnVisibility={setColumnVisibility}
+            renderColumnFilters={() => (
+              <Stack gap="xs">
+                {!hasChannels && renderHeaderCell({ id: 'name' })}
+                {(mobileRows || columnVisibility.epg === false) &&
+                  renderHeaderCell({ id: 'epg', inPopover: true })}
+                {(mobileRows || columnVisibility.channel_group === false) &&
+                  renderHeaderCell({ id: 'channel_group', inPopover: true })}
+                <Select
+                  label="Sort channels"
+                  value={sorting[0]?.id ?? 'channel_number'}
+                  comboboxProps={{ withinPortal: false }}
+                  onChange={(id) => setSorting([{ id, desc: false }])}
+                  data={[
+                    { value: 'channel_number', label: 'Number' },
+                    { value: 'name', label: 'Name' },
+                    { value: 'epg', label: 'EPG' },
+                    { value: 'channel_group', label: 'Group' },
+                  ]}
+                />
+                <Switch
+                  label="Descending"
+                  checked={!!sorting[0]?.desc}
+                  onChange={(e) =>
+                    setSorting([
+                      {
+                        id: sorting[0]?.id ?? 'channel_number',
+                        desc: e.currentTarget.checked,
+                      },
+                    ])
+                  }
+                />
+                <Button
+                  variant="default"
+                  onClick={() => setTableFilters(DEFAULT_CHANNELS_FILTERS)}
+                >
+                  Clear filters
+                </Button>
+              </Stack>
+            )}
           />
 
           {/* Table or ghost empty state inside Paper */}
@@ -1770,19 +2036,36 @@ const ChannelsTable = ({ onReady }) => {
               style={{
                 display: 'flex',
                 flexDirection: 'column',
-                height: 'calc(var(--app-content-height, 100vh) - 100px)',
+                flex: 1,
+                minHeight: 0,
               }}
             >
               <Box
                 ref={tableScrollRef}
                 style={{
                   flex: 1,
+                  minHeight: 0,
+                  position: 'relative',
                   overflowY: 'hidden',
                   overflowX: 'auto',
                   border: 'solid 1px rgb(68,68,68)',
                   borderRadius: 'var(--mantine-radius-default)',
                 }}
               >
+                {!isLoading && !queryError && data.length === 0 && (
+                  <Box role="status" className="workspace-empty">
+                    <Text size="sm">
+                      No channels match the current filters.
+                    </Text>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      onClick={() => setTableFilters(DEFAULT_CHANNELS_FILTERS)}
+                    >
+                      Clear channel filters
+                    </Button>
+                  </Box>
+                )}
                 <DndContext
                   sensors={sensors}
                   collisionDetection={closestCenter}
@@ -1792,7 +2075,7 @@ const ChannelsTable = ({ onReady }) => {
                     items={rows.map((row) => row.id)}
                     strategy={verticalListSortingStrategy}
                   >
-                  <CustomTable table={table} />
+                    <CustomTable table={table} />
                   </SortableContext>
                 </DndContext>
               </Box>
@@ -1800,12 +2083,14 @@ const ChannelsTable = ({ onReady }) => {
               <Box
                 style={{
                   position: 'sticky',
+                  flexShrink: 0,
                   bottom: 0,
                   zIndex: 3,
                   backgroundColor: '#27272A',
                 }}
               >
                 <Group
+                  className="workspace-pagination"
                   gap={5}
                   justify="center"
                   style={{
@@ -1815,6 +2100,7 @@ const ChannelsTable = ({ onReady }) => {
                 >
                   <Text size="xs">Page Size</Text>
                   <NativeSelect
+                    aria-label="Channels page size"
                     size="xxs"
                     value={pagination.pageSize}
                     data={['25', '50', '100', '250', '500']}
@@ -1830,6 +2116,15 @@ const ChannelsTable = ({ onReady }) => {
                     style={{ paddingRight: 20 }}
                   />
                   <Text size="xs">{paginationString}</Text>
+                  <span
+                    className="mantine-visually-hidden"
+                    aria-live="polite"
+                    data-selection-count={table.selectedTableIds.length}
+                  >
+                    {table.selectedTableIds.length > 0
+                      ? `${table.selectedTableIds.length} channels selected`
+                      : ''}
+                  </span>
                 </Group>
               </Box>
             </Box>
