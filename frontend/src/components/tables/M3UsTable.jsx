@@ -143,6 +143,10 @@ const M3UTable = () => {
   const playlists = usePlaylistsStore((s) => s.playlists);
   const refreshProgress = usePlaylistsStore((s) => s.refreshProgress);
   const setRefreshProgress = usePlaylistsStore((s) => s.setRefreshProgress);
+  const setPlaylistStatus = usePlaylistsStore((s) => s.setPlaylistStatus);
+  const removeRefreshProgress = usePlaylistsStore(
+    (s) => s.removeRefreshProgress
+  );
   const editPlaylistId = usePlaylistsStore((s) => s.editPlaylistId);
   const setEditPlaylistId = usePlaylistsStore((s) => s.setEditPlaylistId);
 
@@ -171,6 +175,23 @@ const M3UTable = () => {
     { storage: 'session' }
   );
   const { fullDateFormat, fullDateTimeFormat } = useDateTimeFormat();
+
+  // If a refresh sits in 'initializing' with no server event (task
+  // queued/stuck, or a missed WebSocket message), resync from the API instead
+  // of showing stale state until the user reloads the page.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const { refreshProgress: rp, fetchPlaylist, reconcileRefreshProgress } =
+        usePlaylistsStore.getState();
+      Object.entries(rp).forEach(async ([id, p]) => {
+        if (p?.action !== 'initializing') return;
+        if (Date.now() - (p.since || 0) < 10000) return;
+        await fetchPlaylist(Number(id));
+        reconcileRefreshProgress();
+      });
+    }, 5000);
+    return () => clearInterval(timer);
+  }, []);
 
   const generateStatusString = (data) => {
     if (data.progress == 100) {
@@ -235,21 +256,25 @@ const M3UTable = () => {
       progress: 0,
       account: id,
       type: 'm3u_refresh',
+      since: Date.now(),
+    });
+
+    // Optimistically replace a stale error/success status; the backend will
+    // reconcile it via WebSocket once the task actually starts.
+    const previous = setPlaylistStatus(id, {
+      status: 'fetching',
+      last_message: 'Refresh in progress...',
     });
 
     try {
       await refreshPlaylist(id);
       // No need to set again since WebSocket will update us once the task starts
     } catch {
-      // If the API call fails, show an error state
-      setRefreshProgress(id, {
-        action: 'error',
-        progress: 0,
-        account: id,
-        type: 'm3u_refresh',
-        error: 'Failed to start refresh task',
-        status: 'error',
-      });
+      // The request never reached the backend, so the account is unchanged:
+      // undo the optimistic 'fetching' status and the 'initializing' row state.
+      // api.refreshPlaylist already showed an error toast.
+      if (previous) setPlaylistStatus(id, previous);
+      removeRefreshProgress(id);
     }
   };
 

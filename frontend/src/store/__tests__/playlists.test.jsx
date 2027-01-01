@@ -2,6 +2,7 @@ import { renderHook, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import usePlaylistsStore from '../playlists';
 import api from '../../api';
+import { resyncAll } from '../../utils/resync';
 
 vi.mock('../../api');
 
@@ -291,6 +292,126 @@ describe('usePlaylistsStore', () => {
 
     expect(result.current.refreshProgress).toEqual({
       account2: { action: 'refreshing', progress: 75 },
+    });
+  });
+
+  describe('setPlaylistStatus', () => {
+    it('merges only status fields and returns the previous values', () => {
+      const { result } = renderHook(() => usePlaylistsStore());
+      act(() => {
+        usePlaylistsStore.setState({
+          playlists: [
+            { id: 1, server_url: 'http://new', status: 'error', last_message: 'boom' },
+            { id: 2, server_url: 'http://other', status: 'success', last_message: 'ok' },
+          ],
+        });
+      });
+
+      let previous;
+      act(() => {
+        previous = result.current.setPlaylistStatus(1, {
+          status: 'fetching',
+          last_message: 'Refresh in progress...',
+        });
+      });
+
+      expect(previous).toEqual({ status: 'error', last_message: 'boom' });
+      expect(result.current.playlists[0]).toEqual({
+        id: 1,
+        server_url: 'http://new',
+        status: 'fetching',
+        last_message: 'Refresh in progress...',
+      });
+      expect(result.current.playlists[1].status).toBe('success');
+    });
+
+    it('does not discard fields updated since a stale render', () => {
+      const { result } = renderHook(() => usePlaylistsStore());
+      act(() => {
+        usePlaylistsStore.setState({
+          playlists: [{ id: 1, server_url: 'http://old', status: 'success', last_message: 'ok' }],
+        });
+      });
+      // Another path (e.g. the edit form) updates the URL after the render
+      // a memoized handler captured.
+      act(() => {
+        result.current.updatePlaylist({ id: 1, server_url: 'http://edited', status: 'success', last_message: 'ok' });
+      });
+      act(() => {
+        result.current.setPlaylistStatus(1, { status: 'fetching', last_message: 'x' });
+      });
+      expect(result.current.playlists[0].server_url).toBe('http://edited');
+    });
+
+    it('returns null and changes nothing for an unknown playlist', () => {
+      const { result } = renderHook(() => usePlaylistsStore());
+      act(() => {
+        usePlaylistsStore.setState({ playlists: [{ id: 1, status: 'success' }] });
+      });
+      let previous;
+      act(() => {
+        previous = result.current.setPlaylistStatus(99, { status: 'fetching', last_message: 'x' });
+      });
+      expect(previous).toBeNull();
+      expect(result.current.playlists).toEqual([{ id: 1, status: 'success' }]);
+    });
+  });
+
+  describe('resync registration', () => {
+    it('refetches playlists then reconciles progress when resyncAll runs', async () => {
+      api.getPlaylists.mockResolvedValue([{ id: 2, status: 'success', profiles: [] }]);
+      usePlaylistsStore.setState({
+        refreshProgress: { 2: { action: 'initializing', progress: 0 } },
+      });
+
+      await resyncAll({ force: true });
+
+      expect(api.getPlaylists).toHaveBeenCalled();
+      expect(usePlaylistsStore.getState().refreshProgress).toEqual({});
+    });
+  });
+
+  describe('reconcileRefreshProgress', () => {
+    it('drops entries whose playlist is not fetching or parsing', () => {
+      const { result } = renderHook(() => usePlaylistsStore());
+      act(() => {
+        usePlaylistsStore.setState({
+          playlists: [
+            { id: 1, status: 'success' },
+            { id: 2, status: 'fetching' },
+            { id: 3, status: 'parsing' },
+            { id: 4, status: 'error' },
+          ],
+          refreshProgress: {
+            1: { action: 'initializing', progress: 0 },
+            2: { action: 'downloading', progress: 40 },
+            3: { action: 'parsing', progress: 10 },
+            4: { action: 'error', progress: 0 },
+            99: { action: 'initializing', progress: 0 },
+          },
+        });
+      });
+
+      act(() => {
+        result.current.reconcileRefreshProgress();
+      });
+
+      expect(Object.keys(result.current.refreshProgress).sort()).toEqual(['2', '3']);
+    });
+
+    it('keeps the same state object when nothing needs removal', () => {
+      const { result } = renderHook(() => usePlaylistsStore());
+      act(() => {
+        usePlaylistsStore.setState({
+          playlists: [{ id: 2, status: 'fetching' }],
+          refreshProgress: { 2: { action: 'downloading', progress: 40 } },
+        });
+      });
+      const before = usePlaylistsStore.getState().refreshProgress;
+      act(() => {
+        result.current.reconcileRefreshProgress();
+      });
+      expect(usePlaylistsStore.getState().refreshProgress).toBe(before);
     });
   });
 

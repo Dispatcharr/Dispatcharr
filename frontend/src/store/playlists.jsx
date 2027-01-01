@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import api from '../api';
+import { registerResync } from '../utils/resync';
 
-const usePlaylistsStore = create((set) => ({
+const usePlaylistsStore = create((set, get) => ({
   playlists: [],
   profiles: {},
   refreshProgress: {},
@@ -131,6 +132,38 @@ const usePlaylistsStore = create((set) => ({
       };
     }),
 
+  // Merge status fields into the live store entry without replacing the
+  // entire object. Returns the previous values.
+  setPlaylistStatus: (id, { status, last_message }) => {
+    const prev = get().playlists.find((p) => p.id === id);
+    if (!prev) return null;
+    set((state) => ({
+      playlists: state.playlists.map((p) =>
+        p.id === id ? { ...p, status, last_message } : p
+      ),
+    }));
+    return { status: prev.status, last_message: prev.last_message };
+  },
+
+  // Drop client-side progress entries the server no longer considers active
+  // (e.g. after a missed websocket event or a failed refresh request), so
+  // they stop masking the real status/message from the API.
+  reconcileRefreshProgress: () =>
+    set((state) => {
+      const active = new Set(
+        state.playlists
+          .filter((p) => ['fetching', 'parsing'].includes(p.status))
+          .map((p) => String(p.id))
+      );
+      const kept = Object.fromEntries(
+        Object.entries(state.refreshProgress).filter(([id]) => active.has(id))
+      );
+      return Object.keys(kept).length ===
+        Object.keys(state.refreshProgress).length
+        ? state
+        : { refreshProgress: kept };
+    }),
+
   removeRefreshProgress: (id) =>
     set((state) => {
       const updatedProgress = { ...state.refreshProgress };
@@ -147,5 +180,13 @@ const usePlaylistsStore = create((set) => ({
       profileResult,
     })),
 }));
+
+// Catch up after missed WebSocket events (reconnect / long-hidden tab):
+// reload playlists, then drop progress entries the server no longer reports
+// as active so they stop masking the real status.
+registerResync('playlists', async () => {
+  await usePlaylistsStore.getState().fetchPlaylists();
+  usePlaylistsStore.getState().reconcileRefreshProgress();
+});
 
 export default usePlaylistsStore;

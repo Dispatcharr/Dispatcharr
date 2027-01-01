@@ -17,6 +17,7 @@ import useAuthStore from './store/auth';
 import useUsersStore from './store/users';
 import { refreshAfterPluginAction, usePluginStore } from './store/plugins.jsx';
 import { computeBackoffDelay } from './utils/backoff';
+import { installVisibilityResync, resyncAll } from './utils/resync';
 import { WebsocketContext } from './WebSocketContext';
 
 // UI WebSocket reconnect: grow slowly, cap at 30s, half-jitter so many tabs
@@ -53,6 +54,9 @@ export const WebsocketProvider = ({ children }) => {
   // previously cancelled backoff timers and reconnected in a tight loop.
   const reconnectAttemptsRef = useRef(0);
   const isReadyRef = useRef(false);
+  // Set on an unexpected close. Kept separate from reconnectAttemptsRef, which
+  // "Reconnect Now" resets to 0 and which only drives backoff.
+  const needsResyncRef = useRef(false);
   const intentionalCloseRef = useRef(false);
   const connectRef = useRef(null);
   const accessTokenRef = useRef(null);
@@ -169,6 +173,11 @@ export const WebsocketProvider = ({ children }) => {
         isReadyRef.current = true;
         setIsReady(true);
         setConnectionError(null);
+        // Events sent while disconnected are lost; resync registered stores.
+        if (needsResyncRef.current) {
+          needsResyncRef.current = false;
+          resyncAll({ force: true });
+        }
         reconnectAttemptsRef.current = 0;
         setReconnectAttempts(0);
       };
@@ -187,6 +196,7 @@ export const WebsocketProvider = ({ children }) => {
         if (ws.current !== socket) return;
 
         console.warn('WebSocket connection closed', event);
+        needsResyncRef.current = true;
         ws.current = null;
         isReadyRef.current = false;
         setIsReady(false);
@@ -1114,6 +1124,13 @@ export const WebsocketProvider = ({ children }) => {
       }
     };
   }, [clearReconnectTimer, isAuthenticated, accessToken, env_mode]);
+
+  // A tab left hidden for a while may have missed events; catch up when it
+  // comes back (threshold + debounce live in utils/resync).
+  useEffect(() => {
+    if (!isAuthenticated) return undefined;
+    return installVisibilityResync({ isSocketOpen: () => isReadyRef.current });
+  }, [isAuthenticated]);
 
   const ret = useMemo(() => {
     return [isReady, ws.current?.send.bind(ws.current), val];
