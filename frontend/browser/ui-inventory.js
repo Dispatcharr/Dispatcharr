@@ -157,6 +157,7 @@ export const surfaces = {
     components/tables/ChannelsTable/EditableCell.jsx
     components/tables/StreamsTable.jsx
     pages/Channels.jsx
+    pages/channels.css
   `),
   authentication: files(`
     components/forms/LoginForm.jsx

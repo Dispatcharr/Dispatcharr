@@ -12,6 +12,8 @@
     "test:watch": "vitest",
     "pretest:browser": "npm run build",
     "test:browser": "playwright test",
+    "pretest:browser:stress": "npm run build",
+    "test:browser:stress": "PLAYWRIGHT_STRESS=1 playwright test --grep @stress --workers=1",
     "test:inventory": "node scripts/check-ui-inventory.mjs"
   },
   "dependencies": {
