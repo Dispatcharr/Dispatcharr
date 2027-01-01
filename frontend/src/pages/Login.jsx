@@ -7,16 +7,16 @@ import { Center, Image, Loader, Paper, Stack } from '@mantine/core';
 import logo from '../assets/logo.png';
 
 export const LoginLoadingCard = () => (
-  <Center style={{ height: '100vh' }}>
+  <Center className="auth-viewport">
     <Paper
-      elevation={3}
+      className="auth-card"
       style={{
         padding: 30,
         width: '100%',
         maxWidth: 500,
       }}
     >
-      <Stack align="center" justify="center" spacing="lg" mih={280}>
+      <Stack align="center" justify="center" gap="lg" mih={280}>
         <Image
           src={logo}
           alt="Dispatcharr Logo"

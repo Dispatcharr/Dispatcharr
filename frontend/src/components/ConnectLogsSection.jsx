@@ -220,6 +220,8 @@ export default function ConnectLogsSection({ integrations }) {
           <Title order={4}>Logs</Title>
         </Group>
         <ActionIcon
+          aria-label={isExpanded ? 'Collapse delivery logs' : 'Expand delivery logs'}
+          aria-expanded={isExpanded}
           variant="subtle"
           onClick={() => setIsExpanded(!isExpanded)}
         >

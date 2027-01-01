@@ -7,7 +7,7 @@ export default function CollapsedTooltip({ label, textSelector, children }) {
 
   useEffect(() => {
     const wrapper = ref.current;
-    const container = wrapper?.closest('.available-plugin-card');
+    const container = wrapper?.closest('.available-plugin-card') ?? wrapper?.parentElement;
     if (!container) return;
     const update = () => {
       const text = wrapper.querySelector(textSelector);

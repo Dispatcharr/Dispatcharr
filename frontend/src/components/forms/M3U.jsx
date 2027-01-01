@@ -258,13 +258,12 @@ const M3U = ({
         scrollAreaComponent={Modal.NativeScrollArea}
         lockScroll={false}
         withinPortal={true}
-        trapFocus={false}
         yOffset="2vh"
       >
         <LoadingOverlay visible={form.submitting} overlayBlur={2} />
 
         <form onSubmit={form.onSubmit(onSubmit)}>
-          <Group align="flex-start" gap="md" wrap="nowrap">
+          <Group align="flex-start" gap="md" className="responsive-form-columns" wrap="nowrap">
             <Stack gap="xs" style={{ flex: 1, minWidth: 0 }}>
               <TextInput
                 id="name"

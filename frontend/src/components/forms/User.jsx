@@ -637,7 +637,7 @@ const User = ({ user = null, isOpen, onClose }) => {
           )}
         </Tabs>
 
-        <Group justify="flex-end" mt="md">
+        <Group justify="flex-end" mt="md" className="dialog-actions">
           {activeTab === 'app-data' && clearAllAppData && (
             <Button
               type="button"

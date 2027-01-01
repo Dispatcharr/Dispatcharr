@@ -160,6 +160,7 @@ const NotificationItem = ({ notification, onDismiss, onAction, onClose }) => {
             variant="subtle"
             color="gray"
             size="sm"
+            aria-label={`Dismiss ${notification.title}`}
             onClick={handleDismiss}
             style={{ position: 'absolute', top: 8, right: 8 }}
           >
@@ -171,9 +172,9 @@ const NotificationItem = ({ notification, onDismiss, onAction, onClose }) => {
         <ThemeIcon color={notificationColor} variant="light" size="md" radius="xl">
           {getNotificationIcon(notification.notification_type)}
         </ThemeIcon>
-        <Box style={{ flex: 1 }}>
+        <Box style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
           <Group gap="xs" mb={4}>
-            <Text size="sm" fw={600} lineClamp={1}>
+            <Text size="sm" fw={600}>
               {notification.title}
             </Text>
             {isDismissed && (
@@ -188,7 +189,7 @@ const NotificationItem = ({ notification, onDismiss, onAction, onClose }) => {
               </Badge>
             ) : null}
           </Group>
-          <Text size="xs" c="dimmed" lineClamp={5}>
+          <Text size="xs" c="dimmed">
             {notification.message}
           </Text>
 
@@ -333,13 +334,15 @@ const NotificationCenter = ({ onSettingAction }) => {
     <Popover
       opened={opened}
       onChange={setOpened}
-      width={380}
+      width="min(380px, calc(100vw - 24px))"
+      trapFocus
+      returnFocus
+      withinPortal
       position="bottom-end"
       shadow="lg"
       withArrow
     >
-      <PopoverTarget>
-        <Indicator
+      <Indicator
           color="red"
           size={16}
           label={unreadCount > 9 ? '9+' : unreadCount}
@@ -347,19 +350,23 @@ const NotificationCenter = ({ onSettingAction }) => {
           offset={4}
           processing={unreadCount > 0}
         >
-          <ActionIcon
+          <PopoverTarget>
+            <ActionIcon
             variant="subtle"
             color="gray"
             size="lg"
-            onClick={() => setOpened((o) => !o)}
+            onClick={(event) => {
+              event.currentTarget.focus();
+              setOpened((open) => !open);
+            }}
             aria-label="Notifications"
           >
             <Bell size={20} />
-          </ActionIcon>
-        </Indicator>
-      </PopoverTarget>
+            </ActionIcon>
+          </PopoverTarget>
+      </Indicator>
 
-      <PopoverDropdown p={0}>
+      <PopoverDropdown p={0} aria-label="Notifications">
         {/* Header */}
         <Group justify="space-between" p="sm" pb="xs">
           <Group gap="xs">
@@ -380,6 +387,7 @@ const NotificationCenter = ({ onSettingAction }) => {
                 variant="subtle"
                 color="gray"
                 size="sm"
+                aria-label={showDismissed ? 'Hide dismissed' : 'Show dismissed'}
                 onClick={() => setShowDismissed((prev) => !prev)}
               >
                 {showDismissed ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -391,6 +399,7 @@ const NotificationCenter = ({ onSettingAction }) => {
                   variant="subtle"
                   color="gray"
                   size="sm"
+                  aria-label="Mark all as read"
                   onClick={handleDismissAll}
                 >
                   <CheckCheck size={16} />
@@ -403,7 +412,7 @@ const NotificationCenter = ({ onSettingAction }) => {
         <Divider />
 
         {/* Notification list */}
-        <ScrollAreaAutosize mah={400} type="auto" offsetScrollbars>
+        <ScrollAreaAutosize mah="min(400px, calc(var(--app-viewport, 100vh) - 160px))" type="auto" offsetScrollbars>
           {displayedNotifications.length === 0 ? (
             <Box p="lg" ta="center">
               <ThemeIcon

@@ -42,7 +42,7 @@ const AboutModal = ({ isOpen, onClose }) => {
 
         <Divider />
 
-        <SimpleGrid cols={2} spacing="sm">
+        <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
           <Tooltip label="Visit the Dispatcharr documentation" position="top">
             <Button
               component="a"

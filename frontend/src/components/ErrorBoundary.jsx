@@ -228,7 +228,7 @@ class ErrorBoundary extends React.Component {
             color: '#f4f4f5',
             display: 'flex',
             justifyContent: 'center',
-            minHeight: '100vh',
+            minHeight: 'var(--app-viewport, 100vh)',
             padding: 24,
           }}
         >

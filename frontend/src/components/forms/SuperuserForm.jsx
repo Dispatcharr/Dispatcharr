@@ -91,6 +91,8 @@ function SuperuserForm() {
   const [setupHelpOpened, setSetupHelpOpened] = useState(
     initialSetupAllowed === false
   );
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
   const setSuperuserStatus = useAuthStore((s) => s.setSuperuserStatus);
   const fetchVersion = useSettingsStore((s) => s.fetchVersion);
   const storedVersion = useSettingsStore((s) => s.version);
@@ -109,6 +111,9 @@ function SuperuserForm() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (pending) return;
+    setPending(true);
+    setError('');
     try {
       const response = await createSuperUser(formData);
       if (response?.superuser_exists) {
@@ -122,18 +127,18 @@ function SuperuserForm() {
         }
         setSetupAllowed(false);
         setSetupHelpOpened(true);
+      } else {
+        setError(err?.message || 'Could not create the account. Please try again.');
       }
+    } finally {
+      setPending(false);
     }
   };
 
   return (
-    <Center
-      style={{
-        height: '100vh',
-      }}
-    >
+    <Center className="auth-viewport">
       <Paper
-        elevation={3}
+        className="auth-card"
         style={{
           padding: 30,
           width: '100%',
@@ -166,6 +171,7 @@ function SuperuserForm() {
               <TextInput
                 label="Username"
                 name="username"
+                autoComplete="username"
                 value={formData.username}
                 onChange={handleChange}
                 required
@@ -174,6 +180,7 @@ function SuperuserForm() {
                 label="Password"
                 type="password"
                 name="password"
+                autoComplete="new-password"
                 value={formData.password}
                 onChange={handleChange}
                 required
@@ -192,13 +199,17 @@ function SuperuserForm() {
                   size="sm"
                   component="button"
                   type="button"
-                  onClick={() => setSetupHelpOpened(true)}
+                  onClick={(event) => {
+                    event.currentTarget.focus();
+                    setSetupHelpOpened(true);
+                  }}
                 >
                   Remote setup help
                 </Anchor>
               </Group>
 
-              <Button type="submit" fullWidth>
+              {error && <Text role="alert" c="red">{error}</Text>}
+              <Button type="submit" fullWidth loading={pending} disabled={pending}>
                 Create Account
               </Button>
             </Stack>
@@ -210,7 +221,10 @@ function SuperuserForm() {
               Open the instructions to allow this IP for web setup, or create
               the admin account from the host.
             </Text>
-            <Button fullWidth onClick={() => setSetupHelpOpened(true)}>
+            <Button fullWidth onClick={(event) => {
+              event.currentTarget.focus();
+              setSetupHelpOpened(true);
+            }}>
               View setup instructions
             </Button>
           </Stack>

@@ -139,7 +139,7 @@ const ConfirmationDialog = ({
         />
       )}
 
-      <Group justify="flex-end">
+      <Group justify="flex-end" className="dialog-actions">
         <Button variant="outline" onClick={handleClose} disabled={loading}>
           {cancelLabel}
         </Button>

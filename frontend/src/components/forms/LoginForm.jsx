@@ -154,13 +154,9 @@ const LoginForm = () => {
   };
 
   return (
-    <Center
-      style={{
-        height: '100vh',
-      }}
-    >
+    <Center className="auth-viewport">
       <Paper
-        elevation={3}
+        className="auth-card"
         style={{
           padding: 30,
           width: '100%',
@@ -189,6 +185,7 @@ const LoginForm = () => {
             <TextInput
               label="Username"
               name="username"
+              autoComplete="username"
               value={formData.username}
               onChange={handleInputChange}
               required
@@ -198,6 +195,7 @@ const LoginForm = () => {
               label="Password"
               type="password"
               name="password"
+              autoComplete="current-password"
               value={formData.password}
               onChange={handleInputChange}
               // required
@@ -226,6 +224,7 @@ const LoginForm = () => {
                 type="button"
                 onClick={(e) => {
                   e.preventDefault();
+                  e.currentTarget.focus();
                   setForgotPasswordOpened(true);
                 }}
               >

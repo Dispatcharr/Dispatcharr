@@ -7,7 +7,7 @@ import {
   addServerGroup,
 } from '../../utils/forms/ServerGroupUtils';
 
-const ServerGroupForm = ({ serverGroup = null, isOpen, onClose, onSaved }) => {
+const ServerGroupForm = ({ serverGroup = null, isOpen, onClose, onSaved, onExitTransitionEnd }) => {
   const defaultValues = useMemo(
     () => ({
       name: serverGroup?.name || '',
@@ -42,14 +42,11 @@ const ServerGroupForm = ({ serverGroup = null, isOpen, onClose, onSaved }) => {
     reset(defaultValues);
   }, [defaultValues, reset]);
 
-  if (!isOpen) {
-    return null;
-  }
-
   return (
     <Modal
       opened={isOpen}
       onClose={onClose}
+      onExitTransitionEnd={onExitTransitionEnd}
       title="Server Group"
       centered
       withinPortal
