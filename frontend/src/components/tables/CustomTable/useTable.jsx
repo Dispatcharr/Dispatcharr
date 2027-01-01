@@ -6,7 +6,7 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, X } from 'lucide-react';
 
 const useTable = ({
   allRowIds,
@@ -31,6 +31,8 @@ const useTable = ({
   const selectedTableIdsRef = useRef(selectedTableIds);
   selectedTableIdsRef.current = selectedTableIds;
   const [expandedRowIds, setExpandedRowIds] = useState([]);
+  const expandedRowIdsRef = useRef(expandedRowIds);
+  expandedRowIdsRef.current = expandedRowIds;
   const [lastClickedId, setLastClickedId] = useState(null);
   const lastClickedIdRef = useRef(lastClickedId);
   lastClickedIdRef.current = lastClickedId;
@@ -209,177 +211,184 @@ const useTable = ({
     [clearPairedResizeMetrics]
   );
 
-  const onColumnResizePreview = useCallback((header, event) => {
-    clearPairedResizeMetrics();
-    resizePreviewCleanupRef.current?.();
-    const tableElement =
-      event.currentTarget.closest('[data-table-id]') ||
-      event.currentTarget.closest('.divTable');
-    const bodyElement = tableElement?.querySelector('.tbody');
-    if (!tableElement || !bodyElement) return;
-    const scrollElement = tableElement;
+  const onColumnResizePreview = useCallback(
+    (header, event) => {
+      clearPairedResizeMetrics();
+      resizePreviewCleanupRef.current?.();
+      const tableElement =
+        event.currentTarget.closest('[data-table-id]') ||
+        event.currentTarget.closest('.divTable');
+      const bodyElement = tableElement?.querySelector('.tbody');
+      if (!tableElement || !bodyElement) return;
+      const scrollElement = tableElement;
 
-    const getClientX = (pointerEvent) =>
-      pointerEvent.touches?.[0]?.clientX ?? pointerEvent.clientX;
-    const clamp = (value, minimum, maximum) =>
-      Math.max(minimum, Math.min(value, maximum));
-    const startX = getClientX(event);
-    const columnId = header.column.id;
-    // Safari does not reliably repaint flex sizing from CSS variable changes
-    // during a drag, so preview the affected cells with direct styles instead.
-    const bodyBounds = scrollElement.getBoundingClientRect();
-    const visibleRows = Array.from(
-      bodyElement.querySelectorAll('.native-table-row')
-    )
-      .filter((row) => {
+      const getClientX = (pointerEvent) =>
+        pointerEvent.touches?.[0]?.clientX ?? pointerEvent.clientX;
+      const clamp = (value, minimum, maximum) =>
+        Math.max(minimum, Math.min(value, maximum));
+      const startX = getClientX(event);
+      const columnId = header.column.id;
+      // Safari does not reliably repaint flex sizing from CSS variable changes
+      // during a drag, so preview the affected cells with direct styles instead.
+      const bodyBounds = scrollElement.getBoundingClientRect();
+      const visibleRows = Array.from(
+        bodyElement.querySelectorAll('.native-table-row')
+      ).filter((row) => {
         const bounds = row.getBoundingClientRect();
         return bounds.bottom > bodyBounds.top && bounds.top < bodyBounds.bottom;
       });
-    // Previewing visible rows avoids style work for the rest of a large page.
-    const getPreviewCells = (id) => {
-      const headerCell = tableElement.querySelector(
-        `.thead [data-column-id="${id}"]`
-      );
-      return [
-        headerCell,
-        ...visibleRows.flatMap((row) =>
-          Array.from(row.querySelectorAll(`[data-column-id="${id}"]`))
-        ),
-      ].filter(Boolean);
-    };
-    const pairedIndex = pairedColumnSizing?.findIndex(({ id }) => id === columnId);
-    const pairedColumn =
-      pairedIndex >= 0 ? pairedColumnSizing[pairedIndex] : null;
-    const pairedNeighbor = pairedColumnSizing?.[pairedIndex + 1];
-    let pairedMetrics;
-    if (pairedColumn && pairedNeighbor) {
-      const pairedSizing = pairedColumnSizing.map(
-        (column) => columnSizing[column.id] ?? column.size
-      );
-      const totalRatio = pairedSizing.reduce((total, size) => total + size, 0);
-      const totalWidth = pairedColumnSizing.reduce(
-        (total, column) =>
-          total +
-          (tableElement.querySelector(
-            `.thead [data-column-id="${column.id}"]`
-          )?.getBoundingClientRect().width || 0),
-        0
-      );
-      const ratioPerPixel = totalWidth ? totalRatio / totalWidth : 1;
-      const getMinimum = (column) =>
-        column.minRatio != null
-          ? column.minRatio * totalRatio
-          : column.minSize * ratioPerPixel;
-      const getMaximum = (column) =>
-        column.maxRatio != null
-          ? column.maxRatio * totalRatio
-          : (column.maxSize ?? Infinity) * ratioPerPixel;
-      const activeRatio = pairedSizing[pairedIndex];
-      const neighborRatio = pairedSizing[pairedIndex + 1];
-
-      pairedMetrics = {
-        activeRatio,
-        neighborRatio,
-        ratioPerPixel,
-        maxGrowth: Math.min(
-          getMaximum(pairedColumn) - activeRatio,
-          neighborRatio - getMinimum(pairedNeighbor)
-        ),
-        maxShrink: Math.min(
-          activeRatio - getMinimum(pairedColumn),
-          getMaximum(pairedNeighbor) - neighborRatio
-        ),
-      };
-    }
-
-    const pairedCells = pairedMetrics && {
-      active: getPreviewCells(pairedColumn.id),
-      neighbor: getPreviewCells(pairedNeighbor.id),
-    };
-    const cells = pairedCells
-      ? [...pairedCells.active, ...pairedCells.neighbor]
-      : getPreviewCells(columnId);
-    const originalStyles = cells.map((cell) => ({
-      cell,
-      flex: cell.style.flex,
-      width: cell.style.width,
-      maxWidth: cell.style.maxWidth,
-    }));
-    const initialScrollTop = scrollElement.scrollTop;
-    let pendingX = startX;
-
-    const updatePreview = () => {
-      const pixelDelta = pendingX - startX;
-      if (pairedMetrics) {
-        const delta = clamp(
-          pixelDelta * pairedMetrics.ratioPerPixel,
-          -pairedMetrics.maxShrink,
-          pairedMetrics.maxGrowth
+      // Previewing visible rows avoids style work for the rest of a large page.
+      const getPreviewCells = (id) => {
+        const headerCell = tableElement.querySelector(
+          `.thead [data-column-id="${id}"]`
         );
-        for (const cell of pairedCells.active) {
-          cell.style.flex = `${pairedMetrics.activeRatio + delta} 1 0%`;
-        }
-        for (const cell of pairedCells.neighbor) {
-          cell.style.flex = `${pairedMetrics.neighborRatio - delta} 1 0%`;
-        }
-        return;
-      }
-
-      const size = clamp(
-        header.getSize() + pixelDelta,
-        header.column.columnDef.minSize ?? 0,
-        header.column.columnDef.maxSize ?? Infinity
+        return [
+          headerCell,
+          ...visibleRows.flatMap((row) =>
+            Array.from(row.querySelectorAll(`[data-column-id="${id}"]`))
+          ),
+        ].filter(Boolean);
+      };
+      const pairedIndex = pairedColumnSizing?.findIndex(
+        ({ id }) => id === columnId
       );
-      for (const cell of cells) {
-        if (header.column.columnDef.flexRatio) {
-          cell.style.flex = `${size} 1 0%`;
-        } else {
-          cell.style.flex = `0 0 ${size}px`;
-          cell.style.width = `${size}px`;
-          cell.style.maxWidth = `${size}px`;
-        }
-      }
-    };
-    const onMove = (moveEvent) => {
-      moveEvent.preventDefault();
-      pendingX = getClientX(moveEvent);
-      updatePreview();
-    };
-    const preventScroll = (scrollEvent) => scrollEvent.preventDefault();
-    const restoreScrollPosition = () => {
-      scrollElement.scrollTop = initialScrollTop;
-    };
-    let isActive = true;
-    const cleanup = () => {
-      if (!isActive) return;
-      isActive = false;
-      for (const { cell, flex, width, maxWidth } of originalStyles) {
-        cell.style.flex = flex;
-        cell.style.width = width;
-        cell.style.maxWidth = maxWidth;
-      }
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('touchmove', onMove);
-      window.removeEventListener('wheel', preventScroll);
-      window.removeEventListener('blur', cleanup);
-      scrollElement.removeEventListener('scroll', restoreScrollPosition);
-      window.removeEventListener('mouseup', onEnd);
-      window.removeEventListener('touchend', onEnd);
-      window.removeEventListener('touchcancel', onEnd);
-      resizePreviewCleanupRef.current = null;
-    };
-    const onEnd = () => cleanup();
+      const pairedColumn =
+        pairedIndex >= 0 ? pairedColumnSizing[pairedIndex] : null;
+      const pairedNeighbor = pairedColumnSizing?.[pairedIndex + 1];
+      let pairedMetrics;
+      if (pairedColumn && pairedNeighbor) {
+        const pairedSizing = pairedColumnSizing.map(
+          (column) => columnSizing[column.id] ?? column.size
+        );
+        const totalRatio = pairedSizing.reduce(
+          (total, size) => total + size,
+          0
+        );
+        const totalWidth = pairedColumnSizing.reduce(
+          (total, column) =>
+            total +
+            (tableElement
+              .querySelector(`.thead [data-column-id="${column.id}"]`)
+              ?.getBoundingClientRect().width || 0),
+          0
+        );
+        const ratioPerPixel = totalWidth ? totalRatio / totalWidth : 1;
+        const getMinimum = (column) =>
+          column.minRatio != null
+            ? column.minRatio * totalRatio
+            : column.minSize * ratioPerPixel;
+        const getMaximum = (column) =>
+          column.maxRatio != null
+            ? column.maxRatio * totalRatio
+            : (column.maxSize ?? Infinity) * ratioPerPixel;
+        const activeRatio = pairedSizing[pairedIndex];
+        const neighborRatio = pairedSizing[pairedIndex + 1];
 
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('touchmove', onMove, { passive: false });
-    window.addEventListener('wheel', preventScroll, { passive: false });
-    scrollElement.addEventListener('scroll', restoreScrollPosition);
-    window.addEventListener('mouseup', onEnd, { once: true });
-    window.addEventListener('touchend', onEnd, { once: true });
-    window.addEventListener('touchcancel', onEnd, { once: true });
-    window.addEventListener('blur', cleanup, { once: true });
-    resizePreviewCleanupRef.current = cleanup;
-  }, [clearPairedResizeMetrics, columnSizing, pairedColumnSizing]);
+        pairedMetrics = {
+          activeRatio,
+          neighborRatio,
+          ratioPerPixel,
+          maxGrowth: Math.min(
+            getMaximum(pairedColumn) - activeRatio,
+            neighborRatio - getMinimum(pairedNeighbor)
+          ),
+          maxShrink: Math.min(
+            activeRatio - getMinimum(pairedColumn),
+            getMaximum(pairedNeighbor) - neighborRatio
+          ),
+        };
+      }
+
+      const pairedCells = pairedMetrics && {
+        active: getPreviewCells(pairedColumn.id),
+        neighbor: getPreviewCells(pairedNeighbor.id),
+      };
+      const cells = pairedCells
+        ? [...pairedCells.active, ...pairedCells.neighbor]
+        : getPreviewCells(columnId);
+      const originalStyles = cells.map((cell) => ({
+        cell,
+        flex: cell.style.flex,
+        width: cell.style.width,
+        maxWidth: cell.style.maxWidth,
+      }));
+      const initialScrollTop = scrollElement.scrollTop;
+      let pendingX = startX;
+
+      const updatePreview = () => {
+        const pixelDelta = pendingX - startX;
+        if (pairedMetrics) {
+          const delta = clamp(
+            pixelDelta * pairedMetrics.ratioPerPixel,
+            -pairedMetrics.maxShrink,
+            pairedMetrics.maxGrowth
+          );
+          for (const cell of pairedCells.active) {
+            cell.style.flex = `${pairedMetrics.activeRatio + delta} 1 0%`;
+          }
+          for (const cell of pairedCells.neighbor) {
+            cell.style.flex = `${pairedMetrics.neighborRatio - delta} 1 0%`;
+          }
+          return;
+        }
+
+        const size = clamp(
+          header.getSize() + pixelDelta,
+          header.column.columnDef.minSize ?? 0,
+          header.column.columnDef.maxSize ?? Infinity
+        );
+        for (const cell of cells) {
+          if (header.column.columnDef.flexRatio) {
+            cell.style.flex = `${size} 1 0%`;
+          } else {
+            cell.style.flex = `0 0 ${size}px`;
+            cell.style.width = `${size}px`;
+            cell.style.maxWidth = `${size}px`;
+          }
+        }
+      };
+      const onMove = (moveEvent) => {
+        moveEvent.preventDefault();
+        pendingX = getClientX(moveEvent);
+        updatePreview();
+      };
+      const preventScroll = (scrollEvent) => scrollEvent.preventDefault();
+      const restoreScrollPosition = () => {
+        scrollElement.scrollTop = initialScrollTop;
+      };
+      let isActive = true;
+      const cleanup = () => {
+        if (!isActive) return;
+        isActive = false;
+        for (const { cell, flex, width, maxWidth } of originalStyles) {
+          cell.style.flex = flex;
+          cell.style.width = width;
+          cell.style.maxWidth = maxWidth;
+        }
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('touchmove', onMove);
+        window.removeEventListener('wheel', preventScroll);
+        window.removeEventListener('blur', cleanup);
+        scrollElement.removeEventListener('scroll', restoreScrollPosition);
+        window.removeEventListener('mouseup', onEnd);
+        window.removeEventListener('touchend', onEnd);
+        window.removeEventListener('touchcancel', onEnd);
+        resizePreviewCleanupRef.current = null;
+      };
+      const onEnd = () => cleanup();
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('touchmove', onMove, { passive: false });
+      window.addEventListener('wheel', preventScroll, { passive: false });
+      scrollElement.addEventListener('scroll', restoreScrollPosition);
+      window.addEventListener('mouseup', onEnd, { once: true });
+      window.addEventListener('touchend', onEnd, { once: true });
+      window.addEventListener('touchcancel', onEnd, { once: true });
+      window.addEventListener('blur', cleanup, { once: true });
+      resizePreviewCleanupRef.current = cleanup;
+    },
+    [clearPairedResizeMetrics, columnSizing, pairedColumnSizing]
+  );
 
   const table = useReactTable({
     defaultColumn: {
@@ -436,17 +445,18 @@ const useTable = ({
     [allRowIds, updateSelectedTableIds]
   );
 
-  const onRowExpansion = (row) => {
-    const rowId = row.original.id;
-    let newIds;
-    setExpandedRowIds((prev) => {
-      newIds = prev.includes(rowId) ? [] : [rowId];
-      return newIds;
-    });
-    if (onRowExpansionChange) {
-      onRowExpansionChange(newIds);
-    }
-  };
+  const onRowExpansion = useCallback(
+    (row) => {
+      const rowId = row.original.id;
+      const newIds = expandedRowIdsRef.current.includes(rowId) ? [] : [rowId];
+      expandedRowIdsRef.current = newIds;
+      setExpandedRowIds(newIds);
+      if (onRowExpansionChange) {
+        onRowExpansionChange(newIds);
+      }
+    },
+    [onRowExpansionChange]
+  );
 
   // Handle the shift+click selection
   const handleShiftSelect = (rowId, isShiftKey) => {
@@ -481,7 +491,7 @@ const useTable = ({
   handleRowClickRef.current = (rowId, e) => {
     if (
       e.target.closest(
-        'button, a, input, select, textarea, [role="menuitem"], [role="option"], [role="button"]'
+        'button, a, input, select, textarea, label, [contenteditable="true"], [role="menuitem"], [role="option"], [role="button"], [role="switch"], [role="checkbox"]'
       )
     ) {
       return;
@@ -497,6 +507,15 @@ const useTable = ({
         setLastClickedId(rowId);
       }
       updateSelectedTableIds([...newSet]);
+    } else if (
+      options.activateRowOnClick &&
+      !(options.ignoreCellActivation && e.target !== e.currentTarget) &&
+      !window.getSelection()?.toString()
+    ) {
+      const row = table
+        .getRowModel()
+        .rows.find((item) => item.original.id === rowId);
+      if (row) onRowExpansion(row);
     }
   };
 
@@ -508,6 +527,19 @@ const useTable = ({
     const isExpanded = expandedRowIds.includes(row.original.id);
     switch (cell.column.id) {
       case 'select':
+        if (options.isRowUnavailable?.(row.original)) {
+          return (
+            <Center style={{ width: '100%' }}>
+              <Checkbox
+                size="xs"
+                checked
+                disabled
+                aria-label={`Already linked: ${row.original.name ?? row.original.id}`}
+                icon={({ className }) => <X className={className} />}
+              />
+            </Center>
+          );
+        }
         return (
           <Center style={{ width: '100%' }}>
             <Checkbox
@@ -572,11 +604,12 @@ const useTable = ({
       selectedTableIdsSet,
       expandedRowIds,
       expandedRowRenderer,
+      onRowExpansion,
       setSelectedTableIds,
       handleRowClickRef,
       // An explicit per-table option wins over the user's global preference.
       headerPinned: options.headerPinned ?? headerPinned,
-      setHeaderPinned,
+      setHeaderPinned: options.setHeaderPinned ?? setHeaderPinned,
       tableSize,
       setTableSize,
       tableId,
@@ -594,6 +627,7 @@ const useTable = ({
       expandedRowIds,
       expandedRowRenderer,
       allRowIds,
+      onRowExpansion,
       options,
       headerPinned,
       setHeaderPinned,
@@ -615,10 +649,17 @@ const useTable = ({
     onColumnResizePreview,
     onColumnResizeKey: (header, delta) => {
       const definition = header.column.columnDef;
-      const size = Math.max(definition.minSize ?? 0, Math.min(
-        definition.maxSize ?? Number.MAX_SAFE_INTEGER, header.getSize() + delta
-      ));
-      table.setColumnSizing((previous) => ({ ...previous, [header.column.id]: size }));
+      const size = Math.max(
+        definition.minSize ?? 0,
+        Math.min(
+          definition.maxSize ?? Number.MAX_SAFE_INTEGER,
+          header.getSize() + delta
+        )
+      );
+      table.setColumnSizing((previous) => ({
+        ...previous,
+        [header.column.id]: size,
+      }));
     },
   };
 };

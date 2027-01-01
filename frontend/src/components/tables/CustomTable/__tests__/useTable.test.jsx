@@ -1,10 +1,5 @@
 import React from 'react';
-import {
-  renderHook,
-  act,
-  render,
-  fireEvent,
-} from '@testing-library/react';
+import { renderHook, act, render, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -23,7 +18,9 @@ vi.mock('../../../../hooks/useTablePreferences', () => ({
 // ── Mantine core ───────────────────────────────────────────────────────────────
 vi.mock('@mantine/core', () => ({
   ActionIcon: ({ children, onClick, ...props }) => (
-    <button data-testid="center" onClick={onClick} {...props}>{children}</button>
+    <button data-testid="center" onClick={onClick} {...props}>
+      {children}
+    </button>
   ),
   Center: ({ children, style, onClick }) => (
     <div data-testid="center" style={style} onClick={onClick}>
@@ -101,6 +98,29 @@ describe('useTable', () => {
   // ── Initialization ─────────────────────────────────────────────────────────
 
   describe('initialization', () => {
+    it('toggles opt-in row expansion and reports each destination synchronously', () => {
+      setupMocks();
+      const row = makeRow(1);
+      vi.mocked(useReactTable).mockReturnValue({
+        getRowModel: () => ({ rows: [row] }),
+      });
+      const expansion = vi.fn();
+      const { result } = renderHook(() =>
+        useTable({
+          allRowIds: [1],
+          columns: [],
+          data: [row.original],
+          activateRowOnClick: true,
+          onRowExpansionChange: expansion,
+        })
+      );
+      act(() => result.current.handleRowClickRef.current(1, makeClickEvent()));
+      expect(result.current.expandedRowIds).toEqual([1]);
+      expect(expansion).toHaveBeenLastCalledWith([1]);
+      act(() => result.current.handleRowClickRef.current(1, makeClickEvent()));
+      expect(result.current.expandedRowIds).toEqual([]);
+      expect(expansion).toHaveBeenLastCalledWith([]);
+    });
     it('starts with an empty selectedTableIds array', () => {
       setupMocks();
       const { result } = renderHook(() =>
@@ -141,6 +161,24 @@ describe('useTable', () => {
       );
       expect(result.current.headerPinned).toBe(true);
       expect(result.current.tableSize).toBe('compact');
+    });
+
+    it('keeps a table-specific pin preference and setter together', () => {
+      setupMocks({ headerPinned: false });
+      const setHeaderPinned = vi.fn();
+      const { result } = renderHook(() =>
+        useTable({
+          allRowIds: [],
+          columns: [],
+          data: [],
+          headerPinned: true,
+          setHeaderPinned,
+        })
+      );
+      expect(result.current.headerPinned).toBe(true);
+      result.current.setHeaderPinned(false);
+      expect(setHeaderPinned).toHaveBeenCalledWith(false);
+      expect(useTablePreferences().setHeaderPinned).not.toHaveBeenCalled();
     });
 
     it('passes headerCellRenderFns through to the returned object', () => {
@@ -802,9 +840,7 @@ describe('useTable', () => {
     describe('bodyCellRenderFns override', () => {
       it('calls the custom render fn and renders its output for the matching column id', () => {
         setupMocks();
-        const customRenderFn = vi.fn(
-          () => <span data-testid="custom-cell" />
-        );
+        const customRenderFn = vi.fn(() => <span data-testid="custom-cell" />);
         const { result } = renderHook(() =>
           useTable({
             allRowIds: [],
@@ -885,7 +921,10 @@ describe('useTable', () => {
         function TestWrapper() {
           const table = useTable({ allRowIds: [1, 2], columns: [], data: [] });
           tableRef.current = table;
-          return table.renderBodyCell({ row: makeRow(1), cell: makeCell('select') });
+          return table.renderBodyCell({
+            row: makeRow(1),
+            cell: makeCell('select'),
+          });
         }
 
         const user = userEvent.setup();
@@ -903,7 +942,10 @@ describe('useTable', () => {
         function TestWrapper() {
           const table = useTable({ allRowIds: [1, 2], columns: [], data: [] });
           tableRef.current = table;
-          return table.renderBodyCell({ row: makeRow(1), cell: makeCell('select') });
+          return table.renderBodyCell({
+            row: makeRow(1),
+            cell: makeCell('select'),
+          });
         }
 
         const user = userEvent.setup();
@@ -925,9 +967,16 @@ describe('useTable', () => {
         const tableRef = { current: null };
 
         function TestWrapper() {
-          const table = useTable({ allRowIds: [1, 2, 3], columns: [], data: [] });
+          const table = useTable({
+            allRowIds: [1, 2, 3],
+            columns: [],
+            data: [],
+          });
           tableRef.current = table;
-          return table.renderBodyCell({ row: makeRow(1), cell: makeCell('select') });
+          return table.renderBodyCell({
+            row: makeRow(1),
+            cell: makeCell('select'),
+          });
         }
 
         const user = userEvent.setup();
@@ -1119,9 +1168,7 @@ describe('useTable', () => {
         );
 
         const cell = makeCell('some-data-column');
-        render(
-          result.current.renderBodyCell({ row: makeRow(1), cell })
-        );
+        render(result.current.renderBodyCell({ row: makeRow(1), cell }));
 
         expect(flexRender).toHaveBeenCalledWith(
           cell.column.columnDef.cell,

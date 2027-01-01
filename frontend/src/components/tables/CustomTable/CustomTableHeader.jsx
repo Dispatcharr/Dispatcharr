@@ -229,6 +229,7 @@ const CustomTableHeader = ({
       {onResetColumnSizing && (
         <button
           type="button"
+          className="table-reset-control"
           aria-label="Reset Widths and Sorting"
           title="Reset Widths and Sorting"
           onClick={(event) => {

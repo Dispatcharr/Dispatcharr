@@ -1,5 +1,11 @@
 import { Box, Flex } from '@mantine/core';
-import React, { useRef, useState, useId, useLayoutEffect } from 'react';
+import React, {
+  useRef,
+  useState,
+  useId,
+  useLayoutEffect,
+  useEffect,
+} from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { GripVertical } from 'lucide-react';
@@ -25,19 +31,29 @@ const MemoizedTableRow = React.memo(
     enableDragDrop,
     responsive,
     narrow,
+    activateRowOnClick,
+    rowReorderControlsRef,
   }) => {
     const [detailsOpen, setDetailsOpen] = useState(false);
     const rowDomId = useId();
     const rowRef = useRef(null);
+    const gesture = useRef(null);
+    const gestureCleanup = useRef(null);
+    useEffect(() => () => gestureCleanup.current?.(), []);
     useLayoutEffect(() => {
-      if (narrow && rowRef.current?.contains(document.activeElement) &&
-          document.activeElement.closest('[data-secondary]')) {
+      if (
+        narrow &&
+        rowRef.current?.contains(document.activeElement) &&
+        document.activeElement.closest('[data-secondary]')
+      ) {
         setDetailsOpen(true);
       }
     }, [narrow]);
-    const secondaryCells = responsive ? row.getVisibleCells().filter(
-      (cell) => !responsive.primaryColumns.includes(cell.column.id)
-    ) : [];
+    const secondaryCells = responsive
+      ? row
+          .getVisibleCells()
+          .filter((cell) => !responsive.primaryColumns.includes(cell.column.id))
+      : [];
     const renderBodyCell = renderBodyCellRef.current;
     const isUnlocked = useChannelsTableStore((s) => s.isUnlocked);
     const getRowStyles = getRowStylesRef.current;
@@ -54,11 +70,56 @@ const MemoizedTableRow = React.memo(
           ref={rowRef}
           data-row-id={row.original.id}
           data-details-open={detailsOpen || undefined}
+          tabIndex={activateRowOnClick ? 0 : undefined}
+          aria-expanded={activateRowOnClick ? isExpanded : undefined}
+          aria-controls={
+            activateRowOnClick ? `${rowDomId}-expanded` : undefined
+          }
           className={`tr ${index % 2 == 0 ? 'tr-even' : 'tr-odd'} ${customClassName}`}
           onMouseDown={(e) => {
             if (e.shiftKey) e.preventDefault();
           }}
-          onClick={(e) => handleRowClickRef?.current?.(row.original.id, e)}
+          onPointerDown={(e) => {
+            if (!activateRowOnClick) return;
+            gestureCleanup.current?.();
+            gesture.current = { x: e.clientX, y: e.clientY, canceled: false };
+            const move = (event) => {
+              const start = gesture.current;
+              if (
+                Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8
+              )
+                start.canceled = true;
+            };
+            const cancel = () => {
+              gesture.current.canceled = true;
+              cleanup();
+            };
+            const cleanup = () => {
+              window.removeEventListener('pointermove', move);
+              window.removeEventListener('pointerup', cleanup);
+              window.removeEventListener('pointercancel', cancel);
+              gestureCleanup.current = null;
+            };
+            window.addEventListener('pointermove', move, { passive: true });
+            window.addEventListener('pointerup', cleanup, { once: true });
+            window.addEventListener('pointercancel', cancel, { once: true });
+            gestureCleanup.current = cleanup;
+          }}
+          onClick={(e) => {
+            if (activateRowOnClick && gesture.current?.canceled) return;
+            handleRowClickRef?.current?.(row.original.id, e);
+          }}
+          onKeyDown={(e) => {
+            if (
+              !activateRowOnClick ||
+              e.target !== e.currentTarget ||
+              !['Enter', ' '].includes(e.key)
+            )
+              return;
+            e.preventDefault();
+            gesture.current = null;
+            handleRowClickRef?.current?.(row.original.id, e);
+          }}
           style={{
             display: 'flex',
             width: '100%',
@@ -70,9 +131,13 @@ const MemoizedTableRow = React.memo(
           }}
         >
           {row.getVisibleCells().map((cell) => {
-            const secondary = responsive && !responsive.primaryColumns.includes(cell.column.id);
-            const label = cell.column.columnDef.meta?.label ??
-              (typeof cell.column.columnDef.header === 'string' ? cell.column.columnDef.header : cell.column.id);
+            const secondary =
+              responsive && !responsive.primaryColumns.includes(cell.column.id);
+            const label =
+              cell.column.columnDef.meta?.label ??
+              (typeof cell.column.columnDef.header === 'string'
+                ? cell.column.columnDef.header
+                : cell.column.id);
             return (
               <Box
                 className="td"
@@ -92,7 +157,7 @@ const MemoizedTableRow = React.memo(
                         minWidth: 0,
                         ...(!cell.column.columnDef.flexRatio &&
                           cell.column.columnDef.maxSize && {
-                          maxWidth: `${cell.column.columnDef.maxSize}px`,
+                            maxWidth: `${cell.column.columnDef.maxSize}px`,
                           }),
                       }
                     : {
@@ -104,7 +169,9 @@ const MemoizedTableRow = React.memo(
                 }}
               >
                 <Flex align="center" style={{ height: '100%' }}>
-                  {responsive && <span className="responsive-field-label">{label}</span>}
+                  {responsive && (
+                    <span className="responsive-field-label">{label}</span>
+                  )}
                   {renderBodyCell({ row, cell })}
                 </Flex>
               </Box>
@@ -113,19 +180,25 @@ const MemoizedTableRow = React.memo(
           {secondaryCells.length > 0 && (
             <Box role="cell" className="responsive-details-control">
               <button
-              className="responsive-details-toggle"
-              type="button"
-              aria-expanded={detailsOpen}
-              aria-controls={secondaryCells.map((cell) => `${rowDomId}-${cell.column.id}`).join(' ')}
-              aria-label={`${detailsOpen ? 'Hide' : 'Show'} details for ${responsive.rowLabel?.(row.original) ?? row.original.name ?? row.original.id}`}
-              onClick={() => setDetailsOpen((open) => !open)}
-            >
-              {detailsOpen ? 'Hide details' : 'Show details'}
+                className="responsive-details-toggle"
+                type="button"
+                aria-expanded={detailsOpen}
+                aria-controls={secondaryCells
+                  .map((cell) => `${rowDomId}-${cell.column.id}`)
+                  .join(' ')}
+                aria-label={`${detailsOpen ? 'Hide' : 'Show'} details for ${responsive.rowLabel?.(row.original) ?? row.original.name ?? row.original.id}`}
+                onClick={() => setDetailsOpen((open) => !open)}
+              >
+                {detailsOpen ? 'Hide details' : 'Show details'}
               </button>
             </Box>
           )}
         </Box>
-        {isExpanded && expandedRowRendererRef.current({ row })}
+        {isExpanded && (
+          <Box id={`${rowDomId}-expanded`}>
+            {expandedRowRendererRef.current({ row })}
+          </Box>
+        )}
       </>
     );
 
@@ -137,6 +210,7 @@ const MemoizedTableRow = React.memo(
       <DraggableRowWrapper
         row={row}
         isUnlocked={isUnlocked}
+        controls={isUnlocked ? rowReorderControlsRef?.current?.(row) : null}
         key={`row-${row.id}`}
       >
         {content}
@@ -149,11 +223,13 @@ const MemoizedTableRow = React.memo(
       prev.index === next.index &&
       prev.isExpanded === next.isExpanded &&
       prev.isSelected === next.isSelected &&
-      prev.enableDragDrop === next.enableDragDrop
-      && prev.responsive === next.responsive
-      && prev.narrow === next.narrow
-      && prev.tableSize === next.tableSize
-      && prev.visibleColumnIds === next.visibleColumnIds
+      prev.enableDragDrop === next.enableDragDrop &&
+      prev.activateRowOnClick === next.activateRowOnClick &&
+      prev.responsive === next.responsive &&
+      prev.narrow === next.narrow &&
+      prev.tableSize === next.tableSize &&
+      prev.visibleColumnIds === next.visibleColumnIds &&
+      prev.rowStateKey === next.rowStateKey
     );
   }
 );
@@ -171,9 +247,14 @@ const CustomTableBody = ({
   tableSize = 'default',
   responsive,
   narrow,
+  activateRowOnClick,
+  rowStateKey,
+  rowReorderControls,
 }) => {
   const renderBodyCellRef = useRef(renderBodyCell);
   renderBodyCellRef.current = renderBodyCell;
+  const rowReorderControlsRef = useRef(rowReorderControls);
+  rowReorderControlsRef.current = rowReorderControls;
 
   const expandedRowRendererRef = useRef(expandedRowRenderer);
   expandedRowRendererRef.current = expandedRowRenderer;
@@ -184,10 +265,15 @@ const CustomTableBody = ({
   tableCellPropsRef.current = tableCellProps;
 
   const rows = getRowModel().rows;
-  const intrinsicRowHeight = intrinsicRowHeights[tableSize] ?? intrinsicRowHeights.default;
+  const intrinsicRowHeight =
+    intrinsicRowHeights[tableSize] ?? intrinsicRowHeights.default;
 
   return (
-    <Box role="rowgroup" className="tbody" style={{ flex: '0 0 auto', minHeight: 0 }}>
+    <Box
+      role="rowgroup"
+      className="tbody"
+      style={{ flex: '0 0 auto', minHeight: 0 }}
+    >
       {rows.map((row, index) => (
         <Box
           key={`row-${row.id}`}
@@ -214,8 +300,14 @@ const CustomTableBody = ({
             enableDragDrop={enableDragDrop}
             responsive={responsive}
             narrow={narrow}
+            activateRowOnClick={activateRowOnClick}
+            rowStateKey={rowStateKey}
+            rowReorderControlsRef={rowReorderControlsRef}
             tableSize={tableSize}
-            visibleColumnIds={row.getVisibleCells().map((cell) => cell.column.id).join()}
+            visibleColumnIds={row
+              .getVisibleCells()
+              .map((cell) => cell.column.id)
+              .join()}
           />
         </Box>
       ))}
@@ -223,11 +315,7 @@ const CustomTableBody = ({
   );
 };
 
-const DraggableRowWrapper = ({
-  row,
-  isUnlocked,
-  children,
-}) => {
+const DraggableRowWrapper = ({ row, isUnlocked, children, controls }) => {
   const {
     attributes,
     listeners,
@@ -237,7 +325,7 @@ const DraggableRowWrapper = ({
     isDragging,
   } = useSortable({
     id: row.id,
-    disabled: !isUnlocked,
+    disabled: !isUnlocked || !!controls,
   });
 
   const dragStyle = {
@@ -251,8 +339,14 @@ const DraggableRowWrapper = ({
     <Box ref={setNodeRef} style={dragStyle}>
       {isUnlocked && (
         <Box
-          {...attributes}
-          {...listeners}
+          {...(!controls && attributes)}
+          {...(!controls && listeners)}
+          data-row-drag-handle={!controls || undefined}
+          aria-label={
+            controls
+              ? undefined
+              : `Reorder ${row.original.name ?? row.original.id}`
+          }
           style={{
             position: 'absolute',
             left: 0,
@@ -262,14 +356,15 @@ const DraggableRowWrapper = ({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            cursor: isDragging ? 'grabbing' : 'grab',
+            cursor: controls ? undefined : isDragging ? 'grabbing' : 'grab',
             backgroundColor: 'rgba(255, 255, 255, 0.05)',
             borderRight: '1px solid rgba(255, 255, 255, 0.1)',
             borderBottom: '1px solid rgba(255, 255, 255, 0.05)',
             zIndex: 1,
+            touchAction: controls ? undefined : 'none',
           }}
         >
-          <GripVertical size={16} opacity={0.5} />
+          {controls || <GripVertical size={16} opacity={0.5} />}
         </Box>
       )}
       <div style={{ paddingLeft: isUnlocked ? 28 : 0, width: '100%' }}>

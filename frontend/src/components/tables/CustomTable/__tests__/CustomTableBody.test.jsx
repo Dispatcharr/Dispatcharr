@@ -260,6 +260,70 @@ describe('CustomTableBody', () => {
   });
 
   // ── Drag and drop ──────────────────────────────────────────────────────────
+  describe('opt-in row activation', () => {
+    it('names expanded content and activates from Enter/Space without trapping child controls', () => {
+      const activate = vi.fn();
+      render(
+        <CustomTableBody
+          {...defaultProps({
+            activateRowOnClick: true,
+            handleRowClickRef: { current: activate },
+            expandedRowIds: [1],
+          })}
+        />
+      );
+      const row = screen.getAllByRole('row')[0];
+      expect(row).toHaveAttribute('aria-expanded', 'true');
+      expect(
+        document.getElementById(row.getAttribute('aria-controls'))
+      ).toContainElement(screen.getByTestId('expanded-row'));
+      fireEvent.keyDown(row, { key: 'Enter' });
+      fireEvent.keyDown(row, { key: ' ' });
+      expect(activate).toHaveBeenCalledTimes(2);
+      fireEvent.keyDown(screen.getByTestId('cell-1-name'), { key: 'Enter' });
+      expect(activate).toHaveBeenCalledTimes(2);
+    });
+
+    it('suppresses drag-return and canceled pointer clicks without preventing native movement', () => {
+      const activate = vi.fn();
+      render(
+        <CustomTableBody
+          {...defaultProps({
+            activateRowOnClick: true,
+            handleRowClickRef: { current: activate },
+          })}
+        />
+      );
+      const row = screen.getAllByRole('row')[0];
+      fireEvent(
+        row,
+        new MouseEvent('pointerdown', {
+          bubbles: true,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+      fireEvent(
+        window,
+        new MouseEvent('pointermove', { clientX: 30, clientY: 10 })
+      );
+      fireEvent(
+        window,
+        new MouseEvent('pointermove', { clientX: 10, clientY: 10 })
+      );
+      fireEvent.pointerUp(window);
+      fireEvent.click(row);
+      expect(activate).not.toHaveBeenCalled();
+      fireEvent.pointerDown(row);
+      fireEvent.pointerCancel(window);
+      fireEvent.click(row);
+      expect(activate).not.toHaveBeenCalled();
+      fireEvent.pointerDown(row);
+      fireEvent.pointerUp(window);
+      fireEvent.click(row);
+      expect(activate).toHaveBeenCalledTimes(1);
+    });
+  });
 
   describe('drag and drop', () => {
     it('does not render grip handle when enableDragDrop is false', () => {

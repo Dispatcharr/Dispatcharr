@@ -9,7 +9,12 @@ const CustomTable = ({ table }) => {
   const [narrow, setNarrow] = useState(false);
   const breakpoint = table.responsive?.breakpoint;
   useEffect(() => {
-    if (!breakpoint || !containerRef.current || typeof ResizeObserver === 'undefined') return;
+    if (
+      !breakpoint ||
+      !containerRef.current ||
+      typeof ResizeObserver === 'undefined'
+    )
+      return;
     const observer = new ResizeObserver(([entry]) => {
       setNarrow(entry.contentRect.width < breakpoint);
     });
@@ -32,7 +37,7 @@ const CustomTable = ({ table }) => {
       headerGroups[0]?.headers.reduce((total, header) => {
         const colDef = header.column.columnDef;
         const size = colDef.grow
-          ? colDef.resizeMinSize ?? colDef.minSize ?? 0
+          ? (colDef.resizeMinSize ?? colDef.minSize ?? 0)
           : header.getSize();
         return total + size;
       }, 0) || 0
@@ -63,7 +68,7 @@ const CustomTable = ({ table }) => {
       role="table"
       aria-label={table.accessibleLabel ?? 'Data'}
       data-responsive={narrow || undefined}
-      className={`divTable table-striped table-size-${tableSize}`}
+      className={`divTable table-striped table-size-${tableSize} ${table.className ?? ''}`}
       data-table-id={table.tableId}
       style={{
         width: '100%',
@@ -107,6 +112,9 @@ const CustomTable = ({ table }) => {
         tableSize={table.tableSize}
         responsive={table.responsive}
         narrow={narrow}
+        activateRowOnClick={table.activateRowOnClick}
+        rowStateKey={table.rowStateKey}
+        rowReorderControls={table.rowReorderControls}
       />
     </Box>
   );
