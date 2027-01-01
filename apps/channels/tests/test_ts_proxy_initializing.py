@@ -44,6 +44,8 @@ def _make_stream_manager(tried_stream_ids=None, max_retries=3):
     sm.transcode_process = None
     sm._close_lock = threading.Lock()
     sm._close_in_progress = False
+    sm.http_reader = None
+    sm.stderr_reader_thread = None
     sm.current_stream_id = None
 
     buffer = MagicMock()

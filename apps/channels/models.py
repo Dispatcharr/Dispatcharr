@@ -1220,7 +1220,9 @@ class Channel(models.Model):
 
         current_profile_id_bytes = redis_client.get(assignment_key)
         if not current_profile_id_bytes:
-            logger.debug("Channel %s holds no M3U profile slot to move", self.uuid)
+            # A running channel should always hold one. Reserving here could
+            # leak a slot if a stop has just released it, so only report it.
+            logger.warning("Channel %s holds no M3U profile slot to move", self.uuid)
             return True
 
         current_profile_id = int(current_profile_id_bytes)

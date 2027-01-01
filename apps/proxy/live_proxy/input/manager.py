@@ -1,6 +1,8 @@
 """Stream connection management for TS proxy"""
 
 import functools
+import os
+import select
 import threading
 import time
 import subprocess
@@ -2200,7 +2202,6 @@ class StreamManager:
             pipe_fd = reader.start()
 
             # Wrap the file descriptor in a file object (same as transcode stdout)
-            import os
             sock = os.fdopen(pipe_fd, 'rb', buffering=0)
             if not self._publish_connection(sock, reader=reader):
                 return False
@@ -2336,6 +2337,64 @@ class StreamManager:
             if claimed:
                 self._switch_lock.release()
 
+    def _take_stream_slot(self, stream_id, m3u_profile_id, channel):
+        """Move the channel's connection slot to the profile a switch will use.
+
+        Returns False when it could not be moved. switch_refused is then True if
+        the profile had no free connection.
+        """
+        if not (stream_id and m3u_profile_id):
+            return True
+
+        from django.db import connection
+
+        try:
+            if channel is None:
+                channel = Channel.objects.get(uuid=self.channel_id)
+            if not channel.update_stream_profile(m3u_profile_id, stream_id=stream_id):
+                self.switch_refused = True
+                return False
+            return True
+        except Exception as e:
+            logger.error(f"Error updating stream profile for channel {self.channel_id}: {e}")
+            return False
+        finally:
+            # Always close database connection after profile update
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+    def _record_current_stream(self, stream_id):
+        """Make stream_id the current stream, if given. Returns the previous id."""
+        previous_stream_id = self.current_stream_id
+        if stream_id:
+            self.current_stream_id = stream_id
+            # Add stream ID to tried streams for proper tracking
+            self.tried_stream_ids.add(stream_id)
+            logger.info(
+                f"Updated stream ID from {previous_stream_id} to {stream_id} "
+                f"for channel {self.channel_id}"
+            )
+            # New stream gets its own buffering_timeout channel_error chance
+            if stream_id != previous_stream_id:
+                self.buffering_timeout_error_stream_id = self._NO_BUFFERING_TIMEOUT_ERROR
+        return previous_stream_id
+
+    @_holds_switch_lock
+    def reassign_stream(self, stream_id=None, m3u_profile_id=None, channel=None):
+        """Apply a switch that keeps the current URL, so the connection stays open.
+
+        The request can still name another stream or profile. Returns False,
+        changing nothing, when the profile's connection slot cannot be taken,
+        with switch_refused set as for update_url().
+        """
+        self.switch_refused = False
+        if not self._take_stream_slot(stream_id, m3u_profile_id, channel):
+            return False
+        self._record_current_stream(stream_id)
+        return True
+
     @_holds_switch_lock
     def update_url(self, new_url, stream_id=None, m3u_profile_id=None, reason=None,
                    previous_stream_name=None, previous_provider_name=None, channel=None):
@@ -2373,28 +2432,10 @@ class StreamManager:
 
         logger.info(f"Switching stream URL from {self.url} to {new_url} for channel {self.channel_id}")
 
-        from django.db import connection
-
         # Take the new profile's slot before closing anything, so a refused
         # switch leaves the current stream playing.
-        if stream_id and m3u_profile_id:
-            try:
-                if channel is None:
-                    channel = Channel.objects.get(uuid=self.channel_id)
-                if not channel.update_stream_profile(m3u_profile_id, stream_id=stream_id):
-                    self.switch_refused = True
-                    return False
-
-            except Exception as e:
-                logger.error(f"Error updating stream profile for channel {self.channel_id}: {e}")
-                return False
-
-            finally:
-                # Always close database connection after profile update
-                try:
-                    connection.close()
-                except Exception:
-                    pass
+        if not self._take_stream_slot(stream_id, m3u_profile_id, channel):
+            return False
 
         # CRITICAL: Set a flag to prevent immediate reconnection with old URL
         self.url_switching = True
@@ -2421,19 +2462,7 @@ class StreamManager:
             self._last_bitrate_db_save_time = 0
             self._bitrate_warmup_samples = 10
 
-            # Update stream ID if provided
-            previous_stream_id = self.current_stream_id
-            if stream_id:
-                self.current_stream_id = stream_id
-                # Add stream ID to tried streams for proper tracking
-                self.tried_stream_ids.add(stream_id)
-                logger.info(
-                    f"Updated stream ID from {previous_stream_id} to {stream_id} "
-                    f"for channel {self.channel_id}"
-                )
-                # New stream gets its own buffering_timeout channel_error chance
-                if stream_id != previous_stream_id:
-                    self.buffering_timeout_error_stream_id = self._NO_BUFFERING_TIMEOUT_ERROR
+            previous_stream_id = self._record_current_stream(stream_id)
 
             # Reset retry counter to allow immediate reconnect
             self._clear_connection_failure_history()
@@ -2826,9 +2855,9 @@ class StreamManager:
             if self._close_in_progress:
                 return
             self._close_in_progress = True
-            http_reader = getattr(self, "http_reader", None)
+            http_reader = self.http_reader
             proc, sock = self.transcode_process, self.socket
-            stderr_thread = getattr(self, "stderr_reader_thread", None)
+            stderr_thread = self.stderr_reader_thread
             self.http_reader = self.transcode_process = self.socket = None
 
         try:
@@ -2898,9 +2927,6 @@ class StreamManager:
             # same worker gets the same number from os.pipe(). Reading without
             # re-checking would either steal that channel's bytes or (on a
             # blocking fd) hang the whole worker forever.
-            import select as _select
-            import os as _os
-
             sock = self.socket
             try:
                 fd = sock.fileno()
@@ -2909,7 +2935,7 @@ class StreamManager:
                 return False
 
             try:
-                ready, _, _ = _select.select([fd], [], [], chunk_timeout)
+                ready, _, _ = select.select([fd], [], [], chunk_timeout)
             except (ValueError, OSError):
                 self.connected = False
                 return False
@@ -2924,7 +2950,7 @@ class StreamManager:
                 return False
 
             try:
-                chunk = _os.read(fd, Config.CHUNK_SIZE)
+                chunk = os.read(fd, Config.CHUNK_SIZE)
             except BlockingIOError:
                 # Nonblocking pipe, select was stale or raced with a drain.
                 return False

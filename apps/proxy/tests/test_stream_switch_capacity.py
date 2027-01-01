@@ -226,6 +226,53 @@ class ConcurrentSwitchCapacityTests(TestCase):
         self.assertEqual(self._count(M3URedisKeys.profile_connections(unlimited.id)), 0)
         self.assertEqual(self._count(M3URedisKeys.profile_connections(self.primary.id)), 0)
 
+    def test_stop_during_a_switch_frees_the_slot_it_moved_to(self):
+        backup = self._account("backup", max_streams=1)
+        channel, _, fallback, manager = self._running_channel(920, backup)
+
+        def stop_while_closing(_manager):
+            _manager.stopping = True
+
+        self.close_connection.side_effect = stop_while_closing
+        outcome = ChannelService.apply_manual_switch(
+            manager, manager.channel_id, fallback.url,
+            stream_id=fallback.id, m3u_profile_id=backup.id, channel=channel,
+        )
+        channel.release_stream()
+
+        self.assertEqual(outcome, SwitchOutcome.FAILED)
+        self.assertEqual(self._count(M3URedisKeys.profile_connections(backup.id)), 0)
+        self.assertEqual(self._count(M3URedisKeys.profile_connections(self.primary.id)), 0)
+
+    def test_switch_to_the_same_url_moves_the_slot_without_reconnecting(self):
+        backup = self._account("backup", max_streams=1)
+        channel, primary, fallback, manager = self._running_channel(921, backup)
+        Stream.objects.filter(pk=fallback.pk).update(url=primary.url)
+
+        response = self.client.post(f"/proxy/ts/next_stream/{channel.uuid}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self._count(M3URedisKeys.profile_connections(backup.id)), 1)
+        self.assertEqual(self._count(M3URedisKeys.profile_connections(self.primary.id)), 0)
+        self.assertEqual(self._count(M3URedisKeys.channel_profile(channel.id)), backup.id)
+        self.assertEqual(self._count(M3URedisKeys.channel_stream(channel.id)), fallback.id)
+        self.assertEqual(manager.current_stream_id, fallback.id)
+        self.close_connection.assert_not_called()
+
+    def test_switch_to_the_same_url_is_refused_when_the_profile_is_full(self):
+        backup = self._account("backup", max_streams=1)
+        channel, primary, fallback, manager = self._running_channel(922, backup)
+        reserve_profile_slot(backup, self.redis)
+
+        outcome = ChannelService.apply_manual_switch(
+            manager, manager.channel_id, primary.url,
+            stream_id=fallback.id, m3u_profile_id=backup.id, channel=channel,
+        )
+
+        self.assertEqual(outcome, SwitchOutcome.REFUSED)
+        self._assert_still_on_primary(channel, primary, manager)
+        self.assertEqual(self._count(M3URedisKeys.profile_connections(self.primary.id)), 1)
+
     def test_next_stream_loads_the_channel_once(self):
         backup = self._account("backup", max_streams=1)
         channel, _, fallback, manager = self._running_channel(914, backup)

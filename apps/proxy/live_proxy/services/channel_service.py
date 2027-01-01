@@ -418,10 +418,10 @@ class ChannelService:
                 )
                 logger.info(f"Stream URL change from {old_url} to {new_url}, result: {success}")
             else:
-                # update_url() returns False for the same URL. Treat it as success so
-                # the metadata is refreshed, without recording a new switch.
-                success = True
-                logger.info(f"Channel {channel_id} already using URL {new_url}, refreshing metadata only")
+                # The connection stays open, but the request can name another
+                # stream or profile, and the connection count follows it.
+                success = manager.reassign_stream(stream_id, m3u_profile_id, channel=channel)
+                logger.info(f"Channel {channel_id} already using URL {new_url}, result: {success}")
 
             # A stop does not wait for switches. Writing metadata now would bring
             # back keys its cleanup has already removed.
@@ -510,10 +510,11 @@ class ChannelService:
         # The channel's keys are only needed to recover it when this worker does
         # not hold it. SCAN walks the keyspace in batches, so Redis is not blocked.
         # It runs before the existence check, which can delete them.
-        redis_keys = None
+        has_redis_keys = None
         if proxy_server.redis_client and not (in_local_managers or in_local_buffers):
             try:
-                redis_keys = list(proxy_server.redis_client.scan_iter(
+                # any() stops scanning at the first match.
+                has_redis_keys = any(proxy_server.redis_client.scan_iter(
                     match=f"live:*:{channel_id}*", count=1000
                 ))
             except Exception as e:
@@ -526,12 +527,12 @@ class ChannelService:
         logger.info(f"Channel {channel_id} diagnostics: "
                    f"in_local_managers={in_local_managers}, "
                    f"in_local_buffers={in_local_buffers}, "
-                   f"redis_keys_count={len(redis_keys) if redis_keys is not None else 'not checked'}, "
+                   f"has_redis_keys={has_redis_keys}, "
                    f"channel_exists={channel_exists}")
 
         if not channel_exists:
             # Try to recover if Redis keys exist but channel check failed
-            if redis_keys:
+            if has_redis_keys:
                 logger.warning(f"Channel {channel_id} not detected but Redis keys exist. Forcing initialization.")
                 proxy_server.initialize_channel(new_url, channel_id, user_agent)
                 result = {
@@ -546,7 +547,7 @@ class ChannelService:
                     'diagnostics': {
                         'in_local_managers': in_local_managers,
                         'in_local_buffers': in_local_buffers,
-                        'redis_keys': redis_keys,
+                        'has_redis_keys': has_redis_keys,
                     }
                 }
         else:
