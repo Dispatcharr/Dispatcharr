@@ -12,6 +12,15 @@ dist
 dist-ssr
 *.local
 
+# Generated browser-test artifacts. Keep browser/ source and reviewed baselines.
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/
+/browser/.auth/
+/coverage/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

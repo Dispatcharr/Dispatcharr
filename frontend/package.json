@@ -9,7 +9,10 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest --run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "pretest:browser": "npm run build",
+    "test:browser": "playwright test",
+    "test:inventory": "node scripts/check-ui-inventory.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -48,6 +51,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.21.0",
+    "@playwright/test": "1.66.1",
     "@swc/core": "npm:@swc/wasm@1.16.20",
     "@swc/wasm": "^1.16.20",
     "@testing-library/dom": "^10.4.1",

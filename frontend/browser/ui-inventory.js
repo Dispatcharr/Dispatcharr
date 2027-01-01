@@ -1,0 +1,201 @@
+// Explicit ownership, not a claim that every workflow is browser-certified.
+// Adding/removing a production surface requires reconciling this manifest.
+const files = (text) => text.trim().split(/\s+/);
+
+export const surfaces = {
+  shell: files(`
+    components/AboutModal.jsx
+    components/AudioStreamBadge.jsx
+    components/CatchupIndicator.jsx
+    components/CollapsedTooltip.jsx
+    components/ConfirmationDialog.jsx
+    components/ErrorBoundary.jsx
+    components/LazyLogo.jsx
+    components/M3URefreshNotification.jsx
+    components/NotificationCenter.jsx
+    components/ResponsiveShell.jsx
+    components/SafeModeNotice.jsx
+    components/Sidebar.jsx
+    components/SlidingPanels.jsx
+    components/icons.jsx
+    components/sidebar.css
+  `),
+  operations: files(`
+    components/ConnectLogsSection.jsx
+    components/DownloadLogButton.jsx
+    components/SystemEvents.jsx
+    components/cards/StreamConnectionCard.jsx
+    components/cards/TimeshiftConnectionCard.jsx
+    components/cards/VodConnectionCard.jsx
+    components/forms/Connection.jsx
+    pages/Connect.jsx
+    pages/LogFileView.jsx
+    pages/LogFiles.jsx
+    pages/Stats.jsx
+  `),
+  retained: files(`
+    components/EvenlyWrappedPills.jsx
+    components/theme/Button.jsx
+  `),
+  plugins: files(`
+    components/Field.jsx
+    components/PluginActionList.jsx
+    components/PluginDetailPanel.jsx
+    components/PluginEnableConfirmModal.jsx
+    components/PluginFieldList.jsx
+    components/PluginFileField.jsx
+    components/PluginHeader.jsx
+    components/PluginListOnboarding.jsx
+    components/PluginManifestMessages.jsx
+    components/PluginPageActions.jsx
+    components/PluginRepositoryIcon.jsx
+    components/PluginTableField.jsx
+    components/PluginWarnings.jsx
+    components/cards/AvailablePluginCard.css
+    components/cards/AvailablePluginCard.jsx
+    components/cards/PluginCard.jsx
+    components/modals/ManageReposModal.jsx
+    components/theme/SizedInstallButton.jsx
+    pages/PluginBrowse.jsx
+    pages/PluginDetail.jsx
+    pages/Plugins.jsx
+    pages/plugin-detail.css
+  `),
+  viewing: files(`
+    components/FloatingVideo.jsx
+    components/GuideRow.jsx
+    components/HourTimeline.jsx
+    components/ProgramDetailModal.jsx
+    components/ProgramPreview.jsx
+    components/ProgramSearchPanel.jsx
+    components/RecordingIndicator.jsx
+    components/RecordingSynopsis.jsx
+    components/SeriesModal.jsx
+    components/VODModal.jsx
+    components/cards/RecordingCard.jsx
+    components/cards/SeriesCard.jsx
+    components/cards/VODCard.jsx
+    components/forms/ProgramRecordingModal.jsx
+    components/forms/Recording.jsx
+    components/forms/RecordingDetailsModal.jsx
+    components/forms/RecurringRuleModal.jsx
+    components/forms/SeriesRecordingModal.jsx
+    components/forms/SeriesRuleEditorModal.jsx
+    components/modals/YouTubeTrailerModal.jsx
+    pages/DVR.jsx
+    pages/Guide.jsx
+    pages/VODs.jsx
+    pages/guide.css
+  `),
+  sources: files(`
+    components/ServerGroupsManagerModal.jsx
+    components/forms/AccountInfoModal.jsx
+    components/forms/AutoSyncAdvanced.jsx
+    components/forms/AutoSyncBasic.jsx
+    components/forms/AutoSyncOrphanCleanup.jsx
+    components/forms/CronBuilder.jsx
+    components/forms/DummyEPG.jsx
+    components/forms/EPG.jsx
+    components/forms/GroupConfigureModal.jsx
+    components/forms/LiveGroupFilter.jsx
+    components/forms/M3U.jsx
+    components/forms/M3UFilter.jsx
+    components/forms/M3UFilters.jsx
+    components/forms/M3UGroupFilter.jsx
+    components/forms/M3UProfile.jsx
+    components/forms/M3UProfiles.jsx
+    components/forms/ScheduleInput.jsx
+    components/forms/ServerGroup.jsx
+    components/forms/VODCategoryFilter.jsx
+    components/tables/EPGsTable.jsx
+    components/tables/M3UsTable.jsx
+    components/tables/ServerGroupsTable.jsx
+    pages/ContentSources.jsx
+  `),
+  administration: files(`
+    components/backups/BackupManager.jsx
+    components/forms/ApiKeyQrPopover.jsx
+    components/forms/OutputProfile.jsx
+    components/forms/StreamProfile.jsx
+    components/forms/User.jsx
+    components/forms/UserAgent.jsx
+    components/forms/UserAppData.jsx
+    components/forms/settings/ConnectionSecurityPanel.jsx
+    components/forms/settings/DvrSettingsForm.jsx
+    components/forms/settings/EpgSettingsForm.jsx
+    components/forms/settings/NavOrderForm.jsx
+    components/forms/settings/NetworkAccessForm.jsx
+    components/forms/settings/ProxySettingsForm.jsx
+    components/forms/settings/ReverseProxyAuthForm.jsx
+    components/forms/settings/StreamSettingsForm.jsx
+    components/forms/settings/SystemSettingsForm.jsx
+    components/forms/settings/UiSettingsForm.jsx
+    components/forms/settings/UserLimitsForm.jsx
+    components/tables/OutputProfilesTable.jsx
+    components/tables/StreamProfilesTable.jsx
+    components/tables/UserAgentsTable.jsx
+    components/tables/UsersTable.jsx
+    pages/Settings.jsx
+    pages/Users.jsx
+  `),
+  channels: files(`
+    components/forms/AssignChannelNumbers.jsx
+    components/forms/Channel.jsx
+    components/forms/ChannelBatch.jsx
+    components/forms/ChannelGroup.jsx
+    components/forms/GroupManager.jsx
+    components/forms/Stream.jsx
+    components/modals/AddToProfileModal.jsx
+    components/modals/CreateChannelModal.jsx
+    components/modals/EPGMatchModal.jsx
+    components/modals/ProfileModal.jsx
+    components/tables/ChannelTableStreams.jsx
+    components/tables/ChannelsTable.jsx
+    components/tables/ChannelsTable/ChannelTableHeader.jsx
+    components/tables/ChannelsTable/ChannelsTableOnboarding.jsx
+    components/tables/ChannelsTable/DraggableRow.jsx
+    components/tables/ChannelsTable/EditableCell.jsx
+    components/tables/StreamsTable.jsx
+    pages/Channels.jsx
+  `),
+  authentication: files(`
+    components/forms/LoginForm.jsx
+    components/forms/SuperuserForm.jsx
+    pages/Login.jsx
+  `),
+  assets: files(`
+    components/forms/Logo.jsx
+    components/tables/LogosTable.jsx
+    components/tables/VODLogosTable.jsx
+    pages/Logos.jsx
+  `),
+  tables: files(`
+    components/tables/CustomTable/CustomTable.jsx
+    components/tables/CustomTable/CustomTableBody.jsx
+    components/tables/CustomTable/CustomTableHeader.jsx
+    components/tables/CustomTable/MultiSelectHeaderWrapper.jsx
+    components/tables/CustomTable/index.jsx
+    components/tables/CustomTable/useTable.jsx
+    components/tables/table.css
+    components/tables/tableSortingUtils.jsx
+  `),
+};
+
+export const tableConsumers = files(`
+  components/tables/ChannelsTable.jsx
+  components/tables/StreamsTable.jsx
+  components/tables/M3UsTable.jsx
+  components/tables/EPGsTable.jsx
+  components/tables/LogosTable.jsx
+  components/tables/VODLogosTable.jsx
+  components/tables/UsersTable.jsx
+  components/tables/ServerGroupsTable.jsx
+  components/tables/StreamProfilesTable.jsx
+  components/tables/OutputProfilesTable.jsx
+  components/tables/UserAgentsTable.jsx
+  components/backups/BackupManager.jsx
+  components/forms/UserAppData.jsx
+  components/ConnectLogsSection.jsx
+  components/cards/StreamConnectionCard.jsx
+  pages/LogFiles.jsx
+`);
