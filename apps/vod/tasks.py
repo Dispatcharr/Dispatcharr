@@ -5,17 +5,19 @@ from django.db.models import F, OuterRef, Q, Subquery, TextField, Value
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Coalesce, Lower
 from apps.m3u.models import M3UAccount
-from apps.m3u.utils import parse_is_adult
+from apps.m3u.utils import merge_refresh_message, parse_is_adult, record_refresh_metrics
+from dispatcharr.safe_mode import skip_periodic_refresh
 from core.xtream_codes import Client as XtreamCodesClient
 from core.utils import (
     acquire_owned_task_lock, release_owned_task_lock, TaskLockRenewer,
+    ensure_custom_properties_dict,
     truncate_with_warning,
 )
 from .models import (
     VODCategory, Series, Movie, Episode, VODLogo,
     M3USeriesRelation, M3UMovieRelation, M3UEpisodeRelation, M3UVODCategoryRelation
 )
-from .utils import category_language
+from .utils import VODRefreshProgress, category_language
 from datetime import datetime
 import logging
 import json
@@ -97,7 +99,8 @@ def lookup_by_name_year(model, name_year_language_keys):
     return found
 
 
-@shared_task
+@shared_task(max_retries=120, default_retry_delay=30)
+@skip_periodic_refresh("Scheduled VOD refresh skipped in safe mode.")
 def refresh_vod_content(account_id):
     """Refresh VOD content for an M3U account with batch processing for improved performance"""
     token = acquire_owned_task_lock("refresh_vod_content", account_id)
@@ -118,6 +121,35 @@ def refresh_vod_content(account_id):
 
 
 def _refresh_vod_content(account_id):
+    """Wait for a running Live TV import of the same account before importing VOD."""
+    lock_name = "refresh_single_m3u_account"
+    lock_token = acquire_owned_task_lock(lock_name, account_id)
+    if not lock_token:
+        raise refresh_vod_content.retry(countdown=30)
+
+    lock_renewer = None
+    try:
+        lock_renewer = TaskLockRenewer(lock_name, account_id, expected_value=lock_token)
+        lock_renewer.start()
+        return _import_vod_content(account_id)
+    finally:
+        try:
+            if lock_renewer is not None:
+                lock_renewer.stop()
+        finally:
+            release_owned_task_lock(lock_name, account_id, lock_token)
+
+
+def _save_vod_refresh_message(account_id, message):
+    """Store the VOD result next to the last Live TV result of the account."""
+    accounts = M3UAccount.objects.filter(pk=account_id)
+    current = accounts.values_list("last_message", flat=True).first()
+    message = merge_refresh_message(current, message)
+    accounts.update(last_message=message)
+    return message
+
+
+def _import_vod_content(account_id):
     # Import here to avoid circular import
     from apps.m3u.tasks import send_m3u_update
 
@@ -128,11 +160,16 @@ def _refresh_vod_content(account_id):
             logger.warning(f"VOD refresh called for non-XC account {account_id}")
             return "VOD refresh only available for XtreamCodes accounts"
 
+        if not ensure_custom_properties_dict(account.custom_properties).get("enable_vod", False):
+            logger.info(f"Skipping queued VOD refresh for account {account_id}: VOD scanning is disabled")
+            return "VOD refresh skipped: VOD scanning is disabled"
+
         logger.info(f"Starting batch VOD refresh for account {account.name}")
         start_time = timezone.now()
 
         # Send start notification
-        send_m3u_update(account_id, "vod_refresh", 0, status="processing")
+        progress = VODRefreshProgress(account_id)
+        progress.send("Connecting to provider", 0)
 
         with XtreamCodesClient(
             account.server_url,
@@ -141,6 +178,7 @@ def _refresh_vod_content(account_id):
             account.get_user_agent_string()
         ) as client:
 
+            progress.send("Fetching categories", 5)
             category_maps = refresh_categories(account.id, client)
             if category_maps is None:
                 message = (
@@ -150,6 +188,7 @@ def _refresh_vod_content(account_id):
                 logger.warning(message)
                 send_m3u_update(account_id, "vod_refresh", 100, status="error",
                                message=f"VOD refresh failed: {message}")
+                _save_vod_refresh_message(account_id, f"VOD refresh failed: {message}")
                 return f"VOD refresh failed: {message}"
 
             movie_categories, series_categories = category_maps
@@ -161,34 +200,64 @@ def _refresh_vod_content(account_id):
             }
 
             # Refresh movies with batch processing (pass scan start time)
-            refresh_movies(client, account, movie_categories, relations, scan_start_time=start_time)
+            movie_provider_total = refresh_movies(
+                client, account, movie_categories, relations,
+                scan_start_time=start_time, progress=progress,
+            )
 
             # Refresh series with batch processing (pass scan start time)
-            refresh_series(client, account, series_categories, relations, scan_start_time=start_time)
+            series_provider_total = refresh_series(
+                client, account, series_categories, relations,
+                scan_start_time=start_time, progress=progress,
+            )
 
         # Reconcile language once per account refresh, not per batch. Relations
         # stay pinned during the batch (see process_movie_batch /
         # process_series_batch). Must run before cleanup_orphaned_vod_content
         # so cleanup's orphan-deletion stays a backstop, not the primary mechanism.
         logger.info(f"Reconciling VOD language identity for account {account.name}")
+        progress.send("Cleaning up", 95)
         movie_summary = reconcile_movie_language_identity(account, scan_start_time=start_time)
         series_summary = reconcile_series_language_identity(account, scan_start_time=start_time)
-
-        end_time = timezone.now()
-        duration = (end_time - start_time).total_seconds()
-
-        skip_note = _language_skip_note(movie_summary, series_summary)
-        completion = f"Batch VOD refresh completed for account {account.name} in {duration:.2f} seconds{skip_note}"
-        logger.info(completion)
 
         # Cleanup orphaned VOD content after refresh (scoped to this account only)
         logger.info(f"Starting cleanup of orphaned VOD content for account {account.name}")
         cleanup_result = cleanup_orphaned_vod_content(account_id=account_id, scan_start_time=start_time)
         logger.info(f"VOD cleanup completed: {cleanup_result}")
+        selected_movies = M3UMovieRelation.objects.filter(
+            m3u_account_id=account_id, last_seen__gte=start_time
+        ).count()
+        selected_series = M3USeriesRelation.objects.filter(
+            m3u_account_id=account_id, last_seen__gte=start_time
+        ).count()
+        end_time = timezone.now()
+        duration = (end_time - start_time).total_seconds()
+        skip_note = _language_skip_note(movie_summary, series_summary)
+        completion = f"Batch VOD refresh completed for account {account.name} in {duration:.2f} seconds{skip_note}"
+        logger.info(completion)
+
+        record_refresh_metrics(
+            account_id,
+            "vod",
+            {
+                "movies": {
+                    "provider_total": movie_provider_total,
+                    "selected_total": selected_movies,
+                },
+                "series": {
+                    "provider_total": series_provider_total,
+                    "selected_total": selected_series,
+                },
+            },
+            duration,
+            end_time,
+        )
 
         # Send completion notification
-        send_m3u_update(account_id, "vod_refresh", 100, status="success",
-                       message=f"VOD refresh completed in {duration:.2f} seconds{skip_note}")
+        message = _save_vod_refresh_message(
+            account_id, f"VOD refresh completed in {duration:.2f} seconds{skip_note}"
+        )
+        send_m3u_update(account_id, "vod_refresh", 100, status="success", message=message)
 
         return completion
 
@@ -200,6 +269,7 @@ def _refresh_vod_content(account_id):
         # Send error notification
         send_m3u_update(account_id, "vod_refresh", 100, status="error",
                        message=f"VOD refresh failed: {str(e)}")
+        _save_vod_refresh_message(account_id, f"VOD refresh failed: {str(e)}")
 
         return f"VOD refresh failed: {str(e)}"
 
@@ -257,7 +327,9 @@ def refresh_categories(account_id, client=None):
 
     return movies_category_id_map, series_category_id_map
 
-def refresh_movies(client, account, categories_by_provider, relations, scan_start_time=None):
+def refresh_movies(
+    client, account, categories_by_provider, relations, scan_start_time=None, progress=None
+):
     """Refresh movie content using single API call for all movies"""
     logger.info(f"Refreshing movies for account {account.name}")
 
@@ -294,6 +366,8 @@ def refresh_movies(client, account, categories_by_provider, relations, scan_star
 
     # Get all movies in a single API call
     logger.info("Fetching all movies from provider...")
+    if progress:
+        progress.send("Fetching movies", 10)
     all_movies_data = client.get_vod_streams()  # No category_id = get all movies
 
     # Process movies in chunks using the simple approach
@@ -307,12 +381,23 @@ def refresh_movies(client, account, categories_by_provider, relations, scan_star
 
         logger.info(f"Processing movie chunk {chunk_num}/{total_chunks} ({len(chunk)} movies)")
         process_movie_batch(account, chunk, categories_by_provider, relations, scan_start_time)
+        if progress:
+            processed = i + len(chunk)
+            progress.send(
+                "Processing movies",
+                10 + 45 * processed / total_movies,
+                processed=processed,
+                total=total_movies,
+            )
 
     del all_movies_data
     logger.info(f"Completed processing all {total_movies} movies in {total_chunks} chunks")
+    return total_movies
 
 
-def refresh_series(client, account, categories_by_provider, relations, scan_start_time=None):
+def refresh_series(
+    client, account, categories_by_provider, relations, scan_start_time=None, progress=None
+):
     """Refresh series content using single API call for all series"""
     logger.info(f"Refreshing series for account {account.name}")
 
@@ -349,6 +434,8 @@ def refresh_series(client, account, categories_by_provider, relations, scan_star
 
     # Get all series in a single API call
     logger.info("Fetching all series from provider...")
+    if progress:
+        progress.send("Fetching series", 55)
     all_series_data = client.get_series()  # No category_id = get all series
 
     # Process series in chunks using the simple approach
@@ -362,9 +449,18 @@ def refresh_series(client, account, categories_by_provider, relations, scan_star
 
         logger.info(f"Processing series chunk {chunk_num}/{total_chunks} ({len(chunk)} series)")
         process_series_batch(account, chunk, categories_by_provider, relations, scan_start_time)
+        if progress:
+            processed = i + len(chunk)
+            progress.send(
+                "Processing series",
+                55 + 40 * processed / total_series,
+                processed=processed,
+                total=total_series,
+            )
 
     del all_series_data
     logger.info(f"Completed processing all {total_series} series in {total_chunks} chunks")
+    return total_series
 
 
 def batch_create_categories(categories_data, category_type, account):

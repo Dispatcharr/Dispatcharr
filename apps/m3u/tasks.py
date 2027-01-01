@@ -30,6 +30,7 @@ from core.utils import (
     release_task_lock,
     acquire_owned_task_lock,
     release_owned_task_lock,
+    is_task_lock_held,
     TaskLockRenewer,
     natural_sort_key,
     log_system_event,
@@ -43,8 +44,10 @@ from apps.m3u.credentials import get_transformed_credentials
 from .utils import (
     UNUSABLE_M3U_HASH_KEY_MESSAGE,
     convert_js_numbered_backreferences,
+    merge_refresh_message,
     normalize_stream_url,
     parse_is_adult,
+    record_refresh_metrics,
 )
 
 logger = logging.getLogger(__name__)
@@ -138,10 +141,13 @@ def _set_m3u_account_status(
     last_message = redact_text(last_message)
     ws_error = redact_text(ws_error)
     update = {"status": status}
-    if last_message is not None:
-        update["last_message"] = last_message
     try:
-        M3UAccount.objects.filter(id=account_id).update(**update)
+        accounts = M3UAccount.objects.filter(id=account_id)
+        if last_message is not None:
+            # A Live TV status must not drop the last VOD result.
+            current = accounts.values_list("last_message", flat=True).first()
+            update["last_message"] = merge_refresh_message(current, last_message)
+        accounts.update(**update)
         if notify_error:
             error_msg = ws_error or last_message
             send_m3u_update(
@@ -960,7 +966,7 @@ def cleanup_stale_group_relationships(account, scan_start_time):
     return deleted_count
 
 
-def collect_xc_streams(account_id, enabled_groups):
+def collect_xc_streams(account_id, enabled_groups, *, include_provider_total=False):
     """Collect all XC streams in a single API call and filter by enabled groups."""
     account = M3UAccount.objects.select_related("user_agent").get(id=account_id)
     all_streams = []
@@ -994,9 +1000,10 @@ def collect_xc_streams(account_id, enabled_groups):
 
             if not all_xc_streams:
                 logger.warning("No live streams returned from XC provider")
-                return []
+                return ([], 0) if include_provider_total else []
 
             logger.info(f"Retrieved {len(all_xc_streams)} total live streams from provider")
+            provider_total = len(all_xc_streams)
 
             # Filter streams based on enabled categories
             for stream in all_xc_streams:
@@ -1050,12 +1057,12 @@ def collect_xc_streams(account_id, enabled_groups):
 
     except Exception as e:
         logger.error(f"Failed to fetch XC streams: {str(e)}")
-        return []
+        return ([], 0) if include_provider_total else []
 
     logger.info(
         f"Filtered {filtered_count} streams from {len(enabled_category_ids)} enabled categories"
     )
-    return all_streams
+    return (all_streams, provider_total) if include_provider_total else all_streams
 
 
 def _compile_m3u_stream_filters(filter_queryset):
@@ -3366,12 +3373,17 @@ def queue_xc_refresh_continuation(account_id, refresh_vod=False):
 
 
 @plugin_callable_task
-@shared_task(time_limit=3600, soft_time_limit=3500)
+# A VOD import can hold the account lock for a long time, so a Live TV
+# refresh waits for it for up to two hours (240 retries, 30 seconds apart).
+@shared_task(time_limit=3600, soft_time_limit=3500, max_retries=240, default_retry_delay=30)
 @skip_periodic_refresh("Scheduled M3U refresh skipped in safe mode.")
-def refresh_single_m3u_account(account_id):
+def refresh_single_m3u_account(account_id, include_vod=None):
     """Splits M3U processing into chunks and dispatches them as parallel tasks."""
     lock_token = acquire_owned_task_lock("refresh_single_m3u_account", account_id)
     if not lock_token:
+        if is_task_lock_held("refresh_vod_content", account_id):
+            # Run after the VOD import instead of dropping a scheduled refresh.
+            raise refresh_single_m3u_account.retry(countdown=30)
         return f"Task already running for account_id={account_id}."
 
     # Keep the lock alive while this long-running task is working.
@@ -3383,7 +3395,7 @@ def refresh_single_m3u_account(account_id):
         lock_renewer = TaskLockRenewer("refresh_single_m3u_account", account_id, expected_value=lock_token)
         lock_renewer.start()
         _release_task_db_connection()
-        return _refresh_single_m3u_account_impl(account_id, continuation)
+        return _refresh_single_m3u_account_impl(account_id, continuation, include_vod=include_vod)
     except Exception as e:
         logger.error(
             f"refresh_single_m3u_account failed for account {account_id}: {e}",
@@ -3420,7 +3432,7 @@ def refresh_single_m3u_account(account_id):
                 release_owned_task_lock("refresh_single_m3u_account", account_id, lock_token)
 
 
-def _refresh_single_m3u_account_impl(account_id, continuation=None):
+def _refresh_single_m3u_account_impl(account_id, continuation=None, include_vod=None):
     """Implementation of M3U account refresh with guaranteed memory cleanup."""
     # Record start time
     refresh_start_timestamp = timezone.now()  # For the cleanup function
@@ -3663,6 +3675,7 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
         streams_updated = 0
         streams_unchanged = 0
         failed_batch_count = 0
+        live_provider_total = len(extinf_data)
 
         if account.account_type == M3UAccount.Types.STADNARD:
             logger.debug(
@@ -3732,7 +3745,9 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
 
             # Collect all XC streams in a single API call and filter by enabled categories
             logger.info("Fetching all XC streams from provider and filtering by enabled categories...")
-            all_xc_streams = collect_xc_streams(account_id, filtered_groups)
+            all_xc_streams, live_provider_total = collect_xc_streams(
+                account_id, filtered_groups, include_provider_total=True
+            )
 
             del channel_group_relationships, filtered_groups
 
@@ -3882,6 +3897,8 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
             logger.error(
                 f"Error running auto channel sync for account {account_id}: {str(e)}"
             )
+            auto_sync_result = {"status": "error", "error": str(e)}
+            auto_sync_message = f" Auto-sync error: {e}."
 
         try:
             rollup_channel_catchup_fields(account_id)
@@ -3897,14 +3914,24 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
 
         # Set status to success and update timestamp BEFORE sending the final update
         account.status = M3UAccount.Status.SUCCESS
-        account.last_message = (
-            f"Processing completed in {elapsed_time:.1f} seconds. "
+        account.last_message = merge_refresh_message(
+            account.last_message,
+            f"Live TV refresh completed in {elapsed_time:.1f} seconds. "
             f"Streams: {streams_created} created, {streams_updated} updated, "
             f"{streams_stale} marked stale, {streams_deleted} removed. "
             f"Total processed: {streams_processed}.{auto_sync_message}"
         )
         account.updated_at = timezone.now()
         account.save(update_fields=["status", "last_message", "updated_at"])
+
+        record_refresh_metrics(
+            account_id,
+            "live",
+            {"provider_total": live_provider_total, "selected_total": streams_processed},
+            elapsed_time,
+            account.updated_at,
+            auto_sync=auto_sync_result,
+        )
 
         # Streams / auto-synced channels may have changed names, numbers,
         # logos, or membership. Clear M3U playlist cache and XMLTV channel
@@ -3954,7 +3981,8 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
         gc.collect()
 
         # Trigger VOD refresh if enabled and account is XtreamCodes type
-        if vod_enabled and account.account_type == M3UAccount.Types.XC:
+        should_refresh_vod = should_refresh_vod_after_live(account, include_vod)
+        if vod_enabled and account.account_type == M3UAccount.Types.XC and should_refresh_vod:
             if continuation is not None:
                 continuation["vod"] = True
             else:
@@ -3994,6 +4022,11 @@ def _refresh_single_m3u_account_impl(account_id, continuation=None):
             pass
 
     return f"Dispatched jobs complete."
+
+
+def should_refresh_vod_after_live(account, include_vod=None):
+    """Resolve an optional one-off override against the account's schedule mode."""
+    return bool(account.vod_refresh_after_live if include_vod is None else include_vod)
 
 
 def send_m3u_update(account_id, action, progress, **kwargs):

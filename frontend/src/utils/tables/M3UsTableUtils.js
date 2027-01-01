@@ -4,6 +4,8 @@ import { formatDuration } from '../dateTimeUtils.js';
 import { formatSpeed } from '../networkUtils.js';
 
 export const refreshPlaylist = (id) => API.refreshPlaylist(id);
+export const refreshLivePlaylist = (id) => API.refreshPlaylist(id, false);
+export const refreshVODContent = (id) => API.refreshVODContent(id);
 
 export const getPlaylistAutoCreatedChannelsCount = (id) =>
   API.getPlaylistAutoCreatedChannelsCount(id);
@@ -101,6 +103,21 @@ export const getStatusContent = (data) => {
     case 'initializing':
       return { type: 'initializing' };
 
+    case 'vod_refresh':
+      if (!data.phase) return { type: 'simple', label: 'Refreshing VOD...' };
+      return {
+        type: 'vod',
+        phase: data.phase,
+        progress: parseInt(data.progress),
+        elapsedTime: formatDuration(data.elapsed_time),
+        timeRemaining: data.time_remaining
+          ? formatDuration(data.time_remaining)
+          : null,
+        itemsProcessed: data.items_total
+          ? `${data.items_processed} / ${data.items_total}`
+          : null,
+      };
+
     case 'downloading':
       if (data.progress === 0) return { type: 'simple', label: 'Downloading...' };
       return {
@@ -139,4 +156,3 @@ export const getStatusContent = (data) => {
         : { type: 'simple', label: `${data.action || 'Processing'}...` };
   }
 };
-

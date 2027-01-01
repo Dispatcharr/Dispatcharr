@@ -335,6 +335,48 @@ describe('M3UsTableUtils', () => {
       ).toEqual({ type: 'initializing' });
     });
 
+    it('labels an active VOD refresh without exposing its internal action name', () => {
+      expect(
+        M3UsTableUtils.getStatusContent({
+          progress: 0,
+          action: 'vod_refresh',
+          status: 'processing',
+        })
+      ).toEqual({ type: 'simple', label: 'Refreshing VOD...' });
+    });
+
+    it('returns phase, times and title counts during a VOD refresh', () => {
+      formatDuration.mockImplementation((value) => `duration:${value}`);
+      const data = {
+        action: 'vod_refresh',
+        phase: 'Processing movies',
+        progress: 32,
+        elapsed_time: 20,
+        time_remaining: 42,
+        items_processed: 1000,
+        items_total: 2000,
+      };
+      expect(M3UsTableUtils.getStatusContent(data)).toEqual({
+        type: 'vod',
+        phase: 'Processing movies',
+        progress: 32,
+        elapsedTime: 'duration:20',
+        timeRemaining: 'duration:42',
+        itemsProcessed: '1000 / 2000',
+      });
+      expect(
+        M3UsTableUtils.getStatusContent({
+          ...data,
+          phase: 'Fetching movies',
+          time_remaining: null,
+          items_processed: null,
+          items_total: null,
+        })
+      ).toEqual(
+        expect.objectContaining({ timeRemaining: null, itemsProcessed: null })
+      );
+    });
+
     describe('downloading', () => {
       it('returns simple label when progress is 0', () => {
         expect(

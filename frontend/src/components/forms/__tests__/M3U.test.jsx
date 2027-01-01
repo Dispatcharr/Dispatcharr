@@ -60,8 +60,11 @@ vi.mock('../M3UProfiles', () => ({
 }));
 
 vi.mock('../M3UGroupFilter', () => ({
-  default: ({ onChange }) => (
-    <div data-testid="m3u-group-filter">
+  default: ({ onChange, isInitialSetup }) => (
+    <div
+      data-testid="m3u-group-filter"
+      data-initial-setup={String(isInitialSetup)}
+    >
       <button onClick={() => onChange?.([])}>M3UGroupFilter</button>
     </div>
   ),
@@ -76,12 +79,13 @@ vi.mock('../M3UFilters', () => ({
 }));
 
 vi.mock('../ScheduleInput', () => ({
-  default: ({ onChange, value }) => (
+  default: ({ intervalLabel, intervalValue, onIntervalChange }) => (
     <div data-testid="schedule-input">
       <input
         data-testid="schedule-value"
-        value={value || ''}
-        onChange={(e) => onChange?.(e.target.value)}
+        aria-label={intervalLabel}
+        value={intervalValue ?? ''}
+        onChange={(e) => onIntervalChange?.(Number(e.target.value))}
       />
     </div>
   ),
@@ -730,6 +734,20 @@ describe('M3U', () => {
       });
     });
 
+    it('marks the new account group save as the initial refresh', async () => {
+      setupStores();
+      render(<M3U {...defaultProps()} />);
+      fillRequiredFields();
+      fireEvent.click(screen.getByRole('button', { name: /add|create|save/i }));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('m3u-group-filter')).toHaveAttribute(
+          'data-initial-setup',
+          'true'
+        );
+      });
+    });
+
     it('calls prepareSubmitValues before addPlaylist', async () => {
       setupStores();
       render(<M3U {...defaultProps()} />);
@@ -816,6 +834,68 @@ describe('M3U', () => {
       setupStores();
       render(<M3U {...defaultProps()} />);
       expect(screen.getByTestId('schedule-input')).toBeInTheDocument();
+    });
+
+    it('shows an independent VOD schedule only when enabled', () => {
+      setupStores();
+      render(
+        <M3U
+          {...defaultProps({
+            m3uAccount: makeM3uAccount({ enable_vod: true }),
+          })}
+        />
+      );
+
+      expect(screen.getAllByTestId('schedule-input')).toHaveLength(1);
+      fireEvent.click(
+        screen.getByRole('switch', { name: 'Separate VOD refresh schedule' })
+      );
+      expect(screen.getAllByTestId('schedule-input')).toHaveLength(2);
+    });
+
+    it('hides the VOD schedule options while VOD scanning is off', () => {
+      setupStores();
+      render(
+        <M3U
+          {...defaultProps({
+            m3uAccount: makeM3uAccount({ enable_vod: false }),
+          })}
+        />
+      );
+
+      expect(
+        screen.queryByRole('switch', { name: 'Separate VOD refresh schedule' })
+      ).not.toBeInTheDocument();
+    });
+
+    it('saves the Live TV and VOD schedules independently', async () => {
+      setupStores();
+      const account = makeM3uAccount({
+        enable_vod: true,
+        vod_refresh_after_live: false,
+        refresh_interval: 6,
+        vod_refresh_interval: 24,
+      });
+      render(<M3U {...defaultProps({ m3uAccount: account })} />);
+      fireEvent.change(screen.getByLabelText('Refresh Interval (hours)'), {
+        target: { value: '8' },
+      });
+      fireEvent.change(screen.getByLabelText('VOD Refresh Interval (hours)'), {
+        target: { value: '48' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(M3uUtils.updatePlaylist).toHaveBeenCalledWith(
+          account,
+          expect.objectContaining({
+            refresh_interval: 8,
+            vod_refresh_interval: 48,
+            vod_refresh_after_live: false,
+            enable_vod: true,
+          }),
+          null
+        )
+      );
     });
   });
 

@@ -41,6 +41,8 @@ vi.mock('../../../utils/tables/M3UsTableUtils.js', () => ({
     s ? s.charAt(0).toUpperCase() + s.slice(1) : 'Unknown'
   ),
   refreshPlaylist: vi.fn().mockResolvedValue(undefined),
+  refreshLivePlaylist: vi.fn().mockResolvedValue(undefined),
+  refreshVODContent: vi.fn().mockResolvedValue(undefined),
   updatePlaylist: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -188,6 +190,7 @@ vi.mock('lucide-react', () => ({
   // Icons used by M3UsTable
   Filter: () => <svg data-testid="icon-filter" />,
   RefreshCcw: () => <svg data-testid="icon-refresh" />,
+  Film: () => <svg data-testid="icon-film" />,
   RotateCcw: () => <svg data-testid="icon-rotate-ccw" />,
   Square: () => <svg data-testid="icon-square" />,
   SquareCheck: () => <svg data-testid="icon-square-check" />,
@@ -305,6 +308,8 @@ describe('M3UTable', () => {
     capturedTableOptions = null;
     vi.mocked(M3UsTableUtils.deletePlaylist).mockResolvedValue(undefined);
     vi.mocked(M3UsTableUtils.refreshPlaylist).mockResolvedValue(undefined);
+    vi.mocked(M3UsTableUtils.refreshLivePlaylist).mockResolvedValue(undefined);
+    vi.mocked(M3UsTableUtils.refreshVODContent).mockResolvedValue(undefined);
     vi.mocked(M3UsTableUtils.updatePlaylist).mockResolvedValue(undefined);
     vi.mocked(M3UsTableUtils.getPlaylistAutoCreatedChannelsCount).mockResolvedValue({
       count: 0,
@@ -485,7 +490,7 @@ describe('M3UTable', () => {
       );
     });
 
-    it('calls refreshPlaylist with the playlist id', async () => {
+    it('calls the Live-only refresh with the playlist id', async () => {
       const playlist = makePlaylist({ id: 1 });
       setupMocks({ playlists: [playlist] });
       render(<M3UTable />);
@@ -497,12 +502,12 @@ describe('M3UTable', () => {
       fireEvent.click(getByTestId('icon-refresh').closest('button'));
 
       await waitFor(() =>
-        expect(M3UsTableUtils.refreshPlaylist).toHaveBeenCalledWith(1)
+        expect(M3UsTableUtils.refreshLivePlaylist).toHaveBeenCalledWith(1)
       );
     });
 
-    it('sets error progress when refreshPlaylist rejects', async () => {
-      vi.mocked(M3UsTableUtils.refreshPlaylist).mockRejectedValue(new Error('fail'));
+    it('sets error progress when the Live refresh rejects', async () => {
+      vi.mocked(M3UsTableUtils.refreshLivePlaylist).mockRejectedValue(new Error('fail'));
       const playlist = makePlaylist({ id: 1 });
       const { mockSetRefreshProgress } = setupMocks({ playlists: [playlist] });
       render(<M3UTable />);
@@ -519,6 +524,23 @@ describe('M3UTable', () => {
           expect.objectContaining({ action: 'error', status: 'error' })
         )
       );
+    });
+
+    it('offers an independent VOD action for enabled XC accounts', async () => {
+      const playlist = makePlaylist({ account_type: 'XC', enable_vod: true });
+      setupMocks({ playlists: [playlist] });
+      render(<M3UTable />);
+
+      const { row, cell } = makeRowCtx(playlist);
+      const { getByTestId } = render(
+        capturedTableOptions.bodyCellRenderFns.actions({ cell, row })
+      );
+      fireEvent.click(getByTestId('icon-film').closest('button'));
+
+      await waitFor(() =>
+        expect(M3UsTableUtils.refreshVODContent).toHaveBeenCalledWith(1)
+      );
+      expect(M3UsTableUtils.refreshLivePlaylist).not.toHaveBeenCalled();
     });
 
     it('disables the refresh button when playlist is inactive', () => {
@@ -844,6 +866,21 @@ describe('M3UTable', () => {
       );
       expect(getByText('Done')).toBeInTheDocument();
     });
+
+    it('shows the Live TV and VOD results on separate lines', () => {
+      const playlist = makePlaylist({ id: 1, status: 'success' });
+      setupMocks({ playlists: [playlist] });
+      render(<M3UTable />);
+      const { getByText } = render(
+        getCol('last_message').cell({
+          cell: { getValue: () => 'Live TV done\nVOD done' },
+          row: { original: playlist },
+        })
+      );
+      expect(getByText(/Live TV done\s+VOD done/)).toHaveStyle({
+        whiteSpace: 'pre',
+      });
+    });
   });
 
   // ── Column: Max Streams ────────────────────────────────────────────────────
@@ -998,6 +1035,24 @@ describe('M3UTable', () => {
         }, { progress: 30 })
       );
       expect(getByText(/Processing groups/)).toBeInTheDocument();
+    });
+
+    it('renders VOD refresh progress', () => {
+      const { getByText, queryByText } = render(
+        renderProgressCell({
+          type: 'vod',
+          phase: 'Processing movies',
+          progress: 32,
+          elapsedTime: '0:20',
+          timeRemaining: null,
+          itemsProcessed: '1000 / 2000',
+        }, { progress: 32 })
+      );
+      expect(getByText(/Processing movies/)).toBeInTheDocument();
+      expect(getByText('32%')).toBeInTheDocument();
+      expect(getByText('0:20')).toBeInTheDocument();
+      expect(getByText('1000 / 2000')).toBeInTheDocument();
+      expect(queryByText(/Remaining/)).not.toBeInTheDocument();
     });
 
     it('renders error message from getStatusContent', () => {

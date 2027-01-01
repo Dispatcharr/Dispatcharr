@@ -1,5 +1,6 @@
 """Shared helpers for the VOD app."""
 import re
+import time
 
 _VOD_MOVIES_ENABLED = "vod_movies_enabled"
 _VOD_SERIES_ENABLED = "vod_series_enabled"
@@ -95,3 +96,31 @@ def parse_category_filter_value(value, valid_types):
         if suffix in valid_types:
             return name, suffix
     return value, None
+
+
+class VODRefreshProgress:
+    """Send the current phase and counts of a running VOD import to the UI."""
+
+    def __init__(self, account_id):
+        self.account_id = account_id
+        self.started_at = time.monotonic()
+
+    def send(self, phase, progress, *, processed=None, total=None):
+        # Import here to avoid circular import
+        from apps.m3u.tasks import send_m3u_update
+
+        elapsed = time.monotonic() - self.started_at
+        progress = int(progress)
+        send_m3u_update(
+            self.account_id,
+            "vod_refresh",
+            progress,
+            status="processing",
+            message=f"VOD refresh: {phase}",
+            phase=phase,
+            elapsed_time=elapsed,
+            # The first phases say nothing about the total duration yet.
+            time_remaining=elapsed * (100 - progress) / progress if progress > 10 else None,
+            items_processed=processed,
+            items_total=total,
+        )
