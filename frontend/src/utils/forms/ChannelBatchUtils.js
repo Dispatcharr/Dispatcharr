@@ -70,9 +70,38 @@ export const updateChannelsWithOverrideRouting = async (
     }
   }
 
+  // Unknown paginated rows must not be assumed manual. Resolve all metadata
+  // before the bulk write, limiting concurrent reads on large selections.
+  const resolved = { ...channelsById };
+  if (Object.keys(overrideValues).length > 0) {
+    const missingIds = [...new Set(channelIds)].filter(
+      (id) => typeof resolved[id]?.auto_created !== 'boolean'
+    );
+    for (let offset = 0; offset < missingIds.length; offset += 5) {
+      const channels = await Promise.all(
+        missingIds
+          .slice(offset, offset + 5)
+          .map((id) => API.getChannel(id, { includeStreams: false }))
+      );
+      for (const channel of channels) {
+        if (!channel || typeof channel.auto_created !== 'boolean') {
+          throw new Error(
+            'Could not resolve selected channels. No batch values were written.'
+          );
+        }
+        resolved[channel.id] = channel;
+      }
+    }
+    if (channelIds.some((id) => !resolved[id])) {
+      throw new Error(
+        'A selected channel is no longer available. No batch values were written.'
+      );
+    }
+  }
+
   const body = [];
   for (const id of channelIds) {
-    const channel = channelsById?.[id];
+    const channel = resolved[id];
     const isAuto = !!channel?.auto_created;
     const item = { id, ...rawValues };
     if (Object.keys(overrideValues).length > 0) {

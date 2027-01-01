@@ -4,6 +4,37 @@ import { formatAudioStreamsTooltip } from '../audioStreamUtils.js';
 export const addStreamsToChannel = (channelId, existingStreams, newStreams) => {
   return API.addStreamsToChannel(channelId, existingStreams, newStreams);
 };
+export const linkSelectedStreams = async (
+  channelId,
+  selectedIds,
+  loadedStreams,
+  existingStreams
+) => {
+  if (!channelId || !selectedIds.length) return;
+  const streamsById = new Map(
+    loadedStreams.map((stream) => [stream.id, stream])
+  );
+  const missingIds = selectedIds.filter((id) => !streamsById.has(id));
+  for (let offset = 0; offset < missingIds.length; offset += 200) {
+    const fetched = await API.getStreams(
+      missingIds.slice(offset, offset + 200)
+    );
+    if (!Array.isArray(fetched))
+      throw new Error('Could not load selected streams');
+    for (const stream of fetched) streamsById.set(stream.id, stream);
+  }
+  if (selectedIds.some((id) => !streamsById.has(id))) {
+    throw new Error('A selected stream is no longer available');
+  }
+  const current = existingStreams ?? (await API.getChannelStreams(channelId));
+  if (!Array.isArray(current))
+    throw new Error('Could not load the destination channel streams');
+  return API.addStreamsToChannel(
+    channelId,
+    current,
+    selectedIds.map((id) => streamsById.get(id))
+  );
+};
 export const queryStreamsTable = (params) => {
   return API.queryStreamsTable(params);
 };

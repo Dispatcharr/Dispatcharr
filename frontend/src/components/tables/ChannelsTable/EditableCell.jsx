@@ -1,8 +1,25 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState, } from 'react';
-import { Box, NumberInput, Select, Skeleton, TextInput, Tooltip, } from '@mantine/core';
+import React, {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  Box,
+  NumberInput,
+  Select,
+  Skeleton,
+  TextInput,
+  Tooltip,
+} from '@mantine/core';
 import useChannelsTableStore from '../../../store/channelsTable';
 import useLogosStore from '../../../store/logos';
-import { requeryChannels, updateChannel, } from '../../../utils/forms/ChannelUtils.js';
+import {
+  requeryChannels,
+  updateChannel,
+} from '../../../utils/forms/ChannelUtils.js';
 import { showNotification } from '../../../utils/notificationUtils.js';
 import {
   buildInlinePatch,
@@ -64,6 +81,7 @@ export const EditableTextCell = ({ row, column, getValue }) => {
   if (!isUnlocked || !isFocused) {
     return (
       <Box
+        title={String(getValue() ?? '')}
         onClick={() => isUnlocked && setIsFocused(true)}
         style={{
           whiteSpace: 'nowrap',
@@ -204,6 +222,7 @@ export const EditableNumberCell = ({ row, column, getValue }) => {
   if (!isUnlocked || !isFocused) {
     return (
       <Box
+        title={String(formattedValue)}
         onClick={() => isUnlocked && setIsFocused(true)}
         style={{
           textAlign: 'right',
@@ -334,6 +353,7 @@ export const EditableGroupCell = ({ row, channelGroups }) => {
   if (!isUnlocked || !isFocused) {
     return (
       <Box
+        title={groupName}
         onClick={() => isUnlocked && setIsFocused(true)}
         style={{
           whiteSpace: 'nowrap',
@@ -393,7 +413,7 @@ const EditableGroupCellInner = ({
         }
       } catch (error) {
         console.error('Failed to update channel group:', error);
-        notifyInlineSaveError(column.id, error);
+        notifyInlineSaveError('channel_group_id', error);
       }
     },
     [row.original]
@@ -568,7 +588,7 @@ const EditableEPGCellInner = ({
         }
       } catch (error) {
         console.error('Failed to update EPG:', error);
-        notifyInlineSaveError(column.id, error);
+        notifyInlineSaveError('epg_data_id', error);
       }
     },
     [row.original]
@@ -694,7 +714,7 @@ const EditableLogoCellInner = ({ row, logoId, onBlur }) => {
         }
       } catch (error) {
         console.error('Failed to update logo:', error);
-        notifyInlineSaveError(column.id, error);
+        notifyInlineSaveError('logo_id', error);
       }
     },
     [row.original]

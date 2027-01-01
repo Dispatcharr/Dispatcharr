@@ -7,6 +7,7 @@ vi.mock('../../../api.js', () => ({
   default: {
     bulkUpdateChannels: vi.fn(async (body) => ({ ok: true, body })),
     updateChannels: vi.fn(),
+    getChannel: vi.fn(),
   },
 }));
 
@@ -107,16 +108,33 @@ describe('updateChannelsWithOverrideRouting (manual finding #4)', () => {
     ]);
   });
 
-  it('falls back to raw when channelsById lookup is missing the row', async () => {
-    // Defensive: if the channel store doesn't have the row (paginated
-    // off, recent creation), default behavior should not crash and
-    // should not silently drop the change.
+  it('resolves off-page channels before choosing override routing', async () => {
+    API.getChannel.mockResolvedValue({ id: 99, auto_created: true });
     await updateChannelsWithOverrideRouting(
       [99],
       { name: 'Defensive' },
       {} // empty lookup
     );
     const body = API.bulkUpdateChannels.mock.calls[0][0];
-    expect(body).toEqual([{ id: 99, name: 'Defensive' }]);
+    expect(API.getChannel).toHaveBeenCalledWith(99, { includeStreams: false });
+    expect(body).toEqual([{ id: 99, override: { name: 'Defensive' } }]);
+  });
+  it('does not bulk-write if a selected channel cannot be resolved', async () => {
+    API.getChannel.mockResolvedValue(null);
+    await expect(
+      updateChannelsWithOverrideRouting([99], { name: 'Unsafe' }, {})
+    ).rejects.toThrow('Could not resolve');
+    expect(API.bulkUpdateChannels).not.toHaveBeenCalled();
+  });
+  it('does not need metadata reads for exclusively non-overridable fields', async () => {
+    await updateChannelsWithOverrideRouting(
+      [99],
+      { hidden_from_output: true },
+      {}
+    );
+    expect(API.getChannel).not.toHaveBeenCalled();
+    expect(API.bulkUpdateChannels).toHaveBeenCalledWith([
+      { id: 99, hidden_from_output: true },
+    ]);
   });
 });
