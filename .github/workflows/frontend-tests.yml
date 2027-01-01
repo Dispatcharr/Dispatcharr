@@ -39,3 +39,22 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      - name: Reconcile UI inventory
+        run: npm run test:inventory
+
+      - name: Install browser engines
+        run: npx playwright install --with-deps chromium firefox webkit
+
+      - name: Production browser contracts
+        run: npm run test:browser
+
+      - name: Upload browser failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-browser-failures
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          retention-days: 7
