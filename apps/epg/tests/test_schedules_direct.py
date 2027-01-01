@@ -2357,6 +2357,12 @@ class SDXmltvDateIngestTests(TestCase):
                     'duration': 3600,
                     'md5': 'prog-md5-3',
                 },
+                {
+                    'programID': 'MV000000000004',
+                    'airDateTime': f'{date_list[0]}T18:00:00Z',
+                    'duration': 7200,
+                    'md5': 'prog-md5-4',
+                },
             ],
         }]
         program_payload = [
@@ -2373,6 +2379,12 @@ class SDXmltvDateIngestTests(TestCase):
             {
                 'programID': 'EP000000000003',
                 'titles': [{'title120': 'No Dates'}],
+            },
+            {
+                'programID': 'MV000000000004',
+                'titles': [{'title120': 'Movie With Both Dates'}],
+                'originalAirDate': '1997-04-01',
+                'movie': {'year': 1995},
             },
         ]
 
@@ -2392,7 +2404,7 @@ class SDXmltvDateIngestTests(TestCase):
             for row in ProgramData.objects.filter(epg=mapped_epg)
         }
         self.assertEqual(set(props), {
-            'EP000000000001', 'MV000000000002', 'EP000000000003',
+            'EP000000000001', 'MV000000000002', 'EP000000000003', 'MV000000000004',
         })
 
         self.assertEqual(props['EP000000000001']['date'], '20251115')
@@ -2406,6 +2418,13 @@ class SDXmltvDateIngestTests(TestCase):
 
         self.assertNotIn('date', props['EP000000000003'])
         self.assertNotIn('previously_shown_details', props['EP000000000003'])
+
+        # movie.year takes precedence for date while originalAirDate stays in previously_shown_details
+        self.assertEqual(props['MV000000000004']['date'], '1995')
+        self.assertEqual(
+            props['MV000000000004']['previously_shown_details'],
+            {'start': '19970401'},
+        )
 
     @patch('apps.epg.tasks.SD_DAYS_TO_FETCH', 3)
     @patch('apps.epg.sd_tasks.send_epg_update')

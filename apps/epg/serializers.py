@@ -2,7 +2,11 @@ from apps.epg.sd_utils import (
     sd_clear_cached_token,
     sd_credential_fingerprint,
 )
-from apps.epg.utils import sd_poster_proxy_path
+from apps.epg.utils import (
+    extract_release_year,
+    is_movie_program,
+    sd_poster_proxy_path,
+)
 from core.utils import validate_flexible_url, build_absolute_uri_with_port
 from rest_framework import serializers
 from .models import EPGSource, EPGData, ProgramData
@@ -204,6 +208,13 @@ class ProgramDetailSerializer(ProgramDataSerializer):
         data['production_date'] = cp.get('date')
         previously_shown = cp.get('previously_shown_details') or {}
         data['original_air_date'] = previously_shown.get('start')
+
+        # Movie identification and release year
+        is_movie = is_movie_program(cp)
+        data['is_movie'] = is_movie
+        data['release_year'] = (
+            extract_release_year(cp.get('date')) if is_movie else None
+        )
 
         # Content advisory (SD)
         data['content_advisory'] = cp.get('content_advisory') or []

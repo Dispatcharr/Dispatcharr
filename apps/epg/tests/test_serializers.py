@@ -553,6 +553,7 @@ class ProgramDetailSerializerTests(TestCase):
             "categories", "rating", "rating_system", "star_ratings",
             "credits", "video_quality", "aspect_ratio", "stereo", "is_previously_shown",
             "country", "language", "production_date", "original_air_date",
+            "is_movie", "release_year",
             "imdb_id", "tmdb_id", "tvdb_id", "icon", "images",
             "poster_url", "content_advisory", "content_ratings", "event_details",
             "runtime", "runtime_units",
@@ -677,6 +678,8 @@ class ProgramDetailSerializerTests(TestCase):
         self.assertEqual(data["credits"]["actors"], [])
         self.assertIsNone(data["video_quality"])
         self.assertIsNone(data["country"])
+        self.assertFalse(data["is_movie"])
+        self.assertIsNone(data["release_year"])
         self.assertIsNone(data["imdb_id"])
         self.assertEqual(data["images"], [])
 
@@ -720,3 +723,62 @@ class ProgramDetailSerializerTests(TestCase):
         program = self._create_program(custom_properties={})
         data = ProgramDetailSerializer(program).data
         self.assertIsNone(data["poster_url"])
+
+    def test_movie_release_year_from_yyyymmdd_date(self):
+        program = self._create_program(
+            custom_properties={
+                "categories": ["Movie", "Feature Film", "Comedy"],
+                "date": "20031107",
+            }
+        )
+        data = ProgramDetailSerializer(program).data
+        self.assertTrue(data["is_movie"])
+        self.assertEqual(data["release_year"], "2003")
+
+    def test_movie_release_year_from_film_category_and_bare_year(self):
+        program = self._create_program(
+            custom_properties={
+                "categories": ["Film"],
+                "date": "2008",
+            }
+        )
+        data = ProgramDetailSerializer(program).data
+        self.assertTrue(data["is_movie"])
+        self.assertEqual(data["release_year"], "2008")
+
+    def test_movie_release_year_from_iso_dashed_date(self):
+        program = self._create_program(
+            custom_properties={
+                "categories": ["Movie"],
+                "date": "1989-12-01",
+            }
+        )
+        data = ProgramDetailSerializer(program).data
+        self.assertTrue(data["is_movie"])
+        self.assertEqual(data["release_year"], "1989")
+
+    def test_movie_without_valid_date_returns_null_release_year(self):
+        program = self._create_program(
+            custom_properties={"categories": ["Movie"]}
+        )
+        data = ProgramDetailSerializer(program).data
+        self.assertTrue(data["is_movie"])
+        self.assertIsNone(data["release_year"])
+
+        invalid = self._create_program(
+            custom_properties={"categories": ["Movie"], "date": "TBD"}
+        )
+        invalid_data = ProgramDetailSerializer(invalid).data
+        self.assertTrue(invalid_data["is_movie"])
+        self.assertIsNone(invalid_data["release_year"])
+
+    def test_non_movie_returns_null_release_year_even_with_date(self):
+        program = self._create_program(
+            custom_properties={
+                "categories": ["Episode", "Series", "Drama"],
+                "date": "20250110",
+            }
+        )
+        data = ProgramDetailSerializer(program).data
+        self.assertFalse(data["is_movie"])
+        self.assertIsNone(data["release_year"])

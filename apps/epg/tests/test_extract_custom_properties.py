@@ -3,7 +3,12 @@ from xml.etree.ElementTree import fromstring
 from django.test import SimpleTestCase
 
 from apps.epg.tasks import extract_custom_properties
-from apps.epg.utils import fill_original_air_date_if_missing, to_xmltv_date
+from apps.epg.utils import (
+    extract_release_year,
+    fill_original_air_date_if_missing,
+    is_movie_program,
+    to_xmltv_date,
+)
 
 
 def _programme(*children_xml):
@@ -186,3 +191,42 @@ class FillOriginalAirDateIfMissingTests(SimpleTestCase):
         fill_original_air_date_if_missing(props, original_air_date)
         self.assertEqual(props['date'], '20161215')
         self.assertEqual(props['previously_shown_details']['start'], '20161215')
+
+
+class MovieDetectionAndReleaseYearTests(SimpleTestCase):
+    def test_is_movie_program_matches_movie_and_film_categories(self):
+        self.assertTrue(is_movie_program({'categories': ['Movie', 'Comedy']}))
+        self.assertTrue(is_movie_program({'categories': ['Feature Film', 'Film']}))
+        self.assertTrue(is_movie_program({'categories': [' movie ']}))
+        self.assertTrue(is_movie_program({'categories': ['FILM']}))
+
+    def test_is_movie_program_rejects_non_movies_and_empty_props(self):
+        self.assertFalse(is_movie_program({'categories': ['Episode', 'Series']}))
+        self.assertFalse(is_movie_program({'categories': ['News']}))
+        self.assertFalse(is_movie_program({'categories': ['Sports']}))
+        self.assertFalse(is_movie_program({'categories': []}))
+        self.assertFalse(is_movie_program({}))
+        self.assertFalse(is_movie_program(None))
+
+    def test_extract_release_year_from_supported_date_formats(self):
+        self.assertEqual(extract_release_year('2003'), '2003')
+        self.assertEqual(extract_release_year('20031107'), '2003')
+        self.assertEqual(extract_release_year('1989-12-01'), '1989')
+        self.assertEqual(extract_release_year('20060112060000 +0000'), '2006')
+        self.assertEqual(extract_release_year(2024), '2024')
+        self.assertEqual(extract_release_year('  19541014  '), '1954')
+
+    def test_extract_release_year_rejects_missing_or_non_numeric_values(self):
+        for value in (None, '', '   ', '99', 'Spring 1999', 'TBD', '\u0662\u0660\u0662\u0665'):
+            with self.subTest(value=value):
+                self.assertIsNone(extract_release_year(value))
+
+    def test_xmltv_movie_round_trip(self):
+        props = extract_custom_properties(_programme(
+            '<date>20031107</date>',
+            '<category>Movie</category>',
+            '<category>Feature Film</category>',
+            '<category>Comedy</category>',
+        ))
+        self.assertTrue(is_movie_program(props))
+        self.assertEqual(extract_release_year(props.get('date')), '2003')

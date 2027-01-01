@@ -1789,18 +1789,22 @@ def fetch_schedules_direct(
                 if credits:
                     custom_props['credits'] = credits
 
-                # Original air date — full date, not just year.
-                # Keep date for year / production_date compat, and also store the
+                # Production/release date and original air date.
+                # Prefer movie.year for custom_props['date'] when present so a
+                # movie's theatrical release year takes precedence over a later TV
+                # originalAirDate, while still storing originalAirDate in the
                 # canonical original-air slot used by the programme API and export.
                 # SD sends YYYY-MM-DD; store it in XMLTV form (YYYYMMDD) so the
                 # guide export can write it as is.
                 original_air_date = to_xmltv_date(meta.get('originalAirDate', ''))
-                movie_year = meta.get('movie', {}).get('year', '')
-                if original_air_date:
+                raw_movie_year = (meta.get('movie') or {}).get('year')
+                movie_year = str(raw_movie_year).strip() if raw_movie_year else ''
+                if movie_year:
+                    custom_props['date'] = movie_year
+                elif original_air_date:
                     custom_props['date'] = original_air_date
+                if original_air_date:
                     fill_original_air_date_if_missing(custom_props, original_air_date)
-                elif movie_year:
-                    custom_props['date'] = str(movie_year)
 
                 # Country of production
                 country = meta.get('country', [])
