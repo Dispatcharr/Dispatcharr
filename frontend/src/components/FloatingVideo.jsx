@@ -16,6 +16,7 @@ import {
   savePlayerPrefs,
 } from '../utils/components/FloatingVideoUtils.js';
 import { computeBackoffDelay } from '../utils/backoff';
+import { uiLayers } from '../themeTokens';
 
 // Native <video src> cannot send Authorization headers. Append ?token= at playback
 // time (not when building the URL in cards/modals) so the JWT is fresh. hls.js
@@ -1001,7 +1002,7 @@ export default function FloatingVideo() {
           top: 0,
           left: 0,
           width: `${videoSize.width}px`,
-          zIndex: 9999,
+          zIndex: uiLayers.player,
           backgroundColor: '#333',
           borderRadius: '8px',
           overflow: 'visible',

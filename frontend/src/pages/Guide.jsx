@@ -1682,7 +1682,7 @@ export default function TVChannelGuide({ startDate, endDate }) {
           flexDirection: 'column',
         }}
         display={'flex'}
-        h={'calc(100vh - 120px)'}
+        h="calc(var(--app-content-height, 100vh) - 120px)"
         pos="relative"
       >
         {/* Logo header - Sticky, non-scrollable */}

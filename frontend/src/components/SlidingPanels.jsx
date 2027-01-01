@@ -55,9 +55,19 @@ export function usePanelNav() {
  *   secondary {ReactNode} drill-down panel content
  */
 export function SlidingPanels({ isOpen, primary, secondary }) {
+  const primaryRef = useRef(null);
+  const secondaryRef = useRef(null);
+  useEffect(() => {
+    if (!isOpen) return;
+    secondaryRef.current?.querySelector('button, a, input')?.focus();
+  }, [isOpen]);
   return (
     <Box style={{ flex: 1, position: 'relative', overflow: 'hidden', minHeight: 0 }}>
       <Box
+        ref={primaryRef}
+        inert={isOpen ? true : undefined}
+        aria-hidden={isOpen}
+        className="navigation-panel"
         style={{
           position: 'absolute',
           inset: 0,
@@ -68,6 +78,10 @@ export function SlidingPanels({ isOpen, primary, secondary }) {
         {primary}
       </Box>
       <Box
+        ref={secondaryRef}
+        inert={!isOpen ? true : undefined}
+        aria-hidden={!isOpen}
+        className="navigation-panel"
         style={{
           position: 'absolute',
           inset: 0,

@@ -1,8 +1,136 @@
 /* frontend/src/index.css */
 :root {
+  --app-viewport: 100vh;
+  --app-content-height: calc(var(--app-viewport) - var(--app-mobile-offset, 0px));
   --separator-border: transparent !important;
   /* Override Allotment's default border */
   --sash-hover-size: 3px !important;
+}
+
+@supports (height: 100dvh) {
+  :root { --app-viewport: 100dvh; }
+}
+
+.application-main {
+  min-width: 0;
+  min-height: var(--app-viewport);
+  background: var(--ui-background);
+  color: var(--ui-text);
+}
+
+.application-content {
+  min-width: 0;
+  min-height: var(--app-content-height);
+  padding-top: var(--app-mobile-offset, 0px);
+}
+
+.application-navigation {
+  height: var(--app-viewport);
+  min-height: 0;
+  padding-top: max(10px, env(safe-area-inset-top));
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
+}
+
+.mobile-navigation-bar {
+  position: fixed;
+  top: 0;
+  left: env(safe-area-inset-left, 0px);
+  z-index: 90;
+  background: var(--ui-background);
+  width: 100%;
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.application-navigation[data-mobile] {
+  z-index: 100;
+  transform: translateX(-100%);
+  transition: transform 220ms ease, visibility 0s 220ms;
+  visibility: hidden;
+}
+
+.application-navigation[data-mobile][data-open] {
+  transform: translateX(0);
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.navigation-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 99;
+  background: rgb(0 0 0 / 60%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 220ms ease, visibility 0s 220ms;
+}
+.navigation-backdrop[data-open] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
+
+.auth-viewport {
+  min-height: var(--app-content-height);
+  padding: max(16px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+
+.auth-card { margin-block: auto; }
+
+.bounded-overlay {
+  max-width: calc(100vw - 24px);
+  max-height: calc(var(--app-viewport) - 24px);
+}
+
+.bounded-overlay-body { overflow-wrap: anywhere; }
+.mantine-Notification-description { overflow-wrap: anywhere; }
+.dialog-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--mantine-color-body);
+  padding-block: 8px;
+  z-index: 1;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 48em) {
+  .application-content {
+    padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  /* Include portal fields, dense table filters and generated plugin inputs.
+     Do not disable native pinch zoom or intercept touch to prevent focus zoom. */
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']),
+  textarea,
+  select,
+  .mantine-Input-input,
+  .mantine-PillsInput-input {
+    font-size: max(16px, 1rem) !important;
+  }
+  .application-navigation .navlink,
+  .application-navigation .sidebar-toggle,
+  .application-navigation .mantine-ActionIcon-root {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .application-navigation .navlink svg { width: 19px; height: 19px; }
+  .application-navigation .navlink .mantine-Text-root { font-size: 14px; }
+  .responsive-form-columns { flex-direction: column; }
+  .responsive-form-columns > * { width: 100%; }
+  .bounded-overlay .mantine-Tabs-list { flex-wrap: wrap; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .application-navigation,
+  .navigation-backdrop,
+  .navigation-panel,
+  .navlink { transition: none !important; }
 }
 
 body {

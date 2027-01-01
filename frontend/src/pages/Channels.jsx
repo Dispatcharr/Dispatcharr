@@ -74,7 +74,7 @@ const PageContent = () => {
   }
 
   return (
-    <Box h={'100vh'} w={'100%'} display={'flex'} style={{ overflowX: 'auto' }}>
+    <Box h="var(--app-content-height, 100vh)" w={'100%'} display={'flex'} style={{ overflowX: 'auto' }}>
       <Allotment
         defaultSizes={allotmentSizes}
         h={'100%'}

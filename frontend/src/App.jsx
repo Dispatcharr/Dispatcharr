@@ -6,7 +6,7 @@ import {
   Navigate,
   useLocation,
 } from 'react-router-dom';
-import Sidebar from './components/Sidebar';
+import ResponsiveShell from './components/ResponsiveShell';
 import Login, { LoginLoadingCard } from './pages/Login';
 import Channels from './pages/Channels';
 import ContentSources from './pages/ContentSources';
@@ -24,26 +24,22 @@ import Users from './pages/Users';
 import LogosPage from './pages/Logos';
 import VODsPage from './pages/VODs';
 import useAuthStore from './store/auth';
-import useBrowserStorage from './hooks/useBrowserStorage';
-import { useMediaQuery } from '@mantine/hooks';
 import FloatingVideo from './components/FloatingVideo';
 import { WebsocketProvider } from './WebSocket';
-import { Box, AppShell, MantineProvider } from '@mantine/core';
+import { MantineProvider } from '@mantine/core';
 import '@mantine/core/styles.css'; // Ensure Mantine global styles load
 import '@mantine/notifications/styles.css';
 import '@mantine/dropzone/styles.css';
 import '@mantine/dates/styles.css';
 import './index.css';
 import mantineTheme from './mantineTheme';
+import { uiCSSVariables, uiLayers } from './themeTokens';
 import API from './api';
 import { Notifications } from '@mantine/notifications';
 import M3URefreshNotification from './components/M3URefreshNotification';
 import ErrorBoundary from './components/ErrorBoundary';
 import { defaultRoute, getSafeNextPath } from './utils/loginRedirect';
 import 'allotment/dist/style.css';
-
-const drawerWidth = 240;
-const miniDrawerWidth = 60;
 
 const LoginRedirect = () => {
   const location = useLocation();
@@ -53,7 +49,6 @@ const LoginRedirect = () => {
 };
 
 const App = () => {
-  const [open, setOpen] = useBrowserStorage('dispatcharr_sidebar_open', true);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const isInitialized = useAuthStore((s) => s.isInitialized);
   const authReady = isAuthenticated && isInitialized;
@@ -65,20 +60,6 @@ const App = () => {
 
   const authCheckStarted = useRef(false);
   const superuserCheckStarted = useRef(false);
-
-  const toggleDrawer = () => {
-    setOpen((prev) => !prev);
-  };
-
-  // Collapse the sidebar automatically on phone-sized viewports so it
-  // doesn't eat up the limited screen width. Only fires on the transition
-  // into mobile width, not every render, so the user can still re-expand it
-  // manually afterward.
-  const isMobile = useMediaQuery('(max-width: 48em)');
-  useEffect(() => {
-    if (isMobile && open) setOpen(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMobile]);
 
   // Check if a superuser exists on first load.
   useEffect(() => {
@@ -132,41 +113,12 @@ const App = () => {
     <MantineProvider
       defaultColorScheme="dark"
       theme={mantineTheme}
-      withGlobalStyles
-      withNormalizeCSS
+      cssVariablesResolver={uiCSSVariables}
     >
       <ErrorBoundary name="application">
         <WebsocketProvider>
           <Router>
-            <AppShell
-              header={{
-                height: 0,
-              }}
-              navbar={{
-                width: authReady ? (open ? drawerWidth : miniDrawerWidth) : 0,
-              }}
-            >
-              {authReady && (
-                <Sidebar
-                  drawerWidth={drawerWidth}
-                  miniDrawerWidth={miniDrawerWidth}
-                  collapsed={!open}
-                  toggleDrawer={toggleDrawer}
-                />
-              )}
-
-              <AppShell.Main>
-                <Box
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    // transition: 'margin-left 0.3s',
-                    backgroundColor: '#18181b',
-                    height: '100vh',
-                    color: 'white',
-                  }}
-                >
-                  <Box sx={{ p: 2, flex: 1, overflow: 'auto' }}>
+            <ResponsiveShell authenticated={authReady}>
                     {isCheckingAuth ? (
                       <LoginLoadingCard />
                     ) : (
@@ -216,12 +168,9 @@ const App = () => {
                         />
                       </Routes>
                     )}
-                  </Box>
-                </Box>
-              </AppShell.Main>
-            </AppShell>
+            </ResponsiveShell>
             <M3URefreshNotification />
-            <Notifications containerWidth={350} />
+            <Notifications zIndex={uiLayers.feedback} w="min(350px, calc(100vw - 24px))" />
           </Router>
         </WebsocketProvider>
 

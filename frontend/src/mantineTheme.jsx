@@ -1,19 +1,32 @@
-import { createTheme, MantineProvider, rem } from '@mantine/core';
+import { createTheme } from '@mantine/core';
+import { uiTokens, uiLayers } from './themeTokens';
 
 const theme = createTheme({
-  globalStyles: (theme) => ({
-    ':root': {
-      '--mantine-color-text': '#fff',
-      '--mantine-color-body': '#27272A',
-      '--mrt-striped-row-background-color': '#fff',
+  other: { ui: uiTokens, layers: uiLayers },
+  // Mantine 8 consumes component defaults here. Custom palette keys below
+  // remain data for explicit callers; they do not style Mantine automatically.
+  components: {
+    Modal: {
+      defaultProps: {
+        trapFocus: true,
+        returnFocus: true,
+        closeOnEscape: true,
+        closeButtonProps: { 'aria-label': 'Close dialog' },
+        zIndex: uiLayers.modal,
+      },
+      classNames: { content: 'bounded-overlay', body: 'bounded-overlay-body' },
     },
-    ':root[data-mantine-color-scheme="dark"]': {
-      '--mantine-color-text': '#fff',
+    Drawer: {
+      defaultProps: { trapFocus: true, returnFocus: true },
     },
-    ':root[data-mantine-color-scheme="light"]': {
-      '--mantine-color-text': '#fff',
+    Menu: { defaultProps: { withinPortal: true, zIndex: uiLayers.menu } },
+    Tooltip: {
+      defaultProps: { multiline: true, maw: 'min(400px, calc(100vw - 24px))', zIndex: uiLayers.tooltip },
     },
-  }),
+    Popover: {
+      defaultProps: { middlewares: { flip: true, shift: true }, zIndex: uiLayers.menu },
+    },
+  },
 
   tailwind: {
     red: [

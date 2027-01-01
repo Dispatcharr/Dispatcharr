@@ -14,7 +14,7 @@
    sits at 33.3333% to match the left column's `span 4 of 12`. */
 .plugin-detail-bg-host {
   position: relative;
-  min-height: 100vh;
+  min-height: var(--app-content-height, 100vh);
 }
 
 @media (min-width: 75em) {

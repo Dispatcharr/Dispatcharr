@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { useFocusTrap } from '@mantine/hooks';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { copyToClipboard } from '../utils';
 import {
@@ -42,6 +43,7 @@ import { canViewVod } from '../utils/vodAccess';
 import UserForm from './forms/User';
 import NotificationCenter from './NotificationCenter';
 import { SafeModeSidebar } from './SafeModeNotice';
+import { restoreOverlayFocus } from '../utils/overlayFocus';
 
 // Settings is the only remaining sub-panel (plugins used to have one too -
 // removed in favor of pinned rows directly in the primary nav). Kept as a
@@ -54,8 +56,8 @@ const PANEL_SCOPE_PREFIXES = ['/settings'];
 
 // ─── Small shared components ─────────────────────────────────────────────────
 
-const NAV_ICON_SIZE = 19;
-const NAV_LABEL_SIZE = 'sm';
+const NAV_ICON_SIZE = 17;
+const NAV_LABEL_SIZE = '13px';
 
 const DonateButton = ({ tooltipPosition = 'top' }) => (
   <Tooltip label="Support Dispatcharr" position={tooltipPosition}>
@@ -66,6 +68,7 @@ const DonateButton = ({ tooltipPosition = 'top' }) => (
       rel="noopener noreferrer"
       variant="transparent"
       color="pink"
+      aria-label="Support Dispatcharr"
     >
       <Heart size={20} />
     </ActionIcon>
@@ -97,6 +100,8 @@ const NavRow = ({
     <UnstyledButton
       {...(to ? { component: Link, to, onClick } : { onClick })}
       className={`navlink${isActive ? ' navlink-active' : ''}${collapsed ? ' navlink-collapsed' : ''}`}
+      aria-label={label}
+      aria-current={to && isActive ? 'page' : undefined}
       style={{ width: '100%' }}
     >
       {Icon && <Icon size={NAV_ICON_SIZE} />}
@@ -270,7 +275,19 @@ const BackButton = ({ label, collapsed, onClick }) => (
 
 // ─── Sidebar ─────────────────────────────────────────────────────────────────
 
-const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
+const Sidebar = ({
+  collapsed, toggleDrawer, drawerWidth, miniDrawerWidth,
+  mobile = false, mobileOpen = false, onNavigate,
+}) => {
+  const focusTrapRef = useFocusTrap(mobile && mobileOpen);
+  useEffect(() => {
+    if (!mobile || !mobileOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = previousOverflow; };
+  }, [mobile, mobileOpen]);
+  const panelTriggerRef = useRef(null);
+  const userFormTriggerRef = useRef(null);
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -291,6 +308,20 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
   const [userFormOpen, setUserFormOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [ipRevealed, setIpRevealed] = useState(false);
+
+  const openUserForm = (event) => {
+    userFormTriggerRef.current = event.currentTarget;
+    setUserFormOpen(true);
+  };
+  const closeUserForm = () => {
+    setUserFormOpen(false);
+    // A viewport transition can replace the profile control while its one
+    // portalled editor stays mounted. Resolve the live control after closing.
+    restoreOverlayFocus(userFormTriggerRef.current, () =>
+      document.querySelector('#application-navigation:not([inert]) [aria-label="Open user form"]') ??
+      document.querySelector('[aria-controls="application-navigation"]')
+    );
+  };
 
   const isAdmin = authUser && authUser.user_level >= USER_LEVELS.ADMIN;
   const userCanViewDvr = canViewDvr(authUser);
@@ -359,6 +390,12 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
 
   const handleBack = () => {
     nav.close(); // close panel only, content stays on whatever is currently rendered
+    requestAnimationFrame(() => panelTriggerRef.current?.focus());
+  };
+
+  const openSettings = () => {
+    panelTriggerRef.current = document.activeElement;
+    nav.push({ type: 'settings' });
   };
 
   // ── Panel content ────────────────────────────────────────────────────────
@@ -384,7 +421,7 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                 paths={item.paths}
                 location={location}
                 collapsed={collapsed}
-                onSettingsClick={() => nav.push({ type: 'settings' })}
+                onSettingsClick={openSettings}
                 settingsPanelOpen={nav.isOpen}
               />
             );
@@ -448,7 +485,7 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                   (nav.isOpen && nav.displayed?.type === 'settings') ||
                   location.pathname.startsWith('/settings')
                 }
-                onOpen={() => nav.push({ type: 'settings' })}
+                onOpen={openSettings}
               />
             );
           }
@@ -502,11 +539,12 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                       label={section.label}
                       isActive={activeSettingsId === section.id}
                       collapsed={collapsed}
-                      onClick={() =>
+                      onClick={() => {
                         navigate(`/settings#${section.id}`, {
                           replace: isSettingsPage,
-                        })
-                      }
+                        });
+                        onNavigate?.();
+                      }}
                     />
                   ))}
                 </Stack>
@@ -525,12 +563,29 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
 
   return (
     <AppShellNavbar
+      ref={focusTrapRef}
+      id="application-navigation"
+      aria-label="Application navigation"
+      aria-hidden={mobile && !mobileOpen ? true : undefined}
+      inert={mobile && !mobileOpen ? true : undefined}
+      className="application-navigation"
+      data-mobile={mobile || undefined}
+      data-open={mobileOpen || undefined}
+      onClick={(event) => {
+        if (event.target.closest('a[href^="/"]')) onNavigate?.();
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.target.closest('[role="dialog"]')) return;
+        event.stopPropagation();
+        if (nav.isOpen) handleBack();
+        else if (mobile) toggleDrawer();
+      }}
       width={{ base: collapsed ? miniDrawerWidth : drawerWidth }}
       p="xs"
       style={{
-        backgroundColor: '#1A1A1E',
-        borderRight: '1px solid #2A2A2E',
-        minHeight: '100vh',
+        backgroundColor: 'var(--ui-navigation, #1A1A1E)',
+        borderRight: '1px solid var(--ui-navigation-border, #2A2A2E)',
+        width: mobile ? 'min(280px, calc(100vw - 32px))' : collapsed ? miniDrawerWidth : drawerWidth,
         display: 'flex',
         flexDirection: 'column',
       }}
@@ -566,14 +621,14 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
           </>
         )}
         <Tooltip
-          label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          label={mobile ? 'Close navigation' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           position="right"
           withArrow
         >
           <UnstyledButton
             className={`sidebar-toggle${collapsed ? ' sidebar-toggle-collapsed' : ''}`}
             onClick={toggleDrawer}
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={mobile ? 'Close navigation' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             aria-expanded={!collapsed}
           >
             {collapsed ? (
@@ -692,7 +747,8 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                         })()}
                       </span>
                     </Box>
-                    <ActionIcon
+                     <ActionIcon
+                      aria-label="Copy public IP"
                       variant="transparent"
                       color="gray.9"
                       onClick={(e) => {
@@ -715,16 +771,16 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                 <Group gap="xs">
                   <UnstyledButton
                     aria-label="Open user form"
-                    onClick={() => setUserFormOpen(true)}
+                    onClick={openUserForm}
                   >
                     <Avatar src="" radius="xl" />
                   </UnstyledButton>
-                  <UnstyledButton onClick={() => setUserFormOpen(true)}>
+                  <UnstyledButton onClick={openUserForm}>
                     {authUser.first_name || authUser.username}
                   </UnstyledButton>
                 </Group>
-                <ActionIcon variant="transparent" color="white" size="xs">
-                  <LogOut onClick={() => logout({ explicit: true })} />
+                <ActionIcon variant="transparent" color="white" size="xs" aria-label="Sign out" onClick={() => logout({ explicit: true })}>
+                  <LogOut />
                 </ActionIcon>
               </Group>
             )}
@@ -733,10 +789,10 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
                 <UnstyledButton
                   aria-label="Open user form"
                   aria-description="Open the currently logged-in user form"
-                  onClick={() => setUserFormOpen(true)}
+                  onClick={openUserForm}
                   data-testid="user-avatar-button"
                 >
-                  <Avatar src="" radius="xl" role />
+                  <Avatar src="" radius="xl" />
                 </UnstyledButton>
               </Group>
             )}
@@ -785,6 +841,7 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
               <ActionIcon
                 variant="transparent"
                 color="gray"
+                aria-label="About"
                 onClick={() => setAboutOpen(true)}
               >
                 <HelpCircle size={20} />
@@ -811,6 +868,7 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
             <ActionIcon
               variant="transparent"
               color="gray"
+              aria-label="About"
               onClick={() => setAboutOpen(true)}
             >
               <HelpCircle size={20} />
@@ -822,7 +880,7 @@ const Sidebar = ({ collapsed, toggleDrawer, drawerWidth, miniDrawerWidth }) => {
       <UserForm
         user={authUser}
         isOpen={userFormOpen}
-        onClose={() => setUserFormOpen(false)}
+        onClose={closeUserForm}
       />
       <AboutModal isOpen={aboutOpen} onClose={() => setAboutOpen(false)} />
     </AppShellNavbar>

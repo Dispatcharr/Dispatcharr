@@ -15,8 +15,8 @@
 /* Active state styles */
 .navlink.navlink-active {
   color: #ffffff;
-  background-color: #245043;
-  border: 1px solid #3ba882;
+  background-color: var(--ui-active-navigation, #245043);
+  border: 1px solid var(--ui-active-navigation-border, #3ba882);
 }
 
 /* Hover effect */

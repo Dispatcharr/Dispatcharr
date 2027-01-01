@@ -611,7 +611,7 @@ const StatsPage = () => {
             display="grid"
             p={10}
             pb={120}
-            mih={'calc(100vh - 250px)'}
+            mih="calc(var(--app-content-height, 100vh) - 250px)"
           >
             <Connections
               combinedConnections={combinedConnections}
@@ -630,7 +630,7 @@ const StatsPage = () => {
       {/* System Events Section - Fixed at bottom */}
       <Box
         style={{
-          zIndex: 100,
+          zIndex: 80,
           pointerEvents: 'none',
         }}
         pos="fixed"
