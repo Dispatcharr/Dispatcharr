@@ -300,7 +300,7 @@ const setupMocks = ({
 
   const mockSetTypeFilter = vi.fn();
   vi.mocked(useBrowserStorage).mockImplementation((key, defaultValue) => {
-    if (key === 'table-size') return [tableSize, vi.fn()];
+    if (key === 'dispatcharr_table_density') return [tableSize, vi.fn()];
     if (key === 'epg-table-type-filter') return [typeFilter, mockSetTypeFilter];
     return [defaultValue, vi.fn()];
   });

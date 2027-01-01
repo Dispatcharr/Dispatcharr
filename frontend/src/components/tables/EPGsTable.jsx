@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { format, useDateTimeFormat } from '../../utils/dateTimeUtils.js';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
+import useTablePreferences from '../../hooks/useTablePreferences';
 import ConfirmationDialog from '../../components/ConfirmationDialog';
 import useWarningsStore from '../../store/warnings';
 import { CustomTable } from './CustomTable';
@@ -221,7 +222,7 @@ const EPGsTable = () => {
 
   const theme = useMantineTheme();
   const { fullDateTimeFormat } = useDateTimeFormat();
-  const [tableSize] = useBrowserStorage('table-size', 'default');
+  const { tableSize } = useTablePreferences();
   const [typeFilter, setTypeFilter] = useBrowserStorage(
     'epg-table-type-filter',
     ALL_SOURCE_TYPES,
@@ -380,7 +381,7 @@ const EPGsTable = () => {
         size: tableSize == 'compact' ? 75 : 100,
       },
     ],
-    [fullDateTimeFormat]
+    [fullDateTimeFormat, tableSize]
   );
 
   const [sorting, setSorting] = useState([]);

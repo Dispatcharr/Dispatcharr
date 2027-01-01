@@ -1,115 +1,46 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useEffect, useCallback } from 'react';
+import useBrowserStorage from './useBrowserStorage';
+
+export const TABLE_DENSITY_KEY = 'dispatcharr_table_density';
+const validDensity = (value) => ['default', 'compact', 'large'].includes(value);
 
 const useTablePreferences = () => {
-  // Initialize all preferences from localStorage
-  const [headerPinned, setHeaderPinnedState] = useState(() => {
-    try {
-      const prefs = localStorage.getItem('table-preferences');
-      if (prefs) {
-        const parsed = JSON.parse(prefs);
-        return parsed.headerPinned ?? false;
-      }
-    } catch (e) {
-      console.error('Error reading headerPinned from localStorage:', e);
-    }
-    return false;
-  });
+  const [preferences, setPreferences] = useBrowserStorage(
+    'table-preferences', { headerPinned: false }, { sync: true }
+  );
+  // Keep legacy local density untouched for rollback, but never activate it.
+  const [storedDensity, setStoredDensity] = useBrowserStorage(
+    TABLE_DENSITY_KEY, 'default', { storage: 'session', sync: true }
+  );
+  const headerPinned = preferences?.headerPinned ?? false;
+  const tableSize = validDensity(storedDensity) ? storedDensity : 'default';
 
-  const [tableSize, setTableSizeState] = useState(() => {
-    try {
-      // Check new location first
-      const prefs = localStorage.getItem('table-preferences');
-      if (prefs) {
-        const parsed = JSON.parse(prefs);
-        if (parsed.tableSize) {
-          return parsed.tableSize;
-        }
-      }
-      // Fallback to old location for migration
-      const oldSize = localStorage.getItem('table-size');
-      if (oldSize) {
-        return JSON.parse(oldSize);
-      }
-    } catch (e) {
-      console.error('Error reading tableSize from localStorage:', e);
-    }
-    return 'default';
-  });
-
-  // Listen for changes from other components
+  // Preserve the established preference event for existing integrations.
   useEffect(() => {
-    const handleCustomEvent = (e) => {
-      if (
-        e.detail.headerPinned !== undefined &&
-        e.detail.headerPinned !== headerPinned
-      ) {
-        setHeaderPinnedState(e.detail.headerPinned);
+    const receive = ({ detail = {} }) => {
+      if (detail.headerPinned !== undefined) {
+        setPreferences((previous) => ({ ...previous, headerPinned: detail.headerPinned }));
       }
-      if (
-        e.detail.tableSize !== undefined &&
-        e.detail.tableSize !== tableSize
-      ) {
-        setTableSizeState(e.detail.tableSize);
-      }
+      if (validDensity(detail.tableSize)) setStoredDensity(detail.tableSize);
     };
+    window.addEventListener('table-preferences-changed', receive);
+    return () => window.removeEventListener('table-preferences-changed', receive);
+  }, [setPreferences, setStoredDensity]);
 
-    window.addEventListener('table-preferences-changed', handleCustomEvent);
-    return () =>
-      window.removeEventListener(
-        'table-preferences-changed',
-        handleCustomEvent
-      );
-  }, [headerPinned, tableSize]);
-
-  // Function to update headerPinned and persist to localStorage
   const setHeaderPinned = useCallback((value) => {
-    setHeaderPinnedState(value);
+    setPreferences((previous) => ({ ...previous, headerPinned: value }));
+    window.dispatchEvent(new CustomEvent('table-preferences-changed', {
+      detail: { headerPinned: value },
+    }));
+  }, [setPreferences]);
 
-    try {
-      // Read current prefs, update headerPinned, and save back
-      let prefs = {};
-      const stored = localStorage.getItem('table-preferences');
-      if (stored) {
-        prefs = JSON.parse(stored);
-      }
-      prefs.headerPinned = value;
-      localStorage.setItem('table-preferences', JSON.stringify(prefs));
-
-      // Dispatch custom event for same-page sync
-      window.dispatchEvent(
-        new CustomEvent('table-preferences-changed', {
-          detail: { headerPinned: value },
-        })
-      );
-    } catch (e) {
-      console.error('Error saving headerPinned to localStorage:', e);
-    }
-  }, []);
-
-  // Function to update tableSize and persist to localStorage
   const setTableSize = useCallback((value) => {
-    setTableSizeState(value);
-
-    try {
-      // Read current prefs, update tableSize, and save back
-      let prefs = {};
-      const stored = localStorage.getItem('table-preferences');
-      if (stored) {
-        prefs = JSON.parse(stored);
-      }
-      prefs.tableSize = value;
-      localStorage.setItem('table-preferences', JSON.stringify(prefs));
-
-      // Dispatch custom event for same-page sync
-      window.dispatchEvent(
-        new CustomEvent('table-preferences-changed', {
-          detail: { tableSize: value },
-        })
-      );
-    } catch (e) {
-      console.error('Error saving tableSize to localStorage:', e);
-    }
-  }, []);
+    if (!validDensity(value)) return;
+    setStoredDensity(value);
+    window.dispatchEvent(new CustomEvent('table-preferences-changed', {
+      detail: { tableSize: value },
+    }));
+  }, [setStoredDensity]);
 
   return { headerPinned, setHeaderPinned, tableSize, setTableSize };
 };

@@ -41,7 +41,7 @@ import {
 import { CustomTable } from './CustomTable';
 import { useTable } from './CustomTable/useTable';
 import ConfirmationDialog from '../ConfirmationDialog';
-import useBrowserStorage from '../../hooks/useBrowserStorage';
+import useTablePreferences from '../../hooks/useTablePreferences';
 import { useDateTimeFormat, format } from '../../utils/dateTimeUtils.js';
 import { copyToClipboard, useDebounce } from '../../utils';
 import {
@@ -179,7 +179,7 @@ const UserLinksMenu = ({ user, iconSize }) => {
 };
 
 const UserRowActions = ({ theme, row, editUser, handleDeleteUser }) => {
-  const [tableSize, _] = useBrowserStorage('table-size', 'default');
+  const { tableSize } = useTablePreferences();
   const authUser = useAuthStore((s) => s.user);
 
   const onEdit = useCallback(() => {
@@ -504,7 +504,7 @@ const UsersTable = () => {
           display: 'flex',
           justifyContent: 'center',
           padding: '0px',
-          minHeight: '100vh',
+          minHeight: 'var(--app-content-height, 100vh)',
         }}
       >
         <Stack gap="md" style={{ maxWidth: '1200px', width: '100%' }}>

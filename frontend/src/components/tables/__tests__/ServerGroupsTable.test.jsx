@@ -64,7 +64,7 @@ describe('ServerGroupsTable', () => {
     await waitFor(() => {
       expect(screen.getByText('Pool A')).toBeInTheDocument();
       expect(screen.getByText('Pool B')).toBeInTheDocument();
-      expect(screen.getByText('Accounts')).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: 'Accounts' })).toBeInTheDocument();
     });
   });
 

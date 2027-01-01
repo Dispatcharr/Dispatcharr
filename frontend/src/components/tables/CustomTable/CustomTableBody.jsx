@@ -1,5 +1,5 @@
 import { Box, Flex } from '@mantine/core';
-import React, { useRef } from 'react';
+import React, { useRef, useState, useId, useLayoutEffect } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { GripVertical } from 'lucide-react';
@@ -23,7 +23,21 @@ const MemoizedTableRow = React.memo(
     getRowStylesRef,
     tableCellPropsRef,
     enableDragDrop,
+    responsive,
+    narrow,
   }) => {
+    const [detailsOpen, setDetailsOpen] = useState(false);
+    const rowDomId = useId();
+    const rowRef = useRef(null);
+    useLayoutEffect(() => {
+      if (narrow && rowRef.current?.contains(document.activeElement) &&
+          document.activeElement.closest('[data-secondary]')) {
+        setDetailsOpen(true);
+      }
+    }, [narrow]);
+    const secondaryCells = responsive ? row.getVisibleCells().filter(
+      (cell) => !responsive.primaryColumns.includes(cell.column.id)
+    ) : [];
     const renderBodyCell = renderBodyCellRef.current;
     const isUnlocked = useChannelsTableStore((s) => s.isUnlocked);
     const getRowStyles = getRowStylesRef.current;
@@ -36,6 +50,10 @@ const MemoizedTableRow = React.memo(
       <>
         <Box
           key={`tr-${row.id}`}
+          role="row"
+          ref={rowRef}
+          data-row-id={row.original.id}
+          data-details-open={detailsOpen || undefined}
           className={`tr ${index % 2 == 0 ? 'tr-even' : 'tr-odd'} ${customClassName}`}
           onMouseDown={(e) => {
             if (e.shiftKey) e.preventDefault();
@@ -52,9 +70,16 @@ const MemoizedTableRow = React.memo(
           }}
         >
           {row.getVisibleCells().map((cell) => {
+            const secondary = responsive && !responsive.primaryColumns.includes(cell.column.id);
+            const label = cell.column.columnDef.meta?.label ??
+              (typeof cell.column.columnDef.header === 'string' ? cell.column.columnDef.header : cell.column.id);
             return (
               <Box
                 className="td"
+                role="cell"
+                id={responsive ? `${rowDomId}-${cell.column.id}` : undefined}
+                data-secondary={secondary || undefined}
+                data-field-label={label}
                 key={`td-${cell.id}`}
                 data-column-id={cell.column.id}
                 style={{
@@ -79,11 +104,26 @@ const MemoizedTableRow = React.memo(
                 }}
               >
                 <Flex align="center" style={{ height: '100%' }}>
+                  {responsive && <span className="responsive-field-label">{label}</span>}
                   {renderBodyCell({ row, cell })}
                 </Flex>
               </Box>
             );
           })}
+          {secondaryCells.length > 0 && (
+            <Box role="cell" className="responsive-details-control">
+              <button
+              className="responsive-details-toggle"
+              type="button"
+              aria-expanded={detailsOpen}
+              aria-controls={secondaryCells.map((cell) => `${rowDomId}-${cell.column.id}`).join(' ')}
+              aria-label={`${detailsOpen ? 'Hide' : 'Show'} details for ${responsive.rowLabel?.(row.original) ?? row.original.name ?? row.original.id}`}
+              onClick={() => setDetailsOpen((open) => !open)}
+            >
+              {detailsOpen ? 'Hide details' : 'Show details'}
+              </button>
+            </Box>
+          )}
         </Box>
         {isExpanded && expandedRowRendererRef.current({ row })}
       </>
@@ -110,6 +150,10 @@ const MemoizedTableRow = React.memo(
       prev.isExpanded === next.isExpanded &&
       prev.isSelected === next.isSelected &&
       prev.enableDragDrop === next.enableDragDrop
+      && prev.responsive === next.responsive
+      && prev.narrow === next.narrow
+      && prev.tableSize === next.tableSize
+      && prev.visibleColumnIds === next.visibleColumnIds
     );
   }
 );
@@ -125,6 +169,8 @@ const CustomTableBody = ({
   selectedTableIdsSet,
   handleRowClickRef,
   tableSize = 'default',
+  responsive,
+  narrow,
 }) => {
   const renderBodyCellRef = useRef(renderBodyCell);
   renderBodyCellRef.current = renderBodyCell;
@@ -141,7 +187,7 @@ const CustomTableBody = ({
   const intrinsicRowHeight = intrinsicRowHeights[tableSize] ?? intrinsicRowHeights.default;
 
   return (
-    <Box className="tbody" style={{ flex: '0 0 auto', minHeight: 0 }}>
+    <Box role="rowgroup" className="tbody" style={{ flex: '0 0 auto', minHeight: 0 }}>
       {rows.map((row, index) => (
         <Box
           key={`row-${row.id}`}
@@ -166,6 +212,10 @@ const CustomTableBody = ({
             getRowStylesRef={getRowStylesRef}
             tableCellPropsRef={tableCellPropsRef}
             enableDragDrop={enableDragDrop}
+            responsive={responsive}
+            narrow={narrow}
+            tableSize={tableSize}
+            visibleColumnIds={row.getVisibleCells().map((cell) => cell.column.id).join()}
           />
         </Box>
       ))}

@@ -1,10 +1,21 @@
 import { Box } from '@mantine/core';
 import CustomTableHeader from './CustomTableHeader';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import CustomTableBody from './CustomTableBody';
 
 const CustomTable = ({ table }) => {
   const tableSize = table?.tableSize ?? 'default';
+  const containerRef = useRef(null);
+  const [narrow, setNarrow] = useState(false);
+  const breakpoint = table.responsive?.breakpoint;
+  useEffect(() => {
+    if (!breakpoint || !containerRef.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      setNarrow(entry.contentRect.width < breakpoint);
+    });
+    observer.observe(containerRef.current);
+    return () => observer.disconnect();
+  }, [breakpoint]);
 
   // columnSizing is read here so the memo below re-runs when columns are resized.
   const columnSizing = table.getState().columnSizing;
@@ -48,12 +59,16 @@ const CustomTable = ({ table }) => {
 
   return (
     <Box
+      ref={containerRef}
+      role="table"
+      aria-label={table.accessibleLabel ?? 'Data'}
+      data-responsive={narrow || undefined}
       className={`divTable table-striped table-size-${tableSize}`}
       data-table-id={table.tableId}
       style={{
         width: '100%',
         maxWidth: '100%',
-        minWidth: `${minTableWidth}px`,
+        minWidth: table.responsive ? 0 : `${minTableWidth}px`,
         height: table.fillHeight ? '100%' : undefined,
         minHeight: 0,
         display: 'flex',
@@ -75,6 +90,8 @@ const CustomTable = ({ table }) => {
         enableDragDrop={table.enableDragDrop}
         onResetColumnSizing={table.onResetColumnSizing}
         onColumnResizePreview={table.onColumnResizePreview}
+        onColumnResizeKey={table.onColumnResizeKey}
+        minWidth={table.responsive ? minTableWidth : undefined}
       />
       <CustomTableBody
         getRowModel={table.getRowModel}
@@ -88,6 +105,8 @@ const CustomTable = ({ table }) => {
         selectedTableIdsSet={table.selectedTableIdsSet}
         handleRowClickRef={table.handleRowClickRef}
         tableSize={table.tableSize}
+        responsive={table.responsive}
+        narrow={narrow}
       />
     </Box>
   );

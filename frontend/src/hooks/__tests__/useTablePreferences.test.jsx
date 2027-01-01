@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
-import useTablePreferences from '../useTablePreferences';
+import useTablePreferences, { TABLE_DENSITY_KEY } from '../useTablePreferences';
 
 // Mock localStorage
 const localStorageMock = (() => {
@@ -20,7 +20,7 @@ const localStorageMock = (() => {
   };
 })();
 
-global.localStorage = localStorageMock;
+globalThis.localStorage = localStorageMock;
 
 describe('useTablePreferences', () => {
   let consoleErrorSpy;
@@ -30,6 +30,7 @@ describe('useTablePreferences', () => {
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     localStorageMock.clear();
+    sessionStorage.clear();
 
     // Mock window.addEventListener and removeEventListener
     vi.spyOn(window, 'addEventListener');
@@ -60,10 +61,10 @@ describe('useTablePreferences', () => {
       expect(result.current.headerPinned).toBe(true);
     });
 
-    it('should initialize tableSize from localStorage', () => {
-      localStorageMock.setItem(
-        'table-preferences',
-        JSON.stringify({ tableSize: 'compact' })
+    it('should initialize tableSize from the tab session', () => {
+      sessionStorage.setItem(
+        TABLE_DENSITY_KEY,
+        JSON.stringify('compact')
       );
 
       const { result } = renderHook(() => useTablePreferences());
@@ -71,7 +72,7 @@ describe('useTablePreferences', () => {
       expect(result.current.tableSize).toBe('compact');
     });
 
-    it('should initialize both preferences from localStorage', () => {
+    it('should read pinning locally and ignore legacy density', () => {
       localStorageMock.setItem(
         'table-preferences',
         JSON.stringify({ headerPinned: true, tableSize: 'comfortable' })
@@ -80,27 +81,30 @@ describe('useTablePreferences', () => {
       const { result } = renderHook(() => useTablePreferences());
 
       expect(result.current.headerPinned).toBe(true);
-      expect(result.current.tableSize).toBe('comfortable');
+      expect(result.current.tableSize).toBe('default');
+      expect(JSON.parse(localStorageMock.getItem('table-preferences')).tableSize).toBe('comfortable');
     });
 
-    it('should migrate tableSize from old localStorage location', () => {
+    it('should preserve legacy density for rollback without activating it', () => {
       localStorageMock.setItem('table-size', JSON.stringify('compact'));
 
       const { result } = renderHook(() => useTablePreferences());
 
-      expect(result.current.tableSize).toBe('compact');
+      expect(result.current.tableSize).toBe('default');
+      expect(localStorageMock.getItem('table-size')).toBe(JSON.stringify('compact'));
     });
 
-    it('should prefer new localStorage location over old location', () => {
+    it('should prefer session density over both legacy locations', () => {
       localStorageMock.setItem(
         'table-preferences',
         JSON.stringify({ tableSize: 'comfortable' })
       );
       localStorageMock.setItem('table-size', JSON.stringify('compact'));
+      sessionStorage.setItem(TABLE_DENSITY_KEY, JSON.stringify('large'));
 
       const { result } = renderHook(() => useTablePreferences());
 
-      expect(result.current.tableSize).toBe('comfortable');
+      expect(result.current.tableSize).toBe('large');
     });
 
     it('should handle malformed JSON in localStorage gracefully', () => {
@@ -110,7 +114,7 @@ describe('useTablePreferences', () => {
 
       expect(result.current.headerPinned).toBe(false);
       expect(result.current.tableSize).toBe('default');
-      expect(consoleErrorSpy).toHaveBeenCalledTimes(2);
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -150,10 +154,9 @@ describe('useTablePreferences', () => {
         result.current.setHeaderPinned(true);
       });
 
-      expect(localStorageMock.setItem).toHaveBeenCalledWith(
-        'table-preferences',
-        JSON.stringify({ tableSize: 'compact', headerPinned: true })
-      );
+      expect(JSON.parse(localStorageMock.getItem('table-preferences'))).toEqual({
+        tableSize: 'compact', headerPinned: true,
+      });
     });
 
     it('should dispatch custom event when updating headerPinned', () => {
@@ -189,7 +192,7 @@ describe('useTablePreferences', () => {
 
       expect(result.current.headerPinned).toBe(true);
       expect(consoleErrorSpy).toHaveBeenCalledWith(
-        'Error saving headerPinned to localStorage:',
+        'Error saving setting: table-preferences:',
         expect.any(Error)
       );
     });
@@ -206,17 +209,16 @@ describe('useTablePreferences', () => {
       expect(result.current.tableSize).toBe('compact');
     });
 
-    it('should persist tableSize to localStorage', () => {
+    it('should persist tableSize to sessionStorage only', () => {
       const { result } = renderHook(() => useTablePreferences());
 
+      localStorageMock.setItem.mockClear();
       act(() => {
-        result.current.setTableSize('comfortable');
+        result.current.setTableSize('large');
       });
 
-      expect(localStorageMock.setItem).toHaveBeenCalledWith(
-        'table-preferences',
-        JSON.stringify({ tableSize: 'comfortable' })
-      );
+      expect(sessionStorage.getItem(TABLE_DENSITY_KEY)).toBe(JSON.stringify('large'));
+      expect(localStorageMock.setItem).not.toHaveBeenCalled();
     });
 
     it('should preserve existing preferences when updating tableSize', () => {
@@ -231,10 +233,8 @@ describe('useTablePreferences', () => {
         result.current.setTableSize('compact');
       });
 
-      expect(localStorageMock.setItem).toHaveBeenCalledWith(
-        'table-preferences',
-        JSON.stringify({ headerPinned: true, tableSize: 'compact' })
-      );
+      expect(localStorageMock.getItem('table-preferences')).toBe(JSON.stringify({ headerPinned: true }));
+      expect(sessionStorage.getItem(TABLE_DENSITY_KEY)).toBe(JSON.stringify('compact'));
     });
 
     it('should dispatch custom event when updating tableSize', () => {
@@ -256,13 +256,11 @@ describe('useTablePreferences', () => {
       dispatchEventSpy.mockRestore();
     });
 
-    it('should handle localStorage errors gracefully', () => {
-      localStorageMock.setItem('table-preferences', JSON.stringify({})); // Ensure it exists
-      localStorageMock.setItem.mockImplementationOnce(() => {
+    it('should handle sessionStorage errors without losing runtime density', () => {
+      const { result } = renderHook(() => useTablePreferences());
+      const writeSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
         throw new Error('Storage error');
       });
-
-      const { result } = renderHook(() => useTablePreferences());
 
       act(() => {
         result.current.setTableSize('compact');
@@ -270,9 +268,10 @@ describe('useTablePreferences', () => {
 
       expect(result.current.tableSize).toBe('compact');
       expect(consoleErrorSpy).toHaveBeenCalledWith(
-        'Error saving tableSize to localStorage:',
+        `Error saving setting: ${TABLE_DENSITY_KEY}:`,
         expect.any(Error)
       );
+      writeSpy.mockRestore();
     });
   });
 
@@ -328,13 +327,13 @@ describe('useTablePreferences', () => {
 
       act(() => {
         const event = new CustomEvent('table-preferences-changed', {
-          detail: { headerPinned: true, tableSize: 'comfortable' },
+          detail: { headerPinned: true, tableSize: 'large' },
         });
         window.dispatchEvent(event);
       });
 
       expect(result.current.headerPinned).toBe(true);
-      expect(result.current.tableSize).toBe('comfortable');
+      expect(result.current.tableSize).toBe('large');
     });
 
     it('should not update if value is the same', () => {
@@ -378,10 +377,8 @@ describe('useTablePreferences', () => {
       });
 
       expect(result.current.tableSize).toBe('compact');
-      expect(localStorageMock.setItem).toHaveBeenCalledWith(
-        'table-preferences',
-        JSON.stringify({ headerPinned: true, tableSize: 'compact' })
-      );
+      expect(sessionStorage.getItem(TABLE_DENSITY_KEY)).toBe(JSON.stringify('compact'));
+      expect(localStorageMock.getItem('table-preferences')).toBe(JSON.stringify({ headerPinned: true }));
 
       // Verify both preferences are maintained
       expect(result.current.headerPinned).toBe(true);

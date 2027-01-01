@@ -18,6 +18,7 @@ import { SquareMinus, SquarePen, SquarePlus } from 'lucide-react';
 import { CustomTable } from './CustomTable';
 import { useTable } from './CustomTable/useTable';
 import './table.css';
+import { restoreOverlayFocus } from '../../utils/overlayFocus';
 
 const TABLE_WIDTH = 360;
 const ACTIONS_COLUMN_SIZE = 76;
@@ -29,7 +30,8 @@ const RowActions = ({ row, editServerGroup, deleteServerGroup }) => (
       variant="transparent"
       size="sm"
       color="yellow.5"
-      onClick={() => editServerGroup(row.original)}
+      aria-label={`Edit ${row.original.name}`}
+      onClick={(event) => editServerGroup(row.original, event.currentTarget)}
     >
       <SquarePen size="18" />
     </ActionIcon>
@@ -37,14 +39,15 @@ const RowActions = ({ row, editServerGroup, deleteServerGroup }) => (
       variant="transparent"
       size="sm"
       color="red.9"
-      onClick={() => deleteServerGroup(row.original.id)}
+      aria-label={`Delete ${row.original.name}`}
+      onClick={(event) => deleteServerGroup(row.original.id, event.currentTarget)}
     >
       <SquareMinus size="18" />
     </ActionIcon>
   </Flex>
 );
 
-const ServerGroupsTable = ({ onGroupCreated, openCreateOnMount = false }) => {
+const ServerGroupsTable = ({ onGroupCreated, openCreateOnMount = false, onOverlayChange }) => {
   const [serverGroup, setServerGroup] = useState(null);
   const [serverGroupModalOpen, setServerGroupModalOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -52,6 +55,11 @@ const ServerGroupsTable = ({ onGroupCreated, openCreateOnMount = false }) => {
   const [groupToDelete, setGroupToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const openedCreateOnMount = useRef(false);
+  const overlayTriggerRef = useRef(null);
+  useEffect(() => {
+    onOverlayChange?.(serverGroupModalOpen || confirmDeleteOpen);
+    return () => onOverlayChange?.(false);
+  }, [serverGroupModalOpen, confirmDeleteOpen, onOverlayChange]);
 
   const isWarningSuppressed = useWarningsStore((s) => s.isWarningSuppressed);
   const suppressWarning = useWarningsStore((s) => s.suppressWarning);
@@ -83,7 +91,7 @@ const ServerGroupsTable = ({ onGroupCreated, openCreateOnMount = false }) => {
         grow: true,
         minSize: 100,
         cell: ({ cell }) => (
-          <Text size="sm" truncate>
+          <Text size="sm" style={{ overflowWrap: 'anywhere' }}>
             {cell.getValue()}
           </Text>
         ),
@@ -109,7 +117,8 @@ const ServerGroupsTable = ({ onGroupCreated, openCreateOnMount = false }) => {
     []
   );
 
-  const editServerGroup = (group = null) => {
+  const editServerGroup = (group = null, trigger = document.activeElement) => {
+    overlayTriggerRef.current = trigger;
     setServerGroup(group);
     setServerGroupModalOpen(true);
   };
@@ -124,7 +133,8 @@ const ServerGroupsTable = ({ onGroupCreated, openCreateOnMount = false }) => {
     }
   };
 
-  const deleteServerGroup = (id) => {
+  const deleteServerGroup = (id, trigger = document.activeElement) => {
+    overlayTriggerRef.current = trigger;
     const group = tableData.find((item) => item.id === id);
     setGroupToDelete(group);
     setDeleteTarget(id);
@@ -177,6 +187,8 @@ const ServerGroupsTable = ({ onGroupCreated, openCreateOnMount = false }) => {
   );
 
   const table = useTable({
+    accessibleLabel: 'Server groups',
+    responsive: { breakpoint: 340, primaryColumns: ['name', 'actions'] },
     columns,
     data: tableData,
     allRowIds: tableData.map((group) => group.id),
@@ -263,12 +275,16 @@ const ServerGroupsTable = ({ onGroupCreated, openCreateOnMount = false }) => {
         serverGroup={serverGroup}
         isOpen={serverGroupModalOpen}
         onClose={closeServerGroupForm}
+        onExitTransitionEnd={() => restoreOverlayFocus(overlayTriggerRef.current)}
         onSaved={handleServerGroupSaved}
       />
 
       <ConfirmationDialog
         opened={confirmDeleteOpen}
-        onClose={() => setConfirmDeleteOpen(false)}
+        onClose={() => {
+          setConfirmDeleteOpen(false);
+          restoreOverlayFocus(overlayTriggerRef.current);
+        }}
         onConfirm={() => executeDeleteServerGroup(deleteTarget)}
         loading={deleting}
         title="Confirm Server Group Deletion"

@@ -17,7 +17,7 @@ import {
 import { SquareMinus, SquarePen, Check, X, SquarePlus } from 'lucide-react';
 import { CustomTable } from './CustomTable';
 import { useTable } from './CustomTable/useTable';
-import useBrowserStorage from '../../hooks/useBrowserStorage';
+import useTablePreferences from '../../hooks/useTablePreferences';
 import { showNotification } from '../../utils/notificationUtils.js';
 
 const deleteUserAgents = async (ids) => {
@@ -62,7 +62,7 @@ const UserAgentsTable = () => {
 
   const userAgents = useUserAgentsStore((state) => state.userAgents);
   const settings = useSettingsStore((s) => s.settings);
-  const [tableSize] = useBrowserStorage('table-size', 'default');
+  const { tableSize } = useTablePreferences();
 
   const columns = useMemo(
     //column definitions...
@@ -123,7 +123,7 @@ const UserAgentsTable = () => {
         size: tableSize == 'compact' ? 50 : 75,
       },
     ],
-    []
+    [tableSize]
   );
 
   const editUserAgent = async (userAgent = null) => {

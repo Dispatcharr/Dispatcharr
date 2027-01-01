@@ -18,8 +18,41 @@ html {
   display: flex;
 }
 
-.table-striped .tbody .tr:hover {
-  background-color: rgb(68, 68, 68);
+.responsive-field-label,
+.responsive-details-control { display: none; }
+
+.divTable[data-responsive] .tbody .tr {
+  flex-wrap: wrap;
+  padding: 4px;
+}
+.divTable[data-responsive] .tbody .td {
+  flex: 1 1 100% !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0;
+}
+.divTable[data-responsive] .tbody .td > .mantine-Flex-root {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.divTable[data-responsive] .responsive-field-label {
+  display: inline;
+  font-weight: 600;
+}
+.divTable[data-responsive] .td[data-secondary] { display: none; }
+.divTable[data-responsive] .tr[data-details-open] .td[data-secondary] { display: block; }
+.divTable[data-responsive] .responsive-details-toggle {
+  display: block;
+  min-height: 32px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.divTable[data-responsive] .responsive-details-control {
+  display: block;
+  width: 100%;
 }
 
 .tr {
@@ -114,20 +147,9 @@ html {
   /* Add subtle border */
 }
 
-/* Special hover effect for rows with no streams */
-.table-striped .tbody .tr.no-streams-row:hover {
-  background-color: rgba(239, 68, 68, 0.3) !important;
-  /* Darker red on hover */
-}
-
 /* Style for stale stream rows */
 .stale-stream-row {
   background-color: rgba(239, 68, 68, 0.15) !important;
-}
-
-/* Special hover effect for stale stream rows */
-.table-striped .tbody .tr.stale-stream-row:hover {
-  background-color: rgba(239, 68, 68, 0.3) !important;
 }
 
 /* Override stale color inside channel streams — pre-blend against #27272a since
@@ -136,19 +158,11 @@ html {
   background-color: color-mix(in srgb, rgb(239, 68, 68) 15%, #27272a) !important;
 }
 
-.channel-streams-container .table-striped .tbody .tr.stale-stream-row:hover {
-  background-color: color-mix(in srgb, rgb(239, 68, 68) 30%, #27272a) !important;
-}
-
 /* Rows that contain at least 1 stale stream (may be mixed with active) */
 .has-stale-streams-row {
   background-color: rgba(239, 154, 68, 0.15) !important;
   /* orange-500 @ 12% */
   box-shadow: inset 0 0 0 1px rgba(239, 154, 68, 0.3);
-}
-
-.table-striped .tbody .tr.has-stale-streams-row:hover {
-  background-color: rgba(239, 154, 68, 0.3) !important;
 }
 
 /* Prevent text selection when shift key is pressed */
@@ -191,10 +205,6 @@ body.shift-key-active * {
 /* Add a visual indicator when shift is pressed */
 .shift-key-active .tbody .tr {
   transition: background-color 0.1s;
-}
-
-.shift-key-active .tbody .tr:hover {
-  background-color: rgba(68, 68, 68, 0.7) !important;
 }
 
 /* Always allow text selection in inputs even when shift is pressed */

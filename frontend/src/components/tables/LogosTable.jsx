@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import LogoForm from '../forms/Logo';
 import useLogosStore from '../../store/logos';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
+import useTablePreferences from '../../hooks/useTablePreferences';
 import {
   ExternalLink,
   SquareMinus,
@@ -42,7 +43,7 @@ import {
 } from '../../utils/tables/LogosTableUtils.js';
 
 const LogoRowActions = ({ theme, row, editLogo, handleDeleteLogo }) => {
-  const [tableSize, _] = useBrowserStorage('table-size', 'default');
+  const { tableSize } = useTablePreferences();
 
   const onEdit = useCallback(() => {
     editLogo(row.original);
@@ -590,7 +591,7 @@ const LogosTable = () => {
           display: 'flex',
           justifyContent: 'center',
           padding: '0px',
-          minHeight: 'calc(100vh - 200px)',
+          minHeight: 'calc(var(--app-content-height, 100vh) - 200px)',
           minWidth: '900px',
         }}
       >
@@ -698,7 +699,7 @@ const LogosTable = () => {
               <Box
                 style={{
                   overflow: 'auto',
-                  height: 'calc(100vh - 200px)',
+                  height: 'calc(var(--app-content-height, 100vh) - 200px)',
                 }}
               >
                 <div>

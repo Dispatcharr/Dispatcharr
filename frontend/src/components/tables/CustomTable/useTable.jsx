@@ -1,4 +1,4 @@
-import { Center, Checkbox } from '@mantine/core';
+import { ActionIcon, Center, Checkbox } from '@mantine/core';
 import useTablePreferences from '../../../hooks/useTablePreferences';
 import {
   flexRender,
@@ -23,6 +23,8 @@ const useTable = ({
   tableId,
   onResetColumnSizing,
   fillHeight = false,
+  responsive,
+  accessibleLabel = 'Data',
   ...options
 }) => {
   const [selectedTableIds, setSelectedTableIds] = useState([]);
@@ -386,6 +388,7 @@ const useTable = ({
       size: 150,
     },
     ...options,
+    getRowId: options.getRowId ?? ((row, index) => String(row.id ?? index)),
     state: {
       ...state,
       selectedTableIds,
@@ -508,6 +511,7 @@ const useTable = ({
         return (
           <Center style={{ width: '100%' }}>
             <Checkbox
+              aria-label={`Select row ${row.original.name ?? row.original.id}`}
               size="xs"
               checked={selectedTableIdsSet.has(row.original.id)}
               onChange={(e) => {
@@ -533,8 +537,11 @@ const useTable = ({
         );
       case 'expand':
         return (
-          <Center
-            style={{ width: '100%', cursor: 'pointer' }}
+          <ActionIcon
+            variant="transparent"
+            color="gray"
+            aria-label={`${isExpanded ? 'Collapse' : 'Expand'} row ${row.original.name ?? row.original.id}`}
+            aria-expanded={isExpanded}
             onClick={(e) => {
               e.stopPropagation();
               onRowExpansion(row);
@@ -545,7 +552,7 @@ const useTable = ({
             ) : (
               <ChevronRight size={16} />
             )}
-          </Center>
+          </ActionIcon>
         );
 
       default:
@@ -575,6 +582,8 @@ const useTable = ({
       tableId,
       onResetColumnSizing,
       fillHeight,
+      responsive,
+      accessibleLabel,
     }),
     [
       table,
@@ -593,6 +602,8 @@ const useTable = ({
       tableId,
       onResetColumnSizing,
       fillHeight,
+      responsive,
+      accessibleLabel,
     ]
   );
 
@@ -602,6 +613,13 @@ const useTable = ({
     bodyCellRenderFns,
     renderBodyCell,
     onColumnResizePreview,
+    onColumnResizeKey: (header, delta) => {
+      const definition = header.column.columnDef;
+      const size = Math.max(definition.minSize ?? 0, Math.min(
+        definition.maxSize ?? Number.MAX_SAFE_INTEGER, header.getSize() + delta
+      ));
+      table.setColumnSizing((previous) => ({ ...previous, [header.column.id]: size }));
+    },
   };
 };
 

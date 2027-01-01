@@ -1548,7 +1548,7 @@ const StreamsTable = ({ onReady }) => {
 
       <Paper
         style={{
-          height: 'calc(100vh - 60px)',
+          height: 'calc(var(--app-content-height, 100vh) - 60px)',
           backgroundColor: '#27272A',
         }}
       >
@@ -1838,7 +1838,7 @@ const StreamsTable = ({ onReady }) => {
             style={{
               display: 'flex',
               flexDirection: 'column',
-              height: 'calc(100vh - 100px)',
+              height: 'calc(var(--app-content-height, 100vh) - 100px)',
             }}
           >
             <Box

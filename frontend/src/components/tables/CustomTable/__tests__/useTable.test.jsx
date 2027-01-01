@@ -22,6 +22,9 @@ vi.mock('../../../../hooks/useTablePreferences', () => ({
 
 // ── Mantine core ───────────────────────────────────────────────────────────────
 vi.mock('@mantine/core', () => ({
+  ActionIcon: ({ children, onClick, ...props }) => (
+    <button data-testid="center" onClick={onClick} {...props}>{children}</button>
+  ),
   Center: ({ children, style, onClick }) => (
     <div data-testid="center" style={style} onClick={onClick}>
       {children}

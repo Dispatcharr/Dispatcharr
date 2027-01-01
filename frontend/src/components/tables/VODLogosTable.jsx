@@ -21,14 +21,14 @@ import {
 } from '@mantine/core';
 import { ExternalLink, Trash, SquareMinus } from 'lucide-react';
 import useVODLogosStore from '../../store/vodLogos';
-import useBrowserStorage from '../../hooks/useBrowserStorage';
+import useTablePreferences from '../../hooks/useTablePreferences';
 import { CustomTable } from './CustomTable';
 import { useTable } from './CustomTable/useTable';
 import ConfirmationDialog from '../ConfirmationDialog';
 import { showNotification } from '../../utils/notificationUtils.js';
 
 const VODLogoRowActions = ({ theme, row, deleteLogo }) => {
-  const [tableSize] = useBrowserStorage('table-size', 'default');
+  const { tableSize } = useTablePreferences();
 
   const onDelete = useCallback(() => {
     deleteLogo(row.original.id);
@@ -439,7 +439,7 @@ export default function VODLogosTable() {
         display: 'flex',
         justifyContent: 'center',
         padding: '0px',
-        minHeight: 'calc(100vh - 200px)',
+        minHeight: 'calc(var(--app-content-height, 100vh) - 200px)',
         minWidth: '900px',
       }}
     >
@@ -525,7 +525,7 @@ export default function VODLogosTable() {
             <Box
               style={{
                 overflow: 'auto',
-                height: 'calc(100vh - 200px)',
+                height: 'calc(var(--app-content-height, 100vh) - 200px)',
               }}
             >
               <div>

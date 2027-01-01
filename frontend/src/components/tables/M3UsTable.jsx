@@ -36,6 +36,7 @@ import {
   SquareCheck,
 } from 'lucide-react';
 import useBrowserStorage from '../../hooks/useBrowserStorage';
+import useTablePreferences from '../../hooks/useTablePreferences';
 import {
   useDateTimeFormat,
   format,
@@ -164,7 +165,7 @@ const M3UTable = () => {
   const suppressWarning = useWarningsStore((s) => s.suppressWarning);
 
   const theme = useMantineTheme();
-  const [tableSize] = useBrowserStorage('table-size', 'default');
+  const { tableSize } = useTablePreferences();
   const [typeFilter, setTypeFilter] = useBrowserStorage(
     'm3u-table-type-filter',
     ALL_ACCOUNT_TYPES,
@@ -595,6 +596,7 @@ const M3UTable = () => {
       toggleActive,
       fullDateFormat,
       fullDateTimeFormat,
+      tableSize,
     ]
   );
 
@@ -656,7 +658,7 @@ const M3UTable = () => {
           />
         );
     }
-  }, []);
+  }, [tableSize, editPlaylist, handleDeletePlaylist, handleRefreshPlaylist]);
 
   // Mirrors the Type column's own STD-vs-XC display logic so the filter labels
   // and the rendered values can't drift apart.

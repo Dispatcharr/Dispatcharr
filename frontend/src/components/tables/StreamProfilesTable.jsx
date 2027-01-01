@@ -21,7 +21,7 @@ import {
 import { SquareMinus, SquarePen, Eye, EyeOff, SquarePlus } from 'lucide-react';
 import { CustomTable } from './CustomTable';
 import { useTable } from './CustomTable/useTable';
-import useBrowserStorage from '../../hooks/useBrowserStorage';
+import useTablePreferences from '../../hooks/useTablePreferences';
 import { showNotification } from '../../utils/notificationUtils.js';
 import { updateStreamProfile } from '../../utils/forms/StreamProfileUtils.js';
 import { sortLockedFirstByName } from '../../utils/tables/profileTableUtils.js';
@@ -69,7 +69,7 @@ const StreamProfiles = () => {
   const settings = useSettingsStore((s) => s.settings);
   const isWarningSuppressed = useWarningsStore((s) => s.isWarningSuppressed);
   const suppressWarning = useWarningsStore((s) => s.suppressWarning);
-  const [tableSize] = useBrowserStorage('table-size', 'default');
+  const { tableSize } = useTablePreferences();
 
   const theme = useMantineTheme();
 
@@ -146,7 +146,7 @@ const StreamProfiles = () => {
         size: tableSize == 'compact' ? 50 : 75,
       },
     ],
-    []
+    [tableSize]
   );
 
   const editStreamProfile = async (profile = null) => {

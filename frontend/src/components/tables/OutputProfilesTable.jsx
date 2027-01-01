@@ -19,7 +19,7 @@ import {
 import { Eye, EyeOff, SquareMinus, SquarePen, SquarePlus } from 'lucide-react';
 import { CustomTable } from './CustomTable';
 import { useTable } from './CustomTable/useTable';
-import useBrowserStorage from '../../hooks/useBrowserStorage';
+import useTablePreferences from '../../hooks/useTablePreferences';
 import {
   deleteOutputProfile,
   updateOutputProfile,
@@ -64,7 +64,7 @@ const OutputProfiles = () => {
   const outputProfiles = useOutputProfilesStore((state) => state.profiles);
   const isWarningSuppressed = useWarningsStore((s) => s.isWarningSuppressed);
   const suppressWarning = useWarningsStore((s) => s.suppressWarning);
-  const [tableSize] = useBrowserStorage('table-size', 'default');
+  const { tableSize } = useTablePreferences();
   const theme = useMantineTheme();
 
   const columns = useMemo(
@@ -140,7 +140,7 @@ const OutputProfiles = () => {
         size: tableSize === 'compact' ? 50 : 75,
       },
     ],
-    []
+    [tableSize]
   );
 
   const editOutputProfile = async (profile = null) => {

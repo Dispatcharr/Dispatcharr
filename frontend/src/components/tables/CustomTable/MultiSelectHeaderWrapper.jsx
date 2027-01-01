@@ -16,6 +16,11 @@ const MultiSelectHeaderWrapper = ({ children }) => {
     // Check if this element is a MultiSelect
     if (element.type === MultiSelect) {
       const { value = [], data = [], onChange, ...otherProps } = element.props;
+      const hidePills = (theme, props, context) => {
+        const original = typeof otherProps.styles === 'function'
+          ? otherProps.styles(theme, props, context) : otherProps.styles;
+        return { ...original, pill: { ...original?.pill, display: 'none' } };
+      };
       const selectedValues = Array.isArray(value) ? value : [];
 
       if (selectedValues.length === 0) {
@@ -25,7 +30,7 @@ const MultiSelectHeaderWrapper = ({ children }) => {
           value,
           data,
           onChange,
-          styles: { pill: { display: 'none' } },
+          styles: hidePills,
         });
       }
 
@@ -104,6 +109,7 @@ const MultiSelectHeaderWrapper = ({ children }) => {
                 onRemove={handleRemoveFirst}
                 onClick={handlePillClick}
                 removeButtonProps={{
+                  'aria-label': `Remove ${firstLabel}`,
                   onClick: handleRemoveFirst,
                   style: { cursor: 'pointer' },
                 }}
@@ -132,6 +138,7 @@ const MultiSelectHeaderWrapper = ({ children }) => {
                   onRemove={handleClearAll}
                   onClick={handlePillClick}
                   removeButtonProps={{
+                    'aria-label': 'Clear all filters',
                     onClick: handleClearAll,
                     style: { cursor: 'pointer' },
                   }}
@@ -158,7 +165,7 @@ const MultiSelectHeaderWrapper = ({ children }) => {
             value,
             data,
             onChange,
-            styles: { pill: { display: 'none' } },
+            styles: hidePills,
             style: { width: '100%', ...otherProps.style },
           })}
         </Box>

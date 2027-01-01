@@ -15,6 +15,8 @@ const CustomTableHeader = ({
   enableDragDrop = false,
   onResetColumnSizing,
   onColumnResizePreview,
+  onColumnResizeKey,
+  minWidth,
 }) => {
   const isUnlocked = useChannelsTableStore((s) => s.isUnlocked);
   const shouldEnableDrag = enableDragDrop && isUnlocked;
@@ -66,6 +68,7 @@ const CustomTableHeader = ({
           content = (
             <Center style={{ width: '100%' }}>
               <Checkbox
+                aria-label="Select all matching rows"
                 size="xs"
                 checked={
                   allRowIds.length == 0
@@ -99,7 +102,7 @@ const CustomTableHeader = ({
     () => ({
       position: headerPinned ? 'sticky' : 'relative',
       top: headerPinned ? 0 : 'auto',
-      backgroundColor: '#3E3E45',
+      backgroundColor: 'var(--ui-header, #3E3E45)',
       zIndex: headerPinned ? 10 : 1,
     }),
     [headerPinned]
@@ -108,17 +111,19 @@ const CustomTableHeader = ({
   return (
     <Box
       className="thead"
-      style={headerStyle}
+      role="rowgroup"
+      style={{ ...headerStyle, ...(minWidth && { overflowX: 'auto' }) }}
       data-header-pinned={headerPinned ? 'true' : 'false'}
     >
       {getHeaderGroups().map((headerGroup) => (
         <Box
           className="tr"
+          role="row"
           key={headerGroup.id}
           style={{
             display: 'flex',
             width: '100%',
-            minWidth: '100%', // Force full width
+            minWidth: minWidth ? `${minWidth}px` : '100%',
             paddingLeft: shouldEnableDrag ? 28 : 0,
           }}
         >
@@ -126,6 +131,11 @@ const CustomTableHeader = ({
             return (
               <Box
                 className="th"
+                role="columnheader"
+                aria-label={header.column.columnDef.meta?.label ??
+                  (typeof header.column.columnDef.header === 'string' ? header.column.columnDef.header : undefined)}
+                aria-sort={header.column.getIsSorted?.() === 'asc' ? 'ascending' :
+                  header.column.getIsSorted?.() === 'desc' ? 'descending' : undefined}
                 key={header.id}
                 data-column-id={header.column.id}
                 style={{
@@ -163,6 +173,16 @@ const CustomTableHeader = ({
                 </Flex>
                 {header.column.getCanResize() && (
                   <div
+                    role="separator"
+                    tabIndex={onColumnResizeKey ? 0 : undefined}
+                    aria-orientation="vertical"
+                    aria-label={`Resize ${header.column.columnDef.meta?.label ?? header.column.id} column`}
+                    aria-valuenow={Math.round(header.getSize())}
+                    onKeyDown={(event) => {
+                      if (!onColumnResizeKey || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+                      event.preventDefault();
+                      onColumnResizeKey(header, (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 25 : 5));
+                    }}
                     onMouseDown={(event) =>
                       handleResizeStart(event, header, header.getResizeHandler())
                     }
@@ -187,7 +207,7 @@ const CustomTableHeader = ({
                         : 'transparent',
                       opacity: header.column.getIsResizing() ? 1 : 0.3, // Make it more visible by default
                       transition: 'opacity 0.2s',
-                      zIndex: 1000, // Ensure it's on top
+                      zIndex: 2,
                     }}
                     onMouseEnter={(e) => {
                       e.target.style.opacity = '1';

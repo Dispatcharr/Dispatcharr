@@ -214,4 +214,32 @@ describe('useBrowserStorage', () => {
 
     expect(result.current[0]).toEqual({ name: 'espn', hide_stale: false });
   });
+
+  it('synchronizes opted-in instances without losing consecutive functional updates', () => {
+    const first = renderHook(() => useBrowserStorage('shared', { a: 0, b: 0 }, { sync: true }));
+    const second = renderHook(() => useBrowserStorage('shared', { a: 0, b: 0 }, { sync: true }));
+    act(() => {
+      first.result.current[1]((previous) => ({ ...previous, a: 1 }));
+      second.result.current[1]((previous) => ({ ...previous, b: 2 }));
+    });
+    expect(first.result.current[0]).toEqual({ a: 1, b: 2 });
+    expect(second.result.current[0]).toEqual({ a: 1, b: 2 });
+  });
+
+  it('isolates synchronization by key and storage scope', () => {
+    const local = renderHook(() => useBrowserStorage('shared', 'local', { sync: true }));
+    const session = renderHook(() => useBrowserStorage('shared', 'session', { storage: 'session', sync: true }));
+    const other = renderHook(() => useBrowserStorage('other', 'other', { sync: true }));
+    act(() => local.result.current[1]('updated'));
+    expect(session.result.current[0]).toBe('session');
+    expect(other.result.current[0]).toBe('other');
+  });
+
+  it('removes synchronization listeners on unmount', () => {
+    const remove = vi.spyOn(window, 'removeEventListener');
+    const hook = renderHook(() => useBrowserStorage('shared', false, { sync: true }));
+    hook.unmount();
+    expect(remove).toHaveBeenCalledWith('browser-storage-changed', expect.any(Function));
+    remove.mockRestore();
+  });
 });
