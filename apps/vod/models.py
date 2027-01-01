@@ -142,6 +142,12 @@ class Series(models.Model):
     # Metadata IDs for deduplication - unique per language when present
     tmdb_id = models.CharField(max_length=50, blank=True, null=True, db_index=True, help_text="TMDB ID for metadata")
     imdb_id = models.CharField(max_length=50, blank=True, null=True, db_index=True, help_text="IMDB ID for metadata")
+
+    is_adult = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Whether this series contains adult content",
+    )
     # '' rather than NULL so untagged rows collide in the unique constraints
     language = models.CharField(
         max_length=2,

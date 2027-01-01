@@ -1,3 +1,4 @@
+import re
 # apps/m3u/utils.py
 import regex
 import threading
@@ -105,6 +106,37 @@ def parse_is_adult(value):
         return int(value) == 1
     except (TypeError, ValueError):
         return False
+
+
+_ADULT_KEYWORD_RE = re.compile(
+    r"\b(xxx|porn|porno|pornography|erotica|erotic|playboy|penthouse|redlight|brazzers|hentai|bdsm|onlyfans|nsfw)\b",
+    re.I,
+)
+_SAFE_TITLE_RE = re.compile(
+    r"^(xxx\s*[-:(]\s*(2002|return of xander|state of the union)|zack and miri make a porno|the penthouse\s*[-:(]\s*2021)",
+    re.I,
+)
+
+
+def is_adult_keyword_match(title):
+    """Return True when a title matches conservative adult keywords.
+
+    Used only when opt-in keyword auto-flagging is enabled during VOD sync.
+    Excludes common mainstream titles that contain overlapping words.
+    """
+    if not title:
+        return False
+    text = str(title).strip()
+    if _SAFE_TITLE_RE.search(text):
+        return False
+    return bool(_ADULT_KEYWORD_RE.search(text))
+
+
+def auto_flag_adult_keywords_enabled():
+    """Return True when opt-in VOD adult keyword auto-flagging is enabled."""
+    import os
+    val = os.environ.get("DISPATCHARR_AUTO_FLAG_ADULT_KEYWORDS", "")
+    return val.strip().lower() in ("1", "true", "yes", "on")
 
 
 def normalize_stream_url(url):
