@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
 
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.channels.models import Channel, ChannelStream, Stream
 from apps.channels.tests.test_get_stream_assignment import FakeAssignmentRedis
 from apps.m3u.models import M3UAccount, M3UAccountProfile
@@ -16,9 +17,10 @@ class InterleavingRedis(FakeAssignmentRedis):
     def __init__(self):
         super().__init__()
         self.after_profile_read = None
+        self.channel_profile_key = None
 
     def _profile_touched(self, key):
-        if key.startswith("stream_profile:") and self.after_profile_read:
+        if key == self.channel_profile_key and self.after_profile_read:
             hook, self.after_profile_read = self.after_profile_read, None
             hook()
 
@@ -59,8 +61,9 @@ class OverlappingTeardownReleaseTests(TestCase):
         ChannelStream.objects.create(channel=self.channel, stream=self.stream, order=0)
         self.metadata_key = RedisKeys.channel_metadata(str(self.channel.uuid))
 
-        self.redis.set(f"channel_stream:{self.channel.id}", self.stream.id)
-        self.redis.set(f"stream_profile:{self.stream.id}", self.profile.id)
+        self.redis.channel_profile_key = M3URedisKeys.channel_profile(self.channel.id)
+        self.redis.set(M3URedisKeys.channel_stream(self.channel.id), self.stream.id)
+        self.redis.set(self.redis.channel_profile_key, self.profile.id)
         self.redis.hset(
             self.metadata_key,
             {
@@ -190,8 +193,8 @@ class OverlappingStreamPreviewReleaseTests(TestCase):
             stream_hash="preview-race",
         )
         self.preview_id = f"{self.stream.stream_hash}.p{self.profile.id}"
-        self.scoped_key = f"stream_profile:{self.stream.id}:p{self.profile.id}"
-        self.default_preview_key = Stream.preview_profile_key(self.stream.id)
+        self.scoped_key = M3URedisKeys.pinned_preview_profile(self.stream.id, self.profile.id)
+        self.default_preview_key = M3URedisKeys.preview_profile(self.stream.id)
         self.scoped_metadata_key = RedisKeys.channel_metadata(self.preview_id)
         self.default_metadata_key = RedisKeys.channel_metadata(self.stream.stream_hash)
 

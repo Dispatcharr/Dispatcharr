@@ -9,6 +9,7 @@ import uuid
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
+from apps.m3u.redis_keys import M3URedisKeys
 
 
 CHANNEL_UUID = uuid.UUID("11111111-2222-3333-4444-555555555555")
@@ -41,7 +42,7 @@ class DispatchEventSystemAttributionTests(SimpleTestCase):
 
         redis = MagicMock()
         redis.get.side_effect = lambda key: (
-            str(redis_stream_id).encode() if key == "channel_stream:42" and redis_stream_id else None
+            str(redis_stream_id).encode() if key == M3URedisKeys.channel_stream(42) and redis_stream_id else None
         )
         redis.hget.return_value = None
 

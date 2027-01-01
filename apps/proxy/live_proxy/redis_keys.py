@@ -40,11 +40,6 @@ class RedisKeys:
         return f"live:events:{channel_id}"
 
     @staticmethod
-    def switch_request(channel_id):
-        """Key for stream switch request"""
-        return f"live:channel:{channel_id}:switch_request"
-
-    @staticmethod
     def channel_owner(channel_id):
         """Key for storing channel owner worker ID"""
         return f"live:channel:{channel_id}:owner"
@@ -70,9 +65,12 @@ class RedisKeys:
         return f"live:channel:{channel_id}:last_data"
 
     @staticmethod
-    def switch_status(channel_id):
-        """Key for stream switch status"""
-        return f"live:channel:{channel_id}:switch_status"
+    def switch_status(channel_id, switch_id):
+        """Key for one switch request's outcome.
+
+        Per request, so refusing one request cannot overwrite another's result.
+        """
+        return f"live:channel:{channel_id}:switch_status:{switch_id}"
 
     @staticmethod
     def worker_heartbeat(worker_id):
@@ -110,11 +108,6 @@ class RedisKeys:
         before reading that chunk; in-band TS discontinuity_indicator bits are
         also stamped into the first packets of each PID in that era."""
         return f"live:channel:{channel_id}:input:buffer:discontinuities"
-
-    @staticmethod
-    def transcode_active(channel_id):
-        """Key indicating active transcode process"""
-        return f"live:channel:{channel_id}:transcode_active"
 
     @staticmethod
     def client_metadata(channel_id, client_id):

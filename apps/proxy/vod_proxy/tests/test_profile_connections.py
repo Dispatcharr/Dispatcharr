@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch, call
 from redis.exceptions import WatchError
 
 from django.test import TestCase
+from apps.m3u.redis_keys import M3URedisKeys
 
 
 class FakeRedis:
@@ -124,18 +125,18 @@ class TestDecrementProfileConnectionsAtomic(TestCase):
     def test_decrement_does_not_go_negative(self):
         """Counter must be clamped to 0, never go negative."""
         redis = FakeRedis()
-        redis.set('profile_connections:1', 0)
+        redis.set(M3URedisKeys.profile_connections(1), 0)
         mgr = self._make_manager(redis)
 
         result = mgr._decrement_profile_connections(1)
 
         self.assertEqual(result, 0)
-        self.assertEqual(int(redis._data.get('profile_connections:1', 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(1), 0)), 0)
 
     def test_decrement_from_one_reaches_zero(self):
         """Normal single decrement should reach 0."""
         redis = FakeRedis()
-        redis.set('profile_connections:1', 1)
+        redis.set(M3URedisKeys.profile_connections(1), 1)
         mgr = self._make_manager(redis)
 
         result = mgr._decrement_profile_connections(1)
@@ -145,14 +146,14 @@ class TestDecrementProfileConnectionsAtomic(TestCase):
     def test_concurrent_decrements_clamp_to_zero(self):
         """Two concurrent decrements of a counter at 1 must not leave it at -1."""
         redis = FakeRedis()
-        redis.set('profile_connections:1', 1)
+        redis.set(M3URedisKeys.profile_connections(1), 1)
         mgr = self._make_manager(redis)
 
         # Simulate two concurrent decrements (both fire before either reads back)
         mgr._decrement_profile_connections(1)
         mgr._decrement_profile_connections(1)
 
-        final = int(redis._data.get('profile_connections:1', 0))
+        final = int(redis._data.get(M3URedisKeys.profile_connections(1), 0))
         self.assertGreaterEqual(final, 0, "Counter must not go negative after concurrent decrements")
 
 
@@ -359,7 +360,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = _seed_session(redis, "vod_rb_last", active_streams=1, profile_id=7)
         mgr = self._make_manager(redis)
 
@@ -373,7 +374,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertTrue(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 0)
         # Profile released immediately; hash kept for the 1s settle window.
         self.assertIsNotNone(conn._get_connection_state())
         self.assertEqual(conn.get_active_streams_count(), 0)
@@ -387,7 +388,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = _seed_session(redis, "vod_rb_rem", active_streams=2, profile_id=7)
         mgr = self._make_manager(redis)
 
@@ -401,7 +402,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertFalse(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 1)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 1)
         self.assertEqual(conn.get_active_streams_count(), 1)
         self.assertIsNotNone(conn._get_connection_state())
 
@@ -417,7 +418,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = _seed_session(redis, "vod_rb_http", active_streams=2, profile_id=7)
         local_response = MagicMock()
         local_session = MagicMock()
@@ -451,7 +452,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = _seed_session(redis, "vod_rb_416", active_streams=1, profile_id=7)
         mgr = self._make_manager(redis)
 
@@ -465,7 +466,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertTrue(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 0)
         self.assertEqual(conn.get_active_streams_count(), 0)
         self.assertIsNotNone(conn._get_connection_state())
 
@@ -483,7 +484,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = _seed_session(redis, "vod_rb_416_http", active_streams=1, profile_id=7)
         local_response = MagicMock()
         local_session = MagicMock()
@@ -520,7 +521,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = _seed_session(redis, "vod_rb_piggyback", active_streams=1, profile_id=7)
         mgr = self._make_manager(redis)
 
@@ -534,7 +535,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertTrue(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 0)
         self.assertIsNotNone(conn._get_connection_state())
         self.assertEqual(conn.get_active_streams_count(), 0)
 
@@ -548,7 +549,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = _seed_session(redis, "vod_rb_piggyback_rem", active_streams=2, profile_id=7)
         mgr = self._make_manager(redis)
 
@@ -562,7 +563,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertFalse(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 1)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 1)
         self.assertEqual(conn.get_active_streams_count(), 1)
 
     def test_rollback_releases_profile_when_never_reserved_active_streams(self):
@@ -574,7 +575,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = RedisBackedVODConnection("vod_rb_never_created", redis)
         mgr = self._make_manager(redis)
 
@@ -588,7 +589,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertTrue(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 0)
 
     def test_rollback_noop_when_nothing_reserved(self):
         """Neither flag set: nothing to roll back, no Redis mutation."""
@@ -599,7 +600,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = RedisBackedVODConnection("vod_rb_noop", redis)
         mgr = self._make_manager(redis)
 
@@ -613,7 +614,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertFalse(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 1)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 1)
 
     def test_rollback_fails_closed_on_redis_error_during_decrement(self):
         """Raised DECR error must not release a slot that may still be in use."""
@@ -624,7 +625,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         mgr = self._make_manager(redis)
 
         broken_conn = MagicMock()
@@ -641,7 +642,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertFalse(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 1)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 1)
         broken_conn.cleanup.assert_not_called()
 
     def test_rollback_fails_closed_on_decr_unknown_remaining_sentinel(self):
@@ -655,7 +656,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         mgr = self._make_manager(redis)
 
         broken_conn = MagicMock()
@@ -671,7 +672,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertFalse(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 1)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 1)
         broken_conn.cleanup.assert_not_called()
 
     def test_failed_decr_does_not_release_profile_for_piggyback(self):
@@ -684,7 +685,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = _seed_session(redis, "vod_rb_decr_miss", active_streams=0, profile_id=7)
         mgr = self._make_manager(redis)
 
@@ -698,7 +699,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertFalse(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 1)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 1)
         self.assertIsNotNone(conn._get_connection_state())
 
     def test_failed_decr_releases_own_profile_reservation(self):
@@ -711,7 +712,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = _seed_session(redis, "vod_rb_decr_own", active_streams=0, profile_id=7)
         mgr = self._make_manager(redis)
 
@@ -725,7 +726,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertTrue(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 0)
 
     def test_rollback_reconstructs_connection_when_handle_missing(self):
         """Idle-match can INCR before redis_connection is assigned."""
@@ -737,7 +738,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         _seed_session(redis, "vod_rb_no_handle", active_streams=1, profile_id=7)
         mgr = self._make_manager(redis)
 
@@ -751,7 +752,7 @@ class TestRollbackSetupReservations(TestCase):
         )
 
         self.assertTrue(released)
-        self.assertEqual(int(redis._data.get("profile_connections:7", 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(7), 0)), 0)
         conn = RedisBackedVODConnection("vod_rb_no_handle", redis)
         self.assertIsNotNone(conn._get_connection_state())
         self.assertEqual(conn.get_active_streams_count(), 0)
@@ -768,7 +769,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = _seed_session(redis, "vod_rb_delayed", active_streams=1, profile_id=7)
         mgr = self._make_manager(redis)
 
@@ -810,7 +811,7 @@ class TestRollbackSetupReservations(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 1)
+        redis.set(M3URedisKeys.profile_connections(7), 1)
         conn = _seed_session(redis, "vod_rb_reconnect", active_streams=1, profile_id=7)
         mgr = self._make_manager(redis)
 
@@ -941,7 +942,7 @@ class TestStreamSetupCreateRaceAndIdleGuard(TestCase):
 
         RedisBackedVODConnection, _ = _import_vod()
         redis = LockAwareFakeRedis()
-        redis.set("profile_connections:7", 0)
+        redis.set(M3URedisKeys.profile_connections(7), 0)
         # Hash appears after the initial existence check (create race).
         mgr = self._make_manager(redis)
         content, profile, request = self._mock_content_and_profile()
@@ -1106,8 +1107,8 @@ class TestIdleMatchAcrossDifferentProfile(TestCase):
         redis = LockAwareFakeRedis()
         # Idle session "vod_idle" was created under profile A.
         _seed_session(redis, "vod_idle", active_streams=0, profile_id=profile_a.id)
-        redis.set(f"profile_connections:{profile_a.id}", 0)
-        redis.set(f"profile_connections:{profile_b.id}", 0)
+        redis.set(M3URedisKeys.profile_connections(profile_a.id), 0)
+        redis.set(M3URedisKeys.profile_connections(profile_b.id), 0)
 
         mgr = self._make_manager(redis)
 
@@ -1122,7 +1123,7 @@ class TestIdleMatchAcrossDifferentProfile(TestCase):
         upstream.headers = {}
 
         def fake_reserve(profile):
-            redis.incr(f"profile_connections:{profile.id}")
+            redis.incr(M3URedisKeys.profile_connections(profile.id))
             return True
 
         with patch.object(mgr, "find_matching_idle_session", return_value="vod_idle"), \
@@ -1153,19 +1154,19 @@ class TestIdleMatchAcrossDifferentProfile(TestCase):
             )
             # The reservation went to profile A (the session's own profile),
             # not profile B (the view's fresh, now-irrelevant pick).
-            self.assertEqual(int(redis._data.get(f"profile_connections:{profile_a.id}", 0)), 1)
-            self.assertEqual(int(redis._data.get(f"profile_connections:{profile_b.id}", 0)), 0)
+            self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile_a.id), 0)), 1)
+            self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile_b.id), 0)), 0)
 
             # Drain the generator to normal completion (last stream out).
             list(response.streaming_content)
 
         self.assertEqual(
-            int(redis._data.get(f"profile_connections:{profile_a.id}", 0)), 0,
+            int(redis._data.get(M3URedisKeys.profile_connections(profile_a.id), 0)), 0,
             "profile A was incremented for this reservation and must be "
             "decremented back to 0 on teardown"
         )
         self.assertEqual(
-            int(redis._data.get(f"profile_connections:{profile_b.id}", 0)), 0,
+            int(redis._data.get(M3URedisKeys.profile_connections(profile_b.id), 0)), 0,
             "profile B was never actually reserved for this reused session "
             "and must stay untouched"
         )
@@ -1192,7 +1193,7 @@ class TestIdleMatchAcrossDifferentProfile(TestCase):
 
         redis = LockAwareFakeRedis()
         _seed_session(redis, "vod_idle_gone", active_streams=0, profile_id=deleted_profile_id)
-        redis.set(f"profile_connections:{profile_b.id}", 0)
+        redis.set(M3URedisKeys.profile_connections(profile_b.id), 0)
 
         mgr = self._make_manager(redis)
 
@@ -1207,7 +1208,7 @@ class TestIdleMatchAcrossDifferentProfile(TestCase):
         upstream.headers = {}
 
         def fake_reserve(profile):
-            redis.incr(f"profile_connections:{profile.id}")
+            redis.incr(M3URedisKeys.profile_connections(profile.id))
             return True
 
         with patch.object(mgr, "find_matching_idle_session", return_value="vod_idle_gone"), \
@@ -1234,7 +1235,7 @@ class TestIdleMatchAcrossDifferentProfile(TestCase):
                 client_user_agent="ua",
                 request=request,
             )
-            self.assertEqual(int(redis._data.get(f"profile_connections:{profile_b.id}", 0)), 1)
+            self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile_b.id), 0)), 1)
             # Dead stored profile must be rewritten so sibling joiners agree.
             rewritten = redis.hget(
                 "vod_persistent_connection:vod_idle_gone", "m3u_profile_id"
@@ -1242,7 +1243,7 @@ class TestIdleMatchAcrossDifferentProfile(TestCase):
             self.assertEqual(int(rewritten), profile_b.id)
             list(response.streaming_content)
 
-        self.assertEqual(int(redis._data.get(f"profile_connections:{profile_b.id}", 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile_b.id), 0)), 0)
 
     def test_concurrent_idle_match_only_first_incr_reserves_profile(self):
         """Two requests that both match the same idle session must not each
@@ -1272,8 +1273,8 @@ class TestIdleMatchAcrossDifferentProfile(TestCase):
 
         redis = LockAwareFakeRedis()
         _seed_session(redis, "vod_idle", active_streams=0, profile_id=profile_a.id)
-        redis.set(f"profile_connections:{profile_a.id}", 0)
-        redis.set(f"profile_connections:{profile_b.id}", 0)
+        redis.set(M3URedisKeys.profile_connections(profile_a.id), 0)
+        redis.set(M3URedisKeys.profile_connections(profile_b.id), 0)
 
         mgr = self._make_manager(redis)
 
@@ -1290,7 +1291,7 @@ class TestIdleMatchAcrossDifferentProfile(TestCase):
             return upstream
 
         def fake_reserve(profile):
-            redis.incr(f"profile_connections:{profile.id}")
+            redis.incr(M3URedisKeys.profile_connections(profile.id))
             return True
 
         with patch.object(mgr, "find_matching_idle_session", return_value="vod_idle"), \
@@ -1317,7 +1318,7 @@ class TestIdleMatchAcrossDifferentProfile(TestCase):
                 client_user_agent="ua",
                 request=request,
             )
-            self.assertEqual(int(redis._data.get(f"profile_connections:{profile_a.id}", 0)), 1)
+            self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile_a.id), 0)), 1)
             self.assertEqual(
                 RedisBackedVODConnection("vod_idle", redis).get_active_streams_count(), 1
             )
@@ -1332,21 +1333,21 @@ class TestIdleMatchAcrossDifferentProfile(TestCase):
                 request=request,
             )
             self.assertEqual(
-                int(redis._data.get(f"profile_connections:{profile_a.id}", 0)), 1,
+                int(redis._data.get(M3URedisKeys.profile_connections(profile_a.id), 0)), 1,
                 "second idle-match must not take another profile slot"
             )
-            self.assertEqual(int(redis._data.get(f"profile_connections:{profile_b.id}", 0)), 0)
+            self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile_b.id), 0)), 0)
             self.assertEqual(
                 RedisBackedVODConnection("vod_idle", redis).get_active_streams_count(), 2
             )
 
             list(second.streaming_content)
-            self.assertEqual(int(redis._data.get(f"profile_connections:{profile_a.id}", 0)), 1)
+            self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile_a.id), 0)), 1)
 
             list(first.streaming_content)
 
-        self.assertEqual(int(redis._data.get(f"profile_connections:{profile_a.id}", 0)), 0)
-        self.assertEqual(int(redis._data.get(f"profile_connections:{profile_b.id}", 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile_a.id), 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile_b.id), 0)), 0)
 
 
 class TestCreateRaceBindsStoredProfile(TestCase):
@@ -1396,8 +1397,8 @@ class TestCreateRaceBindsStoredProfile(TestCase):
         _seed_session(
             redis, "vod_race", active_streams=1, profile_id=profile_winner.id
         )
-        redis.set(f"profile_connections:{profile_winner.id}", 1)
-        redis.set(f"profile_connections:{profile_loser.id}", 0)
+        redis.set(M3URedisKeys.profile_connections(profile_winner.id), 1)
+        redis.set(M3URedisKeys.profile_connections(profile_loser.id), 0)
 
         mgr = self._make_manager(redis)
 
@@ -1414,7 +1415,7 @@ class TestCreateRaceBindsStoredProfile(TestCase):
         reserved = []
 
         def fake_reserve(profile):
-            redis.incr(f"profile_connections:{profile.id}")
+            redis.incr(M3URedisKeys.profile_connections(profile.id))
             reserved.append(profile.id)
             return True
 
@@ -1463,11 +1464,11 @@ class TestCreateRaceBindsStoredProfile(TestCase):
             # Loser reserved then dropped its own view profile (sibling path).
             self.assertEqual(reserved, [profile_loser.id])
             self.assertEqual(
-                int(redis._data.get(f"profile_connections:{profile_loser.id}", 0)), 0
+                int(redis._data.get(M3URedisKeys.profile_connections(profile_loser.id), 0)), 0
             )
             # Winner's slot still held; loser joined as a second active_streams.
             self.assertEqual(
-                int(redis._data.get(f"profile_connections:{profile_winner.id}", 0)), 1
+                int(redis._data.get(M3URedisKeys.profile_connections(profile_winner.id), 0)), 1
             )
             self.assertEqual(
                 RedisBackedVODConnection("vod_race", redis).get_active_streams_count(), 2
@@ -1482,10 +1483,10 @@ class TestCreateRaceBindsStoredProfile(TestCase):
             list(response.streaming_content)
 
         self.assertEqual(
-            int(redis._data.get(f"profile_connections:{profile_winner.id}", 0)), 0
+            int(redis._data.get(M3URedisKeys.profile_connections(profile_winner.id), 0)), 0
         )
         self.assertEqual(
-            int(redis._data.get(f"profile_connections:{profile_loser.id}", 0)), 0
+            int(redis._data.get(M3URedisKeys.profile_connections(profile_loser.id), 0)), 0
         )
 
 
@@ -1509,7 +1510,7 @@ class TestMidStreamUpstreamRetry(TestCase):
         from unittest.mock import patch
 
         def fake_reserve(p):
-            redis.incr(f"profile_connections:{p.id}")
+            redis.incr(M3URedisKeys.profile_connections(p.id))
             return True
 
         with patch.object(mgr, "find_matching_idle_session", return_value=None), \
@@ -1567,7 +1568,7 @@ class TestMidStreamUpstreamRetry(TestCase):
         account = M3UAccount.objects.create(name="Provider-retry")
         profile = account.profiles.get(is_default=True)
         redis = LockAwareFakeRedis()
-        redis.set(f"profile_connections:{profile.id}", 0)
+        redis.set(M3URedisKeys.profile_connections(profile.id), 0)
         mgr = self._make_manager(redis)
 
         content = MagicMock()
@@ -1607,7 +1608,7 @@ class TestMidStreamUpstreamRetry(TestCase):
         self.assertEqual(ranges_requested[0], "bytes=100-")
         # 100 start + 3 bytes already sent
         self.assertEqual(ranges_requested[1], "bytes=103-")
-        self.assertEqual(int(redis._data.get(f"profile_connections:{profile.id}", 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile.id), 0)), 0)
 
     def test_three_consecutive_failures_then_give_up(self):
         """Four upstream failures in a row (initial + 3 retries) abort the stream."""
@@ -1623,7 +1624,7 @@ class TestMidStreamUpstreamRetry(TestCase):
         account = M3UAccount.objects.create(name="Provider-retry-fail")
         profile = account.profiles.get(is_default=True)
         redis = LockAwareFakeRedis()
-        redis.set(f"profile_connections:{profile.id}", 0)
+        redis.set(M3URedisKeys.profile_connections(profile.id), 0)
         mgr = self._make_manager(redis)
 
         content = MagicMock()
@@ -1662,7 +1663,7 @@ class TestMidStreamUpstreamRetry(TestCase):
 
         self.assertEqual(body, b"x")
         self.assertEqual(len(opens), 1 + _MAX_CONSECUTIVE_UPSTREAM_RETRIES)
-        self.assertEqual(int(redis._data.get(f"profile_connections:{profile.id}", 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile.id), 0)), 0)
 
     def test_successful_chunk_resets_consecutive_retry_budget(self):
         """After data flows again, a later stall gets a fresh 3-retry budget."""
@@ -1678,7 +1679,7 @@ class TestMidStreamUpstreamRetry(TestCase):
         account = M3UAccount.objects.create(name="Provider-retry-reset")
         profile = account.profiles.get(is_default=True)
         redis = LockAwareFakeRedis()
-        redis.set(f"profile_connections:{profile.id}", 0)
+        redis.set(M3URedisKeys.profile_connections(profile.id), 0)
         mgr = self._make_manager(redis)
 
         content = MagicMock()
@@ -1726,7 +1727,7 @@ class TestMidStreamUpstreamRetry(TestCase):
 
         self.assertEqual(body, b"abc")
         self.assertEqual(len(opens), 2 + _MAX_CONSECUTIVE_UPSTREAM_RETRIES)
-        self.assertEqual(int(redis._data.get(f"profile_connections:{profile.id}", 0)), 0)
+        self.assertEqual(int(redis._data.get(M3URedisKeys.profile_connections(profile.id), 0)), 0)
 
 
 class _InlineThread:
@@ -1776,7 +1777,7 @@ class ResponseCloseBeforeBodyTests(TestCase):
         self.profile = account.profiles.get(is_default=True)
         self.profile.max_streams = 2
         self.profile.save()
-        self.counter_key = f"profile_connections:{self.profile.id}"
+        self.counter_key = M3URedisKeys.profile_connections(self.profile.id)
         self.redis.set(self.counter_key, self.OTHER_HOLDER)
 
         self.mgr = MultiWorkerVODConnectionManager.__new__(MultiWorkerVODConnectionManager)
@@ -1806,7 +1807,7 @@ class ResponseCloseBeforeBodyTests(TestCase):
         upstream.headers = {}
 
         def reserve(profile):
-            self.redis.incr(f"profile_connections:{profile.id}")
+            self.redis.incr(M3URedisKeys.profile_connections(profile.id))
             return True
 
         if seed_active is not None:

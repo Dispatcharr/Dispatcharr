@@ -16,6 +16,7 @@ from django.http import StreamingHttpResponse, HttpResponse
 from core.utils import ACCEPT_MEDIA, RedisClient
 from apps.vod.models import Movie, Episode
 from apps.m3u.models import M3UAccountProfile
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.proxy.vod_proxy.utils import UNKNOWN_CLIENT, vod_error_response
 
 logger = logging.getLogger("vod_proxy")
@@ -983,10 +984,6 @@ class MultiWorkerVODConnectionManager:
             import random
             return f"worker-{random.randint(1000, 9999)}"
 
-    def _get_profile_connections_key(self, profile_id: int) -> str:
-        """Get Redis key for tracking connections per profile - STANDARDIZED with TS proxy"""
-        return f"profile_connections:{profile_id}"
-
     @staticmethod
     def _range_start_byte(range_header: str = None) -> int:
         """Absolute start offset from a Range header, or 0."""
@@ -1164,7 +1161,7 @@ class MultiWorkerVODConnectionManager:
 
         try:
             release_profile_slot(m3u_profile_id, self.redis_client)
-            profile_key = self._get_profile_connections_key(m3u_profile_id)
+            profile_key = M3URedisKeys.profile_connections(m3u_profile_id)
             new_count = int(self.redis_client.get(profile_key) or 0)
             logger.info(f"[PROFILE-DECR] Profile {m3u_profile_id} connections: {new_count}")
             return new_count
@@ -2058,7 +2055,7 @@ class MultiWorkerVODConnectionManager:
 
         try:
             # Check profile connection limits
-            profile_connections_key = f"profile_connections:{m3u_profile.id}"
+            profile_connections_key = M3URedisKeys.profile_connections(m3u_profile.id)
             current_connections = self.redis_client.get(profile_connections_key)
             max_connections = getattr(m3u_profile, 'max_connections', 3)  # Default to 3
 
@@ -2126,7 +2123,7 @@ class MultiWorkerVODConnectionManager:
 
                 profile_id = connection_data.get('m3u_profile_id')
                 if profile_id:
-                    profile_connections_key = f"profile_connections:{profile_id}"
+                    profile_connections_key = M3URedisKeys.profile_connections(profile_id)
                     current_count = int(self.redis_client.get(profile_connections_key) or 0)
 
                     # Use pipeline for atomic operations

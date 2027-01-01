@@ -5,6 +5,7 @@ once the in-memory buffering flag is cleared. The switch path writes ACTIVE
 (same as normal buffering recovery) so mid-session clients are not forced
 through the connecting init-wait path.
 """
+import threading
 from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
@@ -47,6 +48,9 @@ def _make_stream_manager(redis_client, buffering_timeout=1.0):
     sm.buffering_start_time = 0.0
     sm.buffering_timeout_error_stream_id = StreamManager._NO_BUFFERING_TIMEOUT_ERROR
     sm.current_stream_id = None
+    sm.url = "http://current"
+    sm._switch_lock = threading.RLock()
+    sm.url_switching = False
     sm._buffering_state_written_at = 0.0
     sm._last_buffering_event_at = None
     sm._last_buffering_event_stream_id = None
@@ -249,6 +253,84 @@ class FfmpegStatsBufferingWiringTests(TestCase):
         # FFmpeg speed must not overwrite the ingest speed on the badge. The
         # other stats still publish.
         self.assertIsNone(_stats.call_args.args[0])
+
+
+class ManualSwitchDuringBufferingTests(TestCase):
+    """A switch made while buffering must start a new timeout on the new stream."""
+
+    def _buffering_manager(self, redis):
+        sm = _make_stream_manager(redis, buffering_timeout=10.0)
+        # Production leaves the ingest tracker unallocated when analysis is off.
+        sm.ingest_lag = None
+        sm.current_stream_id = 100
+        sm.tried_stream_ids = {100}
+        sm.transcode = False
+        sm.socket = None
+        sm.connected = True
+        sm.url_switch_start_time = None
+        sm.url_switch_timeout = 20
+        sm._startup_failover_exhausted = False
+        return sm
+
+    @patch.object(StreamManager, "_update_ffmpeg_stats_in_redis")
+    @patch.object(StreamManager, "_try_next_stream")
+    @patch.object(StreamManager, "_clear_connection_failure_history")
+    @patch.object(StreamManager, "_close_socket")
+    def test_slow_new_stream_is_not_failed_over_immediately(
+        self, _close, _clear, try_next, _stats
+    ):
+        redis = _DictRedis()
+        metadata_key = RedisKeys.channel_metadata(CHANNEL_ID)
+        redis.hashes[metadata_key] = {
+            ChannelMetadataField.STATE: ChannelState.BUFFERING,
+        }
+        sm = self._buffering_manager(redis)
+        # The old stream has already been buffering longer than the timeout.
+        sm.buffering_start_time = 0.0
+
+        with patch("apps.proxy.live_proxy.input.manager.time") as mock_time:
+            mock_time.time.return_value = 50.0
+            with patch("apps.proxy.live_proxy.input.manager.log_system_event"):
+                self.assertTrue(sm.update_url("http://next", 200, reason="manual"))
+
+        self.assertFalse(sm.buffering)
+        self.assertIsNone(sm.buffering_start_time)
+        self.assertEqual(
+            redis.hashes[metadata_key][ChannelMetadataField.STATE],
+            ChannelState.ACTIVE,
+        )
+
+        with patch("apps.proxy.live_proxy.input.manager.time") as mock_time:
+            mock_time.time.return_value = 51.0
+            with patch("apps.proxy.live_proxy.input.manager.log_system_event"):
+                sm._parse_ffmpeg_stats(STALLED_LINE)
+
+        try_next.assert_not_called()
+        self.assertTrue(sm.buffering)
+        self.assertEqual(sm.buffering_start_time, 51.0)
+        self.assertEqual(
+            redis.hashes[metadata_key][ChannelMetadataField.STATE],
+            ChannelState.BUFFERING,
+        )
+
+    @patch.object(StreamManager, "_clear_connection_failure_history")
+    @patch.object(StreamManager, "_close_socket")
+    def test_no_failover_is_decided_while_a_switch_is_underway(self, _close, _clear):
+        sm = self._buffering_manager(_DictRedis())
+        sm.buffering_start_time = 0.0
+        # An ingest poll lands while the switch is still writing, after the
+        # URL has changed and before the old buffering episode has ended.
+        sm.buffer.mark_discontinuity.side_effect = (
+            lambda: sm._update_buffering_state(True, failover_async=True)
+        )
+
+        with patch("apps.proxy.live_proxy.input.manager.time") as mock_time, \
+                patch("apps.proxy.live_proxy.input.manager.gevent.spawn") as spawn, \
+                patch("apps.proxy.live_proxy.input.manager.log_system_event"):
+            mock_time.time.return_value = 50.0
+            self.assertTrue(sm.update_url("http://next", 200, reason="manual"))
+
+        spawn.assert_not_called()
 
 
 ALTERNATE_IDS = (416057, 416196, 416389, 415362)

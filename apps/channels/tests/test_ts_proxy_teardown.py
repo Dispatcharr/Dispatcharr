@@ -5,6 +5,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 from django.test import TestCase
 
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.proxy.live_proxy.constants import ChannelMetadataField, ChannelState
 from apps.proxy.live_proxy.input.buffer import StreamBuffer
 from apps.proxy.live_proxy.input.manager import StreamManager
@@ -734,8 +735,8 @@ class CleanRedisKeysOrderTests(TestCase):
         server._clean_redis_keys(CHANNEL_ID)
 
         mock_release_slot.assert_called_once_with(50, server.redis_client)
-        server.redis_client.delete.assert_any_call("channel_stream:224")
-        server.redis_client.delete.assert_any_call("stream_profile:2243070")
+        server.redis_client.delete.assert_any_call(M3URedisKeys.channel_stream(224))
+        server.redis_client.delete.assert_any_call(M3URedisKeys.channel_profile(224))
 
 
 class LocalUpstreamActivityTests(TestCase):

@@ -1100,6 +1100,7 @@ def make_manager():
     manager.stopping = False
     manager.running = True
     manager.buffering = False
+    manager.url_switching = False
     manager.channel_id = "gate"
     manager.current_stream_id = None
     manager.buffering_speed = SPEED_THRESHOLD
@@ -1365,10 +1366,35 @@ class IngestSampleGateTests(SimpleTestCase):
         manager._ingest_gap_timer = None
         manager._ingest_last_sample_wall = None
         manager.channel_id = "off"
+        manager.buffering = False
+        manager.buffering_start_time = None
         manager.buffer = MagicMock()
         manager.buffer.redis_client = None
         manager._reset_ingest_lag()
         self.assertIsNone(manager.ingest_lag)
+
+    def test_reset_ends_buffering_when_advanced_stream_analysis_off(self):
+        # Switch and reconnect both reset here. With analysis off the FFmpeg
+        # speed latch would otherwise keep the old buffering start time.
+        manager = StreamManager.__new__(StreamManager)
+        manager.advanced_stream_analysis = False
+        manager.ingest_lag = None
+        manager.channel_id = "off"
+        manager.channel_name = "off"
+        manager.stopping = False
+        manager.buffering = True
+        manager.buffering_start_time = 1_000.0
+        manager.buffering_timeout_error_stream_id = (
+            StreamManager._NO_BUFFERING_TIMEOUT_ERROR
+        )
+        manager.buffer = MagicMock()
+        manager.buffer.redis_client = MagicMock()
+        with patch("apps.proxy.live_proxy.input.manager.log_system_event"):
+            manager._reset_ingest_lag()
+        self.assertIsNone(manager.ingest_lag)
+        self.assertFalse(manager.buffering)
+        self.assertIsNone(manager.buffering_start_time)
+        manager.buffer.redis_client.hset.assert_called()
 
     def test_evaluate_persists_join_prebuffer_once(self):
         manager = self._manager()
@@ -1435,7 +1461,7 @@ class IngestSampleGateTests(SimpleTestCase):
         self.assertTrue(manager.ingest_lag.is_armed)
         self.assertIsNotNone(manager.ingest_lag.locked_pid)
 
-        with patch.object(manager, "_close_connection"), patch.object(
+        with patch.object(manager, "_close_socket"), patch.object(
             manager, "_wait_for_existing_processes_to_close", return_value=True
         ), patch.object(
             manager, "_establish_http_connection", return_value=True
@@ -1514,6 +1540,8 @@ class IngestSampleGateTests(SimpleTestCase):
         manager = StreamManager.__new__(StreamManager)
         manager.ingest_lag = None
         manager.channel_id = "off"
+        manager.buffering = False
+        manager.buffering_start_time = None
         manager.buffer = MagicMock()
         manager.buffer.redis_client = MagicMock()
         manager._reset_ingest_lag()
@@ -1849,8 +1877,6 @@ class IngestStopSafetyTests(SimpleTestCase):
         manager = self._latched_manager(redis)
         manager._close_socket = MagicMock()
         manager._buffer_check_timers = []
-        manager.current_response = None
-        manager.current_session = None
         manager._smoothed_output_bitrate = None
         arm_with_burst(manager.ingest_lag)
 

@@ -151,7 +151,7 @@ class FetchChunkPipeSafetyTests(SimpleTestCase):
             os.close(w)
 
     def test_returns_false_when_socket_closed_during_select(self):
-        """_close_socket closes the FileIO before it clears self.socket."""
+        """A closed FileIO must not be read after select returns."""
         r, w = os.pipe()
         os.set_blocking(r, False)
         sock = os.fdopen(r, "rb", buffering=0)

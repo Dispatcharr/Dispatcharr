@@ -15,6 +15,7 @@ from django.views.decorators.csrf import csrf_exempt
 from apps.vod.models import Movie, Series, Episode, M3UMovieRelation, M3UEpisodeRelation
 from apps.vod.utils import is_vod_movies_enabled, is_vod_series_enabled
 from apps.m3u.models import M3UAccountProfile
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.proxy.vod_proxy.multi_worker_connection_manager import (
     MultiWorkerVODConnectionManager,
     RedisBackedVODConnection,
@@ -662,8 +663,12 @@ def _get_m3u_profile(m3u_account, profile_id, session_id=None, restrict_to_profi
                             is_active=True
                         )
                         # Get current connections for logging
-                        profile_connections_key = f"profile_connections:{existing_profile.id}"
-                        current_connections = int(redis_client.get(profile_connections_key) or 0)
+                        current_connections = int(
+                            redis_client.get(
+                                M3URedisKeys.profile_connections(existing_profile.id)
+                            )
+                            or 0
+                        )
 
                         logger.info(f"[PROFILE-SELECTION] Session {session_id} reusing existing profile {existing_profile.id}: {current_connections}/{existing_profile.max_streams} connections")
                         return (existing_profile, current_connections)

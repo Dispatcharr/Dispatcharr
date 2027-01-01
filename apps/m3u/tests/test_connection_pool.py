@@ -5,6 +5,8 @@ from unittest.mock import patch
 
 from redis.exceptions import WatchError
 
+from apps.m3u.redis_keys import M3URedisKeys
+from apps.m3u import connection_pool
 from apps.m3u.connection_pool import (
     RELEASE_MAX_ATTEMPTS,
     extract_short_form_xc_credentials,
@@ -15,12 +17,11 @@ from apps.m3u.connection_pool import (
     get_profile_credential_fingerprint,
     group_has_capacity_for_profile,
     pool_has_capacity_for_profile,
+    profile_available_for_channel_switch,
     profile_has_capacity_for_selection,
-    profile_connections_key,
-    profile_credential_release_key,
+    recorded_credential_key,
     release_profile_slot,
     reserve_profile_slot,
-    server_group_connections_key,
 )
 from apps.m3u.models import M3UAccount, M3UAccountProfile, ServerGroup
 
@@ -40,7 +41,9 @@ class FakeRedis:
             return val.encode()
         return str(val).encode()
 
-    def set(self, key, value, ex=None):
+    def set(self, key, value, ex=None, xx=False):
+        if xx and key not in self._data:
+            return
         try:
             self._data[key] = int(value)
         except (ValueError, TypeError):
@@ -62,6 +65,9 @@ class FakeRedis:
     def delete(self, key):
         self._data.pop(key, None)
         self._hashes.pop(key, None)
+
+    def exists(self, key):
+        return key in self._data or key in self._hashes
 
     def hget(self, key, field):
         return self._hashes.get(key, {}).get(field)
@@ -470,7 +476,7 @@ class PoolEnforcementTests(TestCase):
         self.profile.save()
 
     def test_group_has_capacity_reads_credential_counter_directly(self):
-        cred_key = server_group_connections_key(
+        cred_key = M3URedisKeys.server_group_connections(
             self.group.id,
             get_profile_credential_fingerprint(self.profile),
         )
@@ -486,11 +492,11 @@ class PoolEnforcementTests(TestCase):
         self.assertTrue(reserved)
         self.assertEqual(count, 1)
 
-        cred_key = server_group_connections_key(
+        cred_key = M3URedisKeys.server_group_connections(
             self.group.id,
             get_profile_credential_fingerprint(self.profile),
         )
-        profile_key = profile_connections_key(self.profile.id)
+        profile_key = M3URedisKeys.profile_connections(self.profile.id)
         self.assertEqual(self.redis._data[cred_key], 1)
         self.assertEqual(self.redis._data[profile_key], 1)
 
@@ -500,11 +506,11 @@ class PoolEnforcementTests(TestCase):
 
     def test_releasing_concurrent_streams_returns_both_counters_to_zero(self):
         self.profile.max_streams = 4
-        cred_key = server_group_connections_key(
+        cred_key = M3URedisKeys.server_group_connections(
             self.group.id, get_profile_credential_fingerprint(self.profile)
         )
-        profile_key = profile_connections_key(self.profile.id)
-        release_key = profile_credential_release_key(self.profile.id)
+        profile_key = M3URedisKeys.profile_connections(self.profile.id)
+        release_key = M3URedisKeys.profile_shared_login(self.profile.id)
 
         for _ in range(3):
             for count in range(1, 5):
@@ -551,7 +557,7 @@ class PoolEnforcementTests(TestCase):
 
         self.assertEqual(get_profile_connection_count(self.profile, self.redis), 0)
         self.assertEqual(get_credential_connection_count(self.profile, self.redis), 0)
-        self.assertIsNone(self.redis.get(profile_credential_release_key(self.profile.id)))
+        self.assertIsNone(self.redis.get(M3URedisKeys.profile_shared_login(self.profile.id)))
 
     def test_release_keeps_marker_when_another_stream_starts_before_commit(self):
         self.profile.max_streams = 4
@@ -578,7 +584,7 @@ class PoolEnforcementTests(TestCase):
 
         self.assertEqual(get_profile_connection_count(self.profile, self.redis), 1)
         self.assertEqual(get_credential_connection_count(self.profile, self.redis), 1)
-        self.assertIsNotNone(self.redis.get(profile_credential_release_key(self.profile.id)))
+        self.assertIsNotNone(self.redis.get(M3URedisKeys.profile_shared_login(self.profile.id)))
         release_profile_slot(self.profile.id, self.redis)
         self.assertEqual(get_credential_connection_count(self.profile, self.redis), 0)
 
@@ -613,7 +619,7 @@ class PoolEnforcementTests(TestCase):
         self.assertFalse(reserve_profile_slot(profile2, self.redis)[0])
 
         fp = get_profile_credential_fingerprint(self.profile)
-        cred_key = server_group_connections_key(self.group.id, fp)
+        cred_key = M3URedisKeys.server_group_connections(self.group.id, fp)
         self.assertEqual(self.redis._data[cred_key], 1)
 
     def test_different_logins_both_stream_in_same_group(self):
@@ -650,8 +656,8 @@ class PoolEnforcementTests(TestCase):
             self.assertTrue(reserve_profile_slot(default, self.redis)[0])
             self.assertTrue(reserve_profile_slot(alt, self.redis)[0])
 
-            key_a = server_group_connections_key(self.group.id, fp_a)
-            key_b = server_group_connections_key(self.group.id, fp_b)
+            key_a = M3URedisKeys.server_group_connections(self.group.id, fp_a)
+            key_b = M3URedisKeys.server_group_connections(self.group.id, fp_b)
             self.assertEqual(self.redis._data[key_a], 1)
             self.assertEqual(self.redis._data[key_b], 1)
 
@@ -676,7 +682,7 @@ class PoolEnforcementTests(TestCase):
         self.assertFalse(reserved)
         self.assertEqual(failure_reason, "credential_full")
         self.assertEqual(
-            self.redis._data.get(profile_connections_key(broken.id), 0), 0
+            self.redis._data.get(M3URedisKeys.profile_connections(broken.id), 0), 0
         )
 
     def test_no_fingerprint_fails_closed_on_credential_counter(self):
@@ -705,13 +711,13 @@ class PoolEnforcementTests(TestCase):
             self.assertEqual(get_credential_connection_count(profile, self.redis), 0)
             # Profile-level counter must be rolled back too, not left incremented.
             self.assertEqual(
-                self.redis._data.get(profile_connections_key(profile.id), 0), 0
+                self.redis._data.get(M3URedisKeys.profile_connections(profile.id), 0), 0
             )
 
     def test_release_when_profile_row_deleted(self):
         profile_id = self.profile.id
         fp = get_profile_credential_fingerprint(self.profile)
-        cred_key = server_group_connections_key(self.group.id, fp)
+        cred_key = M3URedisKeys.server_group_connections(self.group.id, fp)
 
         reserved, _, failure_reason = reserve_profile_slot(
             self.profile, self.redis
@@ -722,13 +728,13 @@ class PoolEnforcementTests(TestCase):
 
         release_profile_slot(profile_id, self.redis)
 
-        self.assertEqual(self.redis._data[profile_connections_key(profile_id)], 0)
+        self.assertEqual(self.redis._data[M3URedisKeys.profile_connections(profile_id)], 0)
         self.assertEqual(self.redis._data[cred_key], 0)
-        self.assertNotIn(profile_credential_release_key(profile_id), self.redis._data)
+        self.assertNotIn(M3URedisKeys.profile_shared_login(profile_id), self.redis._data)
 
     def test_release_uses_stored_credential_key_without_db_lookup(self):
         profile_id = self.profile.id
-        cred_key = server_group_connections_key(
+        cred_key = M3URedisKeys.server_group_connections(
             self.group.id,
             get_profile_credential_fingerprint(self.profile),
         )
@@ -739,7 +745,7 @@ class PoolEnforcementTests(TestCase):
             release_profile_slot(profile_id, self.redis)
             mock_get.assert_not_called()
 
-        self.assertEqual(self.redis._data[profile_connections_key(profile_id)], 0)
+        self.assertEqual(self.redis._data[M3URedisKeys.profile_connections(profile_id)], 0)
         self.assertEqual(self.redis._data[cred_key], 0)
 
     def test_reserve_returns_failure_reason_without_extra_checks(self):
@@ -786,11 +792,11 @@ class StaleAssignmentTests(TestCase):
         channel.streams.add(stream)
 
         reserve_profile_slot(profile, redis)
-        redis.set(f"channel_stream:{channel.id}", stream.id)
-        redis.set(f"stream_profile:{stream.id}", profile.id)
+        redis.set(M3URedisKeys.channel_stream(channel.id), stream.id)
+        redis.set(M3URedisKeys.channel_profile(channel.id), profile.id)
 
-        profile_key = profile_connections_key(profile.id)
-        cred_key = server_group_connections_key(
+        profile_key = M3URedisKeys.profile_connections(profile.id)
+        cred_key = M3URedisKeys.server_group_connections(
             group.id, get_profile_credential_fingerprint(profile)
         )
         self.assertEqual(redis._data[profile_key], 1)
@@ -799,10 +805,75 @@ class StaleAssignmentTests(TestCase):
         with patch("core.utils.RedisClient.get_client", return_value=redis):
             channel._release_stale_stream_assignment(redis, stream.id)
 
-        self.assertNotIn(f"channel_stream:{channel.id}", redis._data)
-        self.assertNotIn(f"stream_profile:{stream.id}", redis._data)
+        self.assertNotIn(M3URedisKeys.channel_stream(channel.id), redis._data)
+        self.assertNotIn(M3URedisKeys.channel_profile(channel.id), redis._data)
         self.assertEqual(redis._data[profile_key], 0)
         self.assertEqual(redis._data[cred_key], 0)
+
+
+class SharedStreamAssignmentTests(TestCase):
+    """Two channels on one stream are each counted on their own M3U profile."""
+
+    def setUp(self):
+        from apps.channels.models import Channel, Stream
+
+        self.redis = FakeRedis()
+        self.enterContext(patch("core.utils.RedisClient.get_client", return_value=self.redis))
+        self.enterContext(patch.object(Channel, "_pick_channel_to_preempt", return_value=None))
+        self.account = M3UAccount.objects.create(
+            name="Shared Stream Account",
+            server_url="http://example.com/list.m3u",
+            max_streams=1,
+        )
+        self.first_profile = M3UAccountProfile.objects.get(
+            m3u_account=self.account, is_default=True
+        )
+        self.second_profile = self._profile("second login")
+        stream = Stream.objects.create(
+            name="Shared", url="http://example.com/1.ts", m3u_account=self.account
+        )
+        self.first, self.second = (
+            Channel.objects.create(channel_number=number, name=f"Shared {number}")
+            for number in (601, 602)
+        )
+        self.first.streams.add(stream)
+        self.second.streams.add(stream)
+
+    def _profile(self, name):
+        return M3UAccountProfile.objects.create(
+            m3u_account=self.account,
+            name=name,
+            max_streams=1,
+            search_pattern="^(.*)$",
+            replace_pattern="$1",
+        )
+
+    def _counts(self, *profiles):
+        return [
+            int(self.redis.get(M3URedisKeys.profile_connections(profile.id)) or 0)
+            for profile in profiles
+        ]
+
+    def test_each_channel_reuses_and_releases_its_own_profile(self):
+        self.assertEqual(self.first.get_stream()[1], self.first_profile.id)
+        self.assertEqual(self.second.get_stream()[1], self.second_profile.id)
+        self.assertEqual(self.first.get_stream()[1], self.first_profile.id)
+
+        self.assertTrue(self.first.release_stream())
+        self.assertEqual(self._counts(self.first_profile, self.second_profile), [0, 1])
+        self.assertTrue(self.second.release_stream())
+        self.assertEqual(self._counts(self.first_profile, self.second_profile), [0, 0])
+
+    def test_switching_one_channel_leaves_the_other_counted(self):
+        self.first.get_stream()
+        self.second.get_stream()
+        spare = self._profile("spare login")
+
+        self.assertTrue(self.first.update_stream_profile(spare.id))
+
+        self.assertEqual(
+            self._counts(self.first_profile, self.second_profile, spare), [0, 1, 1]
+        )
 
 
 class UpdateStreamProfileTests(TestCase):
@@ -838,10 +909,10 @@ class UpdateStreamProfileTests(TestCase):
         channel.streams.add(stream)
 
         reserve_profile_slot(profile_a, redis)
-        redis.set(f"channel_stream:{channel.id}", stream.id)
-        redis.set(f"stream_profile:{stream.id}", profile_a.id)
+        redis.set(M3URedisKeys.channel_stream(channel.id), stream.id)
+        redis.set(M3URedisKeys.channel_profile(channel.id), profile_a.id)
 
-        cred_key = server_group_connections_key(
+        cred_key = M3URedisKeys.server_group_connections(
             group.id, get_profile_credential_fingerprint(profile_a)
         )
         cred_before = redis._data[cred_key]
@@ -849,9 +920,9 @@ class UpdateStreamProfileTests(TestCase):
         with patch("core.utils.RedisClient.get_client", return_value=redis):
             self.assertTrue(channel.update_stream_profile(profile_b.id))
 
-        self.assertEqual(int(redis.get(f"stream_profile:{stream.id}")), profile_b.id)
-        self.assertEqual(redis._data[profile_connections_key(profile_a.id)], 0)
-        self.assertEqual(redis._data[profile_connections_key(profile_b.id)], 1)
+        self.assertEqual(int(redis.get(M3URedisKeys.channel_profile(channel.id))), profile_b.id)
+        self.assertEqual(redis._data[M3URedisKeys.profile_connections(profile_a.id)], 0)
+        self.assertEqual(redis._data[M3URedisKeys.profile_connections(profile_b.id)], 1)
         self.assertEqual(redis._data[cred_key], cred_before)
 
     def test_switch_moves_credential_counter_when_login_changes(self):
@@ -883,8 +954,8 @@ class UpdateStreamProfileTests(TestCase):
 
         fp_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         fp_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        key_a = server_group_connections_key(group.id, fp_a)
-        key_b = server_group_connections_key(group.id, fp_b)
+        key_a = M3URedisKeys.server_group_connections(group.id, fp_a)
+        key_b = M3URedisKeys.server_group_connections(group.id, fp_b)
 
         stream = Stream.objects.create(name="Cred Switch Stream", m3u_account=account)
         channel = Channel.objects.create(channel_number=503, name="Cred Switch Channel")
@@ -896,8 +967,8 @@ class UpdateStreamProfileTests(TestCase):
         ):
             reserve_profile_slot(profile_a, redis)
             reserve_profile_slot(profile_a, redis)
-            redis.set(f"channel_stream:{channel.id}", stream.id)
-            redis.set(f"stream_profile:{stream.id}", profile_a.id)
+            redis.set(M3URedisKeys.channel_stream(channel.id), stream.id)
+            redis.set(M3URedisKeys.channel_profile(channel.id), profile_a.id)
             self.assertEqual(redis._data[key_a], 2)
             self.assertNotIn(key_b, redis._data)
 
@@ -944,14 +1015,14 @@ class UpdateStreamProfileTests(TestCase):
             channel_number=channel_number, name="Shared Login Channel"
         )
         channel.streams.add(stream)
-        cred_key = server_group_connections_key(
+        cred_key = M3URedisKeys.server_group_connections(
             group.id, get_profile_credential_fingerprint(profile_a)
         )
         return redis, channel, stream, profile_a, profile_b, cred_key
 
     def _start_stream_on(self, redis, channel, stream, profile):
-        redis.set(f"channel_stream:{channel.id}", stream.id)
-        redis.set(f"stream_profile:{stream.id}", profile.id)
+        redis.set(M3URedisKeys.channel_stream(channel.id), stream.id)
+        redis.set(M3URedisKeys.channel_profile(channel.id), profile.id)
 
     def test_switch_between_profiles_sharing_a_login_hands_release_to_new_profile(self):
         redis, channel, stream, profile_a, profile_b, cred_key = (
@@ -966,15 +1037,15 @@ class UpdateStreamProfileTests(TestCase):
 
         self.assertEqual(redis._data[cred_key], 2)
         self.assertEqual(
-            redis.get(profile_credential_release_key(profile_b.id)), cred_key.encode()
+            redis.get(M3URedisKeys.profile_shared_login(profile_b.id)), cred_key.encode()
         )
 
         release_profile_slot(profile_b.id, redis)
         self.assertEqual(redis._data[cred_key], 1)
         release_profile_slot(profile_a.id, redis)
         self.assertEqual(redis._data[cred_key], 0)
-        self.assertEqual(redis._data[profile_connections_key(profile_a.id)], 0)
-        self.assertEqual(redis._data[profile_connections_key(profile_b.id)], 0)
+        self.assertEqual(redis._data[M3URedisKeys.profile_connections(profile_a.id)], 0)
+        self.assertEqual(redis._data[M3URedisKeys.profile_connections(profile_b.id)], 0)
 
     def test_switch_to_unlimited_profile_with_same_login_frees_credential_slot(self):
         redis, channel, stream, profile_a, profile_b, cred_key = (
@@ -988,7 +1059,7 @@ class UpdateStreamProfileTests(TestCase):
             self.assertTrue(channel.update_stream_profile(profile_b.id))
 
         self.assertEqual(redis._data[cred_key], 0)
-        self.assertNotIn(profile_credential_release_key(profile_a.id), redis._data)
+        self.assertNotIn(M3URedisKeys.profile_shared_login(profile_a.id), redis._data)
 
         release_profile_slot(profile_b.id, redis)
         self.assertEqual(redis._data[cred_key], 0)
@@ -1020,8 +1091,98 @@ class UpdateStreamProfileTests(TestCase):
             self.assertFalse(channel.update_stream_profile(profile_b.id))
 
         self.assertEqual(redis._data[cred_key], 1)
-        self.assertEqual(int(redis.get(f"stream_profile:{stream.id}")), profile_a.id)
-        self.assertNotIn(profile_credential_release_key(profile_b.id), redis._data)
+        self.assertEqual(int(redis.get(M3URedisKeys.channel_profile(channel.id))), profile_a.id)
+        self.assertNotIn(M3URedisKeys.profile_shared_login(profile_b.id), redis._data)
+
+    def test_switch_rejected_when_destination_profile_full(self):
+        from apps.channels.models import Channel, Stream
+
+        redis = FakeRedis()
+        account = M3UAccount.objects.create(
+            name="Ungrouped Switch Account",
+            server_url="http://example.com/list.m3u",
+            max_streams=1,
+        )
+        profile_a = M3UAccountProfile.objects.get(m3u_account=account, is_default=True)
+        profile_b = M3UAccountProfile.objects.create(
+            m3u_account=account,
+            name="alt",
+            is_active=True,
+            max_streams=1,
+            search_pattern="",
+            replace_pattern="",
+        )
+        stream = Stream.objects.create(name="Full Stream", m3u_account=account)
+        channel = Channel.objects.create(channel_number=508, name="Full Channel")
+        channel.streams.add(stream)
+        reserve_profile_slot(profile_a, redis)
+        reserve_profile_slot(profile_b, redis)
+        self._start_stream_on(redis, channel, stream, profile_a)
+
+        with patch("core.utils.RedisClient.get_client", return_value=redis):
+            self.assertFalse(channel.update_stream_profile(profile_b.id))
+
+        self.assertEqual(redis._data[M3URedisKeys.profile_connections(profile_a.id)], 1)
+        self.assertEqual(redis._data[M3URedisKeys.profile_connections(profile_b.id)], 1)
+        self.assertEqual(int(redis.get(M3URedisKeys.channel_profile(channel.id))), profile_a.id)
+
+    def test_teardown_right_after_the_swap_frees_the_login_slot(self):
+        redis, channel, stream, profile_a, profile_b, cred_key = (
+            self._shared_login_switch_fixture(channel_number=511, max_a=1, max_b=1)
+        )
+        reserve_profile_slot(profile_a, redis)
+        self._start_stream_on(redis, channel, stream, profile_a)
+        swap = connection_pool._replace_assignment
+
+        def swap_then_release(*args, **kwargs):
+            swapped = swap(*args, **kwargs)
+            channel.release_stream()
+            return swapped
+
+        with patch("core.utils.RedisClient.get_client", return_value=redis), patch.object(
+            connection_pool, "_replace_assignment", side_effect=swap_then_release
+        ):
+            self.assertTrue(channel.update_stream_profile(profile_b.id))
+
+        self.assertEqual(redis._data[cred_key], 0)
+        self.assertEqual(redis._data[M3URedisKeys.profile_connections(profile_a.id)], 0)
+        self.assertEqual(redis._data[M3URedisKeys.profile_connections(profile_b.id)], 0)
+
+    def test_own_login_slot_does_not_free_a_full_destination_profile(self):
+        redis, _, _, profile_a, profile_b, _ = self._shared_login_switch_fixture(
+            channel_number=510, max_a=1, max_b=1
+        )
+        reserve_profile_slot(profile_a, redis)
+
+        held = {
+            "current_profile_id": profile_a.id,
+            "held_key": recorded_credential_key(profile_a.id, redis),
+        }
+
+        self.assertTrue(profile_available_for_channel_switch(profile_b, redis, **held))
+        redis.set(M3URedisKeys.profile_connections(profile_b.id), 1)
+        self.assertFalse(profile_available_for_channel_switch(profile_b, redis, **held))
+
+    def test_switch_rolls_back_when_stream_released_during_reservation(self):
+        redis, channel, stream, profile_a, profile_b, cred_key = (
+            self._shared_login_switch_fixture(channel_number=509, max_a=0, max_b=1)
+        )
+        reserve_profile_slot(profile_a, redis)
+        self._start_stream_on(redis, channel, stream, profile_a)
+        incr = redis.incr
+
+        def release_then_incr(key):
+            redis.delete(M3URedisKeys.channel_profile(channel.id))
+            return incr(key)
+
+        with patch("core.utils.RedisClient.get_client", return_value=redis), patch.object(
+            redis, "incr", side_effect=release_then_incr
+        ):
+            self.assertFalse(channel.update_stream_profile(profile_b.id))
+
+        self.assertIsNone(redis.get(M3URedisKeys.channel_profile(channel.id)))
+        self.assertEqual(redis._data[M3URedisKeys.profile_connections(profile_b.id)], 0)
+        self.assertEqual(redis._data[cred_key], 0)
 
 
 class VodProfileSelectionTests(TestCase):

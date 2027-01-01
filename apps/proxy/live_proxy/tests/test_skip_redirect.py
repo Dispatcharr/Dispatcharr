@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from django.http import HttpResponseRedirect, StreamingHttpResponse
 from django.test import RequestFactory, SimpleTestCase
 
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.accounts.models import User
 from apps.channels.models import Channel, Stream
 from apps.proxy.live_proxy.url_utils import (
@@ -139,7 +140,7 @@ class PickStreamM3UProfileIdTests(SimpleTestCase):
         stream = self._stream()
         redis_client = MagicMock()
         redis_client.get.side_effect = lambda key: (
-            b"1" if key == "stream_profile:42:p1" else None
+            b"1" if key == M3URedisKeys.pinned_preview_profile(42, 1) else None
         )
         allowed = {1: [self._profile(1), self._profile(2)]}
 

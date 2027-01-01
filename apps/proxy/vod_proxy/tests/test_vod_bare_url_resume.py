@@ -18,6 +18,7 @@ from uuid import uuid4
 from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.accounts.models import User
 from apps.m3u.models import M3UAccount
 from apps.proxy.vod_proxy.multi_worker_connection_manager import (
@@ -424,7 +425,7 @@ class StopSignalPollTests(TestCase):
         redis = FakeSessionRedis()
         manager = make_manager(redis)
         profile = M3UAccount.objects.create(name="stop-poll").profiles.get(is_default=True)
-        redis.set(f"profile_connections:{profile.id}", 0)
+        redis.set(M3URedisKeys.profile_connections(profile.id), 0)
         stop_key = get_vod_client_stop_key("vod_stop")
         if stop_requested:
             redis.set(stop_key, "true")
@@ -486,7 +487,7 @@ class UrlSessionPreferredOverFingerprintMatchTests(TestCase):
         self.profile = M3UAccount.objects.create(
             name="url-session"
         ).profiles.get(is_default=True)
-        self.redis.set(f"profile_connections:{self.profile.id}", 0)
+        self.redis.set(M3URedisKeys.profile_connections(self.profile.id), 0)
         self.content = MagicMock()
         self.content.uuid = "movie-url"
         self.content.name = "Movie"
@@ -593,7 +594,7 @@ class BareUrlResumeTests(TestCase):
         self.profile = account.profiles.get(is_default=True)
         self.profile.max_streams = 1
         self.profile.save(update_fields=["max_streams"])
-        self.counter_key = f"profile_connections:{self.profile.id}"
+        self.counter_key = M3URedisKeys.profile_connections(self.profile.id)
         self.movie = Movie.objects.create(name="Resume Movie")
         M3UMovieRelation.objects.create(
             m3u_account=account,
@@ -630,8 +631,8 @@ class BareUrlResumeTests(TestCase):
 
     def reserve_provider_slot(self, profile):
         """Take a provider slot the way the connection pool does: all or nothing."""
-        if self.redis.incr(f"profile_connections:{profile.id}") > profile.max_streams:
-            self.redis.decr(f"profile_connections:{profile.id}")
+        if self.redis.incr(M3URedisKeys.profile_connections(profile.id)) > profile.max_streams:
+            self.redis.decr(M3URedisKeys.profile_connections(profile.id))
             return False
         return True
 

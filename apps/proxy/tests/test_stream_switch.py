@@ -1,5 +1,6 @@
 """Tests for stream switch confirmation and metadata persistence."""
 
+import fnmatch
 import json
 from unittest.mock import MagicMock, patch
 
@@ -35,8 +36,8 @@ class FakeRedis:
                 count += 1
         return count
 
-    def keys(self, pattern):
-        return []
+    def scan_iter(self, match=None, count=None):
+        return (key for key in [*self.store, *self.hashes] if fnmatch.fnmatch(key, match))
 
     def exists(self, key):
         return key in self.store or key in self.hashes
@@ -80,6 +81,7 @@ class OwnerPathTests(TestCase):
 
         manager = MagicMock()
         manager.url = manager_url
+        manager.stopping = False
         manager.update_url.return_value = True
         proxy.stream_managers[CHANNEL_ID] = manager
 
@@ -95,7 +97,9 @@ class OwnerPathTests(TestCase):
     def test_owner_switch_persists_stream_id_metadata(self):
         result, redis, manager = self._run()
 
-        manager.update_url.assert_called_once_with(NEW_URL, 144065, 7, reason='manual')
+        manager.update_url.assert_called_once_with(
+            NEW_URL, 144065, 7, reason='manual', channel=None
+        )
         manager.reset_failover_rotation_state.assert_called_once()
         self.assertTrue(result["success"])
         self.assertTrue(result["direct_update"])
@@ -118,18 +122,32 @@ class OwnerPathTests(TestCase):
         self.assertNotIn(ChannelMetadataField.STREAM_SWITCH_REASON, metadata)
 
 
+class RecoveryPathTests(TestCase):
+    def test_channel_with_leftover_keys_is_recovered(self):
+        redis = FakeRedis()
+        redis.store[RedisKeys.channel_owner(CHANNEL_ID)] = "departed-worker"
+        proxy = make_proxy_server(redis, owner=False)
+        proxy.check_if_channel_exists.return_value = False
+
+        with patch.object(cs_module.ProxyServer, "get_instance", return_value=proxy), \
+             patch.object(cs_module, "STREAM_SWITCH_CONFIRM_TIMEOUT", 0.1), \
+             patch.object(cs_module, "STREAM_SWITCH_POLL_INTERVAL", 0.05):
+            ChannelService.change_stream_url(CHANNEL_ID, NEW_URL, "test-agent")
+
+        proxy.initialize_channel.assert_called_once_with(NEW_URL, CHANNEL_ID, "test-agent")
+
+
 class NonOwnerPathTests(TestCase):
     def _run(self, owner_outcome):
         redis = FakeRedis()
         proxy = make_proxy_server(redis, owner=False)
-        status_key = RedisKeys.switch_status(CHANNEL_ID)
-
         if owner_outcome is not None:
             original_publish = redis.publish
 
             def publish_and_confirm(channel, message):
                 original_publish(channel, message)
-                redis.store[status_key] = owner_outcome
+                switch_id = json.loads(message)["switch_id"]
+                redis.store[RedisKeys.switch_status(CHANNEL_ID, switch_id)] = owner_outcome
 
             redis.publish = publish_and_confirm
 
@@ -152,6 +170,7 @@ class NonOwnerPathTests(TestCase):
         self.assertEqual(payload["m3u_profile_id"], 7)
         self.assertEqual(payload["stream_name"], "Alt Feed")
         self.assertEqual(payload["url"], NEW_URL)
+        self.assertTrue(payload["switch_id"])
 
     def test_switch_confirmed_by_owner_reports_success(self):
         result, _ = self._run(owner_outcome="switched")
@@ -166,6 +185,21 @@ class NonOwnerPathTests(TestCase):
         self.assertFalse(result["success"])
         self.assertIn("failed", result["message"].lower())
 
+    def test_switch_refused_by_owner_reports_no_capacity(self):
+        result, _ = self._run(owner_outcome="refused")
+
+        self.assertEqual(result["status"], "error")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["message"], cs_module.NO_CAPACITY_ERROR)
+
+    def test_switch_busy_by_owner_reports_in_progress(self):
+        result, _ = self._run(owner_outcome="busy")
+
+        self.assertEqual(result["status"], "error")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["message"], cs_module.SWITCH_IN_PROGRESS_ERROR)
+        self.assertEqual(result["http_status"], 409)
+
     def test_no_confirmation_times_out_and_reports_failure(self):
         result, _ = self._run(owner_outcome=None)
 
@@ -173,20 +207,10 @@ class NonOwnerPathTests(TestCase):
         self.assertIs(result["confirmed"], False)
         self.assertIn("not confirmed", result["message"])
 
-    def test_stale_status_key_is_cleared_before_publishing(self):
+    def test_another_requests_status_does_not_confirm_this_one(self):
         redis = FakeRedis()
         proxy = make_proxy_server(redis, owner=False)
-        status_key = RedisKeys.switch_status(CHANNEL_ID)
-        redis.store[status_key] = "switched"
-
-        deleted_before_publish = []
-        original_publish = redis.publish
-
-        def tracking_publish(channel, message):
-            deleted_before_publish.append(status_key not in redis.store)
-            original_publish(channel, message)
-
-        redis.publish = tracking_publish
+        redis.store[RedisKeys.switch_status(CHANNEL_ID, "another-request")] = "switched"
 
         with patch.object(cs_module.ProxyServer, "get_instance", return_value=proxy), \
              patch.object(cs_module, "STREAM_SWITCH_CONFIRM_TIMEOUT", 0.2), \
@@ -195,5 +219,5 @@ class NonOwnerPathTests(TestCase):
                 CHANNEL_ID, NEW_URL, "test-agent", target_stream_id=144065,
             )
 
-        self.assertEqual(deleted_before_publish, [True])
         self.assertFalse(result["success"])
+        self.assertIs(result["confirmed"], False)

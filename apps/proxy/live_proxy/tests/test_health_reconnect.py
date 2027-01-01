@@ -13,6 +13,7 @@ mean anything:
    ``max_retries`` / the retry window, so a URL that keeps dying eventually
    fails over instead of reconnecting forever.
 """
+import threading
 import time
 from unittest.mock import patch
 
@@ -31,11 +32,15 @@ def _make_manager(**overrides):
     sm.channel_id = "test-channel"
     sm.channel_name = "Test Channel"
     sm.url = "http://example.com/stream.ts"
+    sm._switch_lock = threading.RLock()
     sm.running = True
     sm.connected = True
+    sm.stopping = False
     sm.stop_requested = False
     sm.needs_reconnect = False
     sm.needs_stream_switch = False
+    sm.buffering = False
+    sm.buffering_start_time = None
     sm.url_switching = False
     sm.url_switch_start_time = 0
     sm.url_switch_timeout = 10
@@ -52,7 +57,6 @@ def _make_manager(**overrides):
     sm._had_successful_connection = True
     sm.last_data_time = 0.0
     sm._buffer_check_timers = []
-    sm.transcode_process_active = False
     sm.buffer = _Buffer()
     for key, value in overrides.items():
         setattr(sm, key, value)
@@ -123,7 +127,6 @@ class HealthReconnectRetryLoopTests(TestCase):
 
         with patch.object(StreamManager, "_monitor_health"), \
                 patch.object(StreamManager, "_ensure_owner_or_stop", return_value=True), \
-                patch.object(StreamManager, "_close_all_connections"), \
                 patch.object(StreamManager, "_try_next_stream", return_value=False) as try_next, \
                 patch("apps.proxy.live_proxy.input.manager.close_old_connections"), \
                 patch.object(sm, "_establish_http_connection", side_effect=fake_establish), \
@@ -133,8 +136,9 @@ class HealthReconnectRetryLoopTests(TestCase):
             sm.run()
 
         # Flag cleared, old connection torn down, same URL reopened, one failure counted.
+        # The last close is run() releasing the connection on its way out.
         self.assertEqual(
-            events, ["establish", "process", "close", "establish", "process"]
+            events, ["establish", "process", "close", "establish", "process", "close"]
         )
         self.assertEqual(sm.retry_count, 1)
         self.assertFalse(sm.needs_reconnect)
@@ -164,7 +168,6 @@ class HealthReconnectRetryLoopTests(TestCase):
 
         with patch.object(StreamManager, "_monitor_health"), \
                 patch.object(StreamManager, "_ensure_owner_or_stop", return_value=True), \
-                patch.object(StreamManager, "_close_all_connections"), \
                 patch.object(StreamManager, "_try_next_stream", side_effect=fake_try_next), \
                 patch("apps.proxy.live_proxy.input.manager.close_old_connections"), \
                 patch.object(sm, "_establish_http_connection", side_effect=fake_establish), \
@@ -174,8 +177,9 @@ class HealthReconnectRetryLoopTests(TestCase):
                 patch("apps.proxy.live_proxy.input.manager.log_system_event"):
             sm.run()
 
-        # Three health reconnects (close + re-establish each time), then URL failed.
-        self.assertEqual(events.count("close"), 3)
+        # Three health reconnects (close + re-establish each time), then URL
+        # failed. run() closes once more on its way out.
+        self.assertEqual(events.count("close"), 4)
         self.assertEqual(events.count("establish"), 3)
         self.assertEqual(sm.retry_count, 3)
         self.assertIn("try_next:max_retries_exceeded", events)
@@ -201,7 +205,6 @@ class HealthReconnectRetryLoopTests(TestCase):
 
         with patch.object(StreamManager, "_monitor_health"), \
                 patch.object(StreamManager, "_ensure_owner_or_stop", return_value=True), \
-                patch.object(StreamManager, "_close_all_connections"), \
                 patch.object(StreamManager, "_try_next_stream", side_effect=fake_try_next), \
                 patch("apps.proxy.live_proxy.input.manager.close_old_connections"), \
                 patch.object(sm, "_establish_http_connection", side_effect=fake_establish), \
@@ -296,7 +299,6 @@ class StartupNoDataSwitchTests(TestCase):
 
         with patch.object(StreamManager, "_monitor_health"), \
                 patch.object(StreamManager, "_ensure_owner_or_stop", return_value=True), \
-                patch.object(StreamManager, "_close_all_connections"), \
                 patch.object(StreamManager, "_try_next_stream", return_value=False), \
                 patch("apps.proxy.live_proxy.input.manager.close_old_connections"), \
                 patch.object(sm, "_establish_http_connection", side_effect=fake_establish), \
@@ -336,7 +338,7 @@ class StartupNoDataSwitchTests(TestCase):
         sm._bitrate_warmup_samples = 0
         sm.buffering_timeout_error_stream_id = StreamManager._NO_BUFFERING_TIMEOUT_ERROR
 
-        with patch.object(sm, "_close_connection"), \
+        with patch.object(sm, "_close_socket"), \
                 patch("apps.proxy.live_proxy.input.manager.log_system_event"):
             self.assertTrue(sm.update_url("http://example.com/other.ts"))
 

@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 # If you have an M3UAccount model in apps.m3u, you can still import it:
 from apps.m3u.models import M3UAccount
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.m3u.connection_pool import (
     pool_has_capacity_for_profile,
     release_profile_slot,
@@ -275,28 +276,19 @@ class Stream(models.Model):
 
         return stream_profile
 
-    @staticmethod
-    def preview_profile_key(stream_id) -> str:
-        """Redis key for a default (stream_hash) preview's M3U profile slot.
-
-        Kept separate from ``stream_profile:{id}`` (channel assignments) so a
-        preview never adopts or frees a live channel's provider reservation.
-        """
-        return f"stream_profile:{stream_id}:preview"
-
     def get_stream(self, requester=None, preferred_profile_id=None):
         """
         Finds an available profile for this stream and reserves a connection slot.
 
         preferred_profile_id: when set (profile-scoped preview worker), only that
-        M3U account profile is considered, and Redis keys are scoped with
-        ``:p{id}`` so another profile on the same stream can run separately.
-        The live worker id itself uses ``{stream_hash}.p{id}`` (no colon) so it
-        does not break ``live:channel:{id}:…`` key parsers.
+        M3U account profile is considered, and the assignment is held in
+        ``M3URedisKeys.pinned_preview_profile`` so another profile on the same
+        stream can run separately. The live worker id itself uses
+        ``{stream_hash}.p{id}`` (no colon) so it does not break
+        ``live:channel:{id}:…`` key parsers.
 
         Default previews (no preferred_profile_id) use
-        ``stream_profile:{id}:preview`` and never touch channel assignment keys
-        (``stream_profile:{id}`` / ``channel_stream:{id}``).
+        ``M3URedisKeys.preview_profile`` and never touch channel assignment keys.
 
         Returns:
             Tuple[Optional[int], Optional[int], Optional[str], bool]:
@@ -310,7 +302,9 @@ class Stream(models.Model):
             except (TypeError, ValueError):
                 return None, None, "Invalid M3U profile id", False
 
-            scoped_key = f"stream_profile:{self.id}:p{preferred_profile_id}"
+            scoped_key = M3URedisKeys.pinned_preview_profile(
+                self.id, preferred_profile_id
+            )
             if redis_client.get(scoped_key):
                 if self._scoped_preview_assignment_is_reusable(
                     redis_client, preferred_profile_id
@@ -364,7 +358,7 @@ class Stream(models.Model):
                 False,
             )
 
-        preview_key = self.preview_profile_key(self.id)
+        preview_key = M3URedisKeys.preview_profile(self.id)
         existing_profile_id = redis_client.get(preview_key)
         if existing_profile_id:
             existing_profile_id = int(existing_profile_id)
@@ -408,8 +402,7 @@ class Stream(models.Model):
             )
 
             if reserved:
-                # Preview-owned key only. Never write channel_stream or the bare
-                # stream_profile key used by live channel assignments.
+                # Preview-owned key only. Never write a channel assignment key.
                 redis_client.set(preview_key, profile.id)
                 return self.id, profile.id, None, True
 
@@ -464,10 +457,9 @@ class Stream(models.Model):
         """
         Called when a stream is finished to release the lock.
 
-        m3u_profile_id: when set, release the profile-scoped preview assignment
-        (``stream_profile:{id}:p{profile_id}``). Otherwise release the default
-        preview assignment (``stream_profile:{id}:preview``). Never deletes a
-        channel's bare ``stream_profile:{id}`` key.
+        m3u_profile_id: when set, release the profile-scoped preview assignment.
+        Otherwise release the default preview assignment. Never deletes a
+        channel's assignment keys.
 
         Returns:
             bool: True if stream was successfully released, False if
@@ -481,7 +473,7 @@ class Stream(models.Model):
                 m3u_profile_id = int(m3u_profile_id)
             except (TypeError, ValueError):
                 return False
-            scoped_key = f"stream_profile:{stream_id}:p{m3u_profile_id}"
+            scoped_key = M3URedisKeys.pinned_preview_profile(stream_id, m3u_profile_id)
             worker_id = (
                 f"{self.stream_hash}.p{m3u_profile_id}" if self.stream_hash else None
             )
@@ -501,7 +493,7 @@ class Stream(models.Model):
                 log_label=f"Stream {stream_id}",
             )
 
-        preview_key = self.preview_profile_key(stream_id)
+        preview_key = M3URedisKeys.preview_profile(stream_id)
         metadata_key, meta_profile_id = self._peek_preview_metadata_profile(
             redis_client, self.stream_hash
         )
@@ -893,9 +885,9 @@ class Channel(models.Model):
             ChannelState.CONNECTING,
         )
 
-    def _stream_assignment_is_reusable(self, redis_client, stream_id: int) -> bool:
+    def _stream_assignment_is_reusable(self, redis_client) -> bool:
         """
-        Return True when an existing channel_stream assignment should be reused.
+        Return True when an existing stream assignment should be reused.
 
         Reuse when the proxy is active, or when metadata is not written yet
         (between get_stream() reserving slots and initialize_channel() starting).
@@ -906,7 +898,7 @@ class Channel(models.Model):
 
         metadata_key = RedisKeys.channel_metadata(str(self.uuid))
         if not redis_client.exists(metadata_key):
-            return redis_client.get(f"stream_profile:{stream_id}") is not None
+            return redis_client.get(M3URedisKeys.channel_profile(self.id)) is not None
 
         return False
 
@@ -923,7 +915,7 @@ class Channel(models.Model):
 
         profile_id = None
         profile_id_bytes = redis_getdel(
-            redis_client, f"stream_profile:{stream_id}"
+            redis_client, M3URedisKeys.channel_profile(self.id)
         )
         if profile_id_bytes:
             try:
@@ -946,12 +938,12 @@ class Channel(models.Model):
                     meta_profile_id,
                 )
 
-        redis_getdel(redis_client, f"channel_stream:{self.id}")
+        redis_getdel(redis_client, M3URedisKeys.channel_stream(self.id))
 
         if profile_id is None:
             logger.warning(
                 "Channel %s: releasing stale stream %s assignment without profile "
-                "info - profile_connections may leak",
+                "info - profile connection count may leak",
                 self.uuid,
                 stream_id,
             )
@@ -998,9 +990,9 @@ class Channel(models.Model):
                 return None, None, "No compatible active profile found for any assigned stream", False
 
         # Reuse assignment only when this channel is still active in the proxy.
-        # Stale channel_stream keys after stop/disconnect skip INCR and break pool
+        # Stale assignment keys after stop/disconnect skip INCR and break pool
         # accounting, which lets a second stream reach the provider and fail validation.
-        stream_id_bytes = redis_client.get(f"channel_stream:{self.id}")
+        stream_id_bytes = redis_client.get(M3URedisKeys.channel_stream(self.id))
         if stream_id_bytes:
             try:
                 stream_id = int(stream_id_bytes)
@@ -1011,8 +1003,10 @@ class Channel(models.Model):
                 stream_id = None
 
             if stream_id is not None:
-                if self._stream_assignment_is_reusable(redis_client, stream_id):
-                    profile_id_bytes = redis_client.get(f"stream_profile:{stream_id}")
+                if self._stream_assignment_is_reusable(redis_client):
+                    profile_id_bytes = redis_client.get(
+                        M3URedisKeys.channel_profile(self.id)
+                    )
                     if profile_id_bytes:
                         try:
                             profile_id = int(profile_id_bytes)
@@ -1070,8 +1064,8 @@ class Channel(models.Model):
 
                 if reserved:
                     # Slot reserved — assign stream to this channel
-                    redis_client.set(f"channel_stream:{self.id}", stream.id)
-                    redis_client.set(f"stream_profile:{stream.id}", profile.id)
+                    redis_client.set(M3URedisKeys.channel_stream(self.id), stream.id)
+                    redis_client.set(M3URedisKeys.channel_profile(self.id), profile.id)
                     logger.info(
                         f"Channel {self.uuid}: assigned stream {stream.id} "
                         f"profile {profile.id} ({profile.name})"
@@ -1132,11 +1126,11 @@ class Channel(models.Model):
         redis_client = RedisClient.get_client()
         metadata_key = RedisKeys.channel_metadata(str(self.uuid))
 
-        stream_id = redis_getdel(redis_client, f"channel_stream:{self.id}")
+        stream_id = redis_getdel(redis_client, M3URedisKeys.channel_stream(self.id))
         if not stream_id:
             # Primary key missing: try metadata hash fallback.
-            # The proxy may have already cleaned up channel_stream/stream_profile
-            # keys, but the metadata hash can still have the stream_id and profile.
+            # The proxy may have already cleaned up the assignment keys, but the
+            # metadata hash can still have the stream_id and profile.
             meta_stream_id = redis_client.hget(
                 metadata_key, ChannelMetadataField.STREAM_ID
             )
@@ -1152,8 +1146,8 @@ class Channel(models.Model):
                     f"profile_id={profile_id} from metadata fallback"
                 )
                 # Clean up any remaining keys
-                redis_client.delete(f"channel_stream:{self.id}")
-                redis_client.delete(f"stream_profile:{stream_id}")
+                redis_client.delete(M3URedisKeys.channel_stream(self.id))
+                redis_client.delete(M3URedisKeys.channel_profile(self.id))
                 return claim_and_release_profile_slot(
                     redis_client,
                     metadata_key,
@@ -1171,25 +1165,26 @@ class Channel(models.Model):
         stream_id = int(stream_id)
         logger.debug(
             f"Channel {self.uuid}: found stream_id={stream_id} for "
-            f"channel_stream:{self.id}"
+            f"{M3URedisKeys.channel_stream(self.id)}"
         )
 
         meta_profile_id = redis_client.hget(
             metadata_key, ChannelMetadataField.M3U_PROFILE
         )
-        profile_id = redis_getdel(redis_client, f"stream_profile:{stream_id}")
+        profile_key = M3URedisKeys.channel_profile(self.id)
+        profile_id = redis_getdel(redis_client, profile_key)
         if profile_id:
             profile_id = int(profile_id)
         elif meta_profile_id:
             profile_id = int(meta_profile_id)
             logger.debug(
                 f"Channel {self.uuid}: recovered profile_id={profile_id} "
-                f"from metadata fallback (stream_profile:{stream_id} was missing)"
+                f"from metadata fallback ({profile_key} was missing)"
             )
         else:
             logger.warning(
                 f"Channel {self.uuid}: no profile found for "
-                f"stream_profile:{stream_id} or in metadata fallback"
+                f"{profile_key} or in metadata fallback"
             )
             return False
         logger.debug(
@@ -1205,74 +1200,64 @@ class Channel(models.Model):
             log_label=f"Channel {self.uuid}",
         )
 
-    def update_stream_profile(self, new_profile_id):
+    def update_stream_profile(self, new_profile_id, *, stream_id=None):
         """
-        Updates the profile for the current stream and adjusts connection counts.
+        Move the channel's connection slot to another M3U profile.
 
         Args:
-            new_profile_id: The ID of the new stream profile to use
+            new_profile_id: The ID of the M3U account profile to move to
+            stream_id: The stream the channel is switching to, recorded so the
+                assignment keeps naming the stream that is playing
 
         Returns:
-            bool: True if successful, False otherwise
+            bool: False when the slot could not be moved, most often because the
+            new profile or its shared login is full. Nothing changes then, and
+            the caller must stay on the current stream. True otherwise,
+            including when the channel holds no slot to move.
         """
         redis_client = RedisClient.get_client()
+        assignment_key = M3URedisKeys.channel_profile(self.id)
 
-        # Get current stream ID
-        stream_id_bytes = redis_client.get(f"channel_stream:{self.id}")
-        if not stream_id_bytes:
-            logger.debug("No active stream found for channel")
-            return False
-
-        stream_id = int(stream_id_bytes)
-
-        # Get current profile ID
-        current_profile_id_bytes = redis_client.get(f"stream_profile:{stream_id}")
+        current_profile_id_bytes = redis_client.get(assignment_key)
         if not current_profile_id_bytes:
-            logger.debug("No profile found for current stream")
-            return False
+            # A running channel should always hold one. Reserving here could
+            # leak a slot if a stop has just released it, so only report it.
+            logger.warning("Channel %s holds no M3U profile slot to move", self.uuid)
+            return True
 
         current_profile_id = int(current_profile_id_bytes)
 
-        # Don't do anything if the profile is already set to the requested one
-        if current_profile_id == new_profile_id:
-            return True
+        if current_profile_id != new_profile_id:
+            from apps.m3u.connection_pool import move_profile_slot
+            from apps.m3u.models import M3UAccountProfile
 
-        from apps.m3u.connection_pool import (
-            move_credential_slot_on_profile_switch,
-            profile_connections_key,
-        )
-        from apps.m3u.models import M3UAccountProfile
+            new_profile = M3UAccountProfile.objects.select_related(
+                "m3u_account__server_group"
+            ).get(id=new_profile_id)
 
-        old_profile = M3UAccountProfile.objects.select_related(
-            "m3u_account__server_group"
-        ).get(id=current_profile_id)
-        new_profile = M3UAccountProfile.objects.select_related(
-            "m3u_account__server_group"
-        ).get(id=new_profile_id)
+            if not move_profile_slot(
+                current_profile_id,
+                new_profile,
+                redis_client,
+                assignment_key=assignment_key,
+            ):
+                logger.warning(
+                    "Channel %s: no free connection on profile %s, staying on profile %s",
+                    self.uuid,
+                    new_profile_id,
+                    current_profile_id,
+                )
+                return False
 
-        if not move_credential_slot_on_profile_switch(
-            old_profile, new_profile, redis_client
-        ):
-            logger.warning(
-                "Shared login pool full for profile %s during stream profile switch",
-                new_profile_id,
+            logger.info(
+                f"Channel {self.uuid}: moved M3U profile slot from "
+                f"{current_profile_id} to {new_profile_id}"
             )
-            return False
 
-        # Profile counters always move on switch; credential totals move only when login changes.
-        old_profile_connections_key = profile_connections_key(current_profile_id)
-        new_profile_connections_key = profile_connections_key(new_profile_id)
-        old_count = int(redis_client.get(old_profile_connections_key) or 0)
-
-        pipe = redis_client.pipeline()
-        if old_count > 0:
-            pipe.decr(old_profile_connections_key)
-        pipe.set(f"stream_profile:{stream_id}", new_profile_id)
-        pipe.incr(new_profile_connections_key)
-        pipe.execute()
-        logger.info(
-            f"Updated stream {stream_id} profile from {current_profile_id} to {new_profile_id}"
-        )
+        if stream_id:
+            # xx replaces only an assignment that still exists, so a release
+            # that has already run is not undone.
+            redis_client.set(M3URedisKeys.channel_stream(self.id), stream_id, xx=True)
         return True
 
 

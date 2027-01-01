@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.m3u.models import M3UAccount, M3UAccountProfile
 from apps.proxy.vod_proxy.views import _get_m3u_profile
 
@@ -57,7 +58,7 @@ class GetM3uProfileRestrictionTests(TestCase):
         # Requested (allowed) profile is full; default profile has capacity but
         # is not in the allowlist, so it must never be selected.
         values = {
-            f"profile_connections:{self.allowed_profile.id}": "1",
+            M3URedisKeys.profile_connections(self.allowed_profile.id): "1",
         }
         with self._patch_redis(values):
             result = _get_m3u_profile(
@@ -71,7 +72,7 @@ class GetM3uProfileRestrictionTests(TestCase):
         # Requested profile is full, but a second allowed profile on the same
         # account has capacity: that one should be used, not the disallowed default.
         values = {
-            f"profile_connections:{self.allowed_profile.id}": "1",
+            M3URedisKeys.profile_connections(self.allowed_profile.id): "1",
         }
         with self._patch_redis(values):
             result = _get_m3u_profile(
@@ -89,8 +90,8 @@ class GetM3uProfileRestrictionTests(TestCase):
         # Both allowed profiles are full; the account's default profile has
         # capacity but is not allowed, so selection must fail closed.
         values = {
-            f"profile_connections:{self.allowed_profile.id}": "1",
-            f"profile_connections:{self.disallowed_profile.id}": "1",
+            M3URedisKeys.profile_connections(self.allowed_profile.id): "1",
+            M3URedisKeys.profile_connections(self.disallowed_profile.id): "1",
         }
         with self._patch_redis(values):
             result = _get_m3u_profile(

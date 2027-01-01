@@ -8,16 +8,49 @@ from django.db import close_old_connections
 from django.shortcuts import get_object_or_404
 from apps.channels.models import Channel, Stream
 from apps.m3u.models import M3UAccount, M3UAccountProfile
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.m3u.connection_pool import (
-    get_profile_connection_count,
     pool_has_capacity_for_profile,
     profile_available_for_channel_switch,
+    recorded_credential_key,
 )
 from .utils import detect_stream_type, expand_random_user_agent, get_logger
 from core.utils import ACCEPT_HLS, ACCEPT_MPEGTS, is_uuid
 import requests
 
 logger = get_logger()
+
+NO_CAPACITY_ERROR = "No profiles available with connection capacity"
+SWITCH_IN_PROGRESS_ERROR = "A stream switch is already in progress"
+
+
+def _channel_slot(channel, redis_client):
+    """The M3U profile the channel is counted on and the shared login key it holds.
+
+    Read once per selection and passed to each candidate check. Both are None
+    when the channel holds no slot.
+    """
+    if not redis_client:
+        return None, None
+    profile_id = redis_client.get(M3URedisKeys.channel_profile(channel.id))
+    if not profile_id:
+        return None, None
+    profile_id = int(profile_id)
+    return profile_id, recorded_credential_key(profile_id, redis_client)
+
+
+def _first_available_profile(profiles, redis_client, channel_slot):
+    """The first profile with room, trying the channel's own profile first."""
+    current_profile_id, held_key = channel_slot
+    for profile in sorted(profiles, key=lambda p: p.id != current_profile_id):
+        if not redis_client or profile_available_for_channel_switch(
+            profile,
+            redis_client,
+            current_profile_id=current_profile_id,
+            held_key=held_key,
+        ):
+            return profile
+    return None
 
 
 def _resolve_live_stream_url(stream, m3u_account, m3u_profile):
@@ -163,7 +196,7 @@ def pick_stream_m3u_profile_id(stream, allowed_m3u_profiles=None):
     for profile in candidates:
         # Joining a preview that already holds this profile does not take
         # another slot, even when the profile is otherwise at capacity.
-        scoped_key = f"stream_profile:{stream.id}:p{profile.id}"
+        scoped_key = M3URedisKeys.pinned_preview_profile(stream.id, profile.id)
         if redis_client.get(scoped_key) and stream._scoped_preview_assignment_is_reusable(
             redis_client, profile.id
         ):
@@ -415,6 +448,8 @@ def get_stream_info_for_switch(
     channel_id: str,
     target_stream_id: Optional[int] = None,
     target_profile_id: Optional[int] = None,
+    *,
+    channel: Optional[Channel] = None,
 ) -> dict:
     """
     Get stream information for a channel switch, optionally to a specific stream ID.
@@ -422,16 +457,17 @@ def get_stream_info_for_switch(
     Args:
         channel_id: The UUID of the channel
         target_stream_id: Optional specific stream ID to switch to
+        channel: The Channel for channel_id, when the caller already loaded it
 
     Returns:
         dict: Stream information including URL, user agent and transcode flag
     """
     slot_reserved = False
-    channel = None
     try:
         from core.utils import RedisClient
 
-        channel = get_object_or_404(Channel, uuid=channel_id)
+        if channel is None:
+            channel = get_object_or_404(Channel, uuid=channel_id)
         redis_client = RedisClient.get_client()
 
         # Use the target stream if specified, otherwise use current stream
@@ -461,50 +497,36 @@ def get_stream_info_for_switch(
                     return {'error': 'Requested M3U profile is unavailable'}
                 m3u_profile_id = selected_profile.id
             else:
-                m3u_profiles = m3u_account.profiles.filter(is_active=True)
+                m3u_profiles = m3u_account.profiles.select_related(
+                    "m3u_account__user_agent",
+                    "m3u_account__server_group",
+                ).filter(is_active=True)
                 default_profile = next((obj for obj in m3u_profiles if obj.is_default), None)
 
                 if not default_profile:
                     return {'error': 'M3U account has no default profile'}
 
                 profiles = [default_profile] + [obj for obj in m3u_profiles if not obj.is_default]
-                selected_profile = None
-                for profile in profiles:
-                    if redis_client:
-                        channel_using_profile = False
-                        existing_stream_id = redis_client.get(f"channel_stream:{channel.id}")
-                        if existing_stream_id:
-                            existing_profile_id = redis_client.get(
-                                f"stream_profile:{existing_stream_id}"
-                            )
-                            if existing_profile_id and int(existing_profile_id) == profile.id:
-                                channel_using_profile = True
-
-                        if profile_available_for_channel_switch(
-                            profile,
-                            redis_client,
-                            channel_already_on_profile=channel_using_profile,
-                        ):
-                            selected_profile = profile
-                            break
-                    else:
-                        selected_profile = profile
-                        break
+                selected_profile = _first_available_profile(
+                    profiles, redis_client, _channel_slot(channel, redis_client)
+                )
 
                 if not selected_profile:
-                    return {'error': 'No profiles available with connection capacity'}
+                    return {'error': NO_CAPACITY_ERROR}
 
                 m3u_profile_id = selected_profile.id
+
+            m3u_profile = selected_profile
         else:
             stream_id, m3u_profile_id, error_reason, slot_reserved = channel.get_stream()
             if stream_id is None or m3u_profile_id is None:
                 return {'error': error_reason or 'No stream assigned to channel'}
 
-        stream = get_object_or_404(Stream, pk=stream_id)
-        m3u_profile = get_object_or_404(
-            M3UAccountProfile.objects.select_related("m3u_account__user_agent"),
-            pk=m3u_profile_id,
-        )
+            stream = get_object_or_404(Stream, pk=stream_id)
+            m3u_profile = get_object_or_404(
+                M3UAccountProfile.objects.select_related("m3u_account__user_agent"),
+                pk=m3u_profile_id,
+            )
 
         m3u_account = m3u_profile.m3u_account
         user_agent = m3u_account.get_user_agent_string()
@@ -573,6 +595,9 @@ def get_alternate_streams(
     current_stream_id: Optional[int] = None,
     allowed_m3u_profiles=None,
     current_stream_info: Optional[dict] = None,
+    *,
+    owns_channel_slot: bool = True,
+    channel: Optional[Channel] = None,
 ) -> List[dict]:
     """
     Get alternative streams for a channel when the current stream fails.
@@ -583,6 +608,9 @@ def get_alternate_streams(
         current_stream_info: Optional dict that receives the excluded stream's
             stream_name and provider_name (its M3U account name), so callers can
             attribute failover events without another query
+        owns_channel_slot: False when the caller opens a connection of its own
+            while a running worker holds the channel's slot
+        channel: The Channel for channel_id, when the caller already loaded it
 
     Returns:
         List[dict]: List of stream information dictionaries with stream_id and profile_id
@@ -594,7 +622,8 @@ def get_alternate_streams(
     try:
         from core.utils import RedisClient
 
-        channel = Channel.objects.filter(uuid=channel_id).first()
+        if channel is None:
+            channel = Channel.objects.filter(uuid=channel_id).first()
         if channel is None:
             logger.debug("Channel %s not found for alternate streams", channel_id)
             return []
@@ -603,8 +632,10 @@ def get_alternate_streams(
         logger.debug(f"Looking for alternate streams for channel {channel_id}, current stream ID: {current_stream_id}")
 
         # Get all assigned streams for this channel using the correct ordering
-        streams = channel.streams.select_related('m3u_account').order_by('channelstream__order')
-        ordered_stream_ids = list(streams.values_list('id', flat=True))
+        streams = list(
+            channel.streams.select_related('m3u_account').order_by('channelstream__order')
+        )
+        ordered_stream_ids = [stream.id for stream in streams]
         logger.debug(f"Channel {channel_id} has {len(ordered_stream_ids)} total assigned streams")
 
         if not ordered_stream_ids:
@@ -612,6 +643,11 @@ def get_alternate_streams(
             return []
 
         alternate_streams = []
+        channel_slot = (
+            _channel_slot(channel, redis_client) if owns_channel_slot else (None, None)
+        )
+        # Every stream of an account gets the same answer, so check each account once.
+        profile_by_account = {}
 
         # Process each stream in the user-defined order
         for stream in streams:
@@ -636,52 +672,23 @@ def get_alternate_streams(
                 if m3u_account.is_active == False:
                     logger.debug(f"M3U account {m3u_account.id} is inactive, skipping.")
                     continue
-                if allowed_m3u_profiles is not None:
-                    profiles = allowed_m3u_profiles.get(m3u_account.id, [])
-                else:
-                    m3u_profiles = m3u_account.profiles.filter(is_active=True)
-                    default_profile = next((obj for obj in m3u_profiles if obj.is_default), None)
-                    if not default_profile:
-                        logger.debug(f"M3U account {m3u_account.id} has no default profile")
-                        continue
-                    profiles = [default_profile] + [obj for obj in m3u_profiles if not obj.is_default]
-
-                selected_profile = None
-                for profile in profiles:
-                    if redis_client:
-                        channel_using_profile = False
-                        existing_stream_id = redis_client.get(f"channel_stream:{channel.id}")
-                        if existing_stream_id:
-                            existing_profile_id = redis_client.get(
-                                f"stream_profile:{existing_stream_id}"
-                            )
-                            if existing_profile_id and int(existing_profile_id) == profile.id:
-                                channel_using_profile = True
-                                logger.debug(
-                                    f"Channel {channel.id} already using profile {profile.id}"
-                                )
-
-                        if profile_available_for_channel_switch(
-                            profile,
-                            redis_client,
-                            channel_already_on_profile=channel_using_profile,
-                        ):
-                            current_connections = get_profile_connection_count(
-                                profile, redis_client
-                            )
-                            selected_profile = profile
-                            logger.debug(
-                                f"Found available profile {profile.id} for stream {stream.id}: "
-                                f"{current_connections}/{profile.max_streams} "
-                                f"(already using: {channel_using_profile})"
-                            )
-                            break
-                        logger.debug(
-                            f"Profile {profile.id} unavailable for alternate stream {stream.id}"
-                        )
+                if m3u_account.id not in profile_by_account:
+                    if allowed_m3u_profiles is not None:
+                        profiles = allowed_m3u_profiles.get(m3u_account.id, [])
                     else:
-                        selected_profile = profile
-                        break
+                        m3u_profiles = m3u_account.profiles.select_related(
+                            "m3u_account__server_group",
+                        ).filter(is_active=True)
+                        default_profile = next((obj for obj in m3u_profiles if obj.is_default), None)
+                        if not default_profile:
+                            logger.debug(f"M3U account {m3u_account.id} has no default profile")
+                            profiles = []
+                        else:
+                            profiles = [default_profile] + [obj for obj in m3u_profiles if not obj.is_default]
+                    profile_by_account[m3u_account.id] = _first_available_profile(
+                        profiles, redis_client, channel_slot
+                    )
+                selected_profile = profile_by_account[m3u_account.id]
 
                 if selected_profile:
                     alternate_streams.append({
@@ -875,8 +882,9 @@ def get_connections_left(m3u_profile_id: int) -> int:
             return max(0, m3u_profile.max_streams - 1)  # Conservative estimate
 
         # Check current connections for this specific profile
-        profile_connections_key = f"profile_connections:{m3u_profile_id}"
-        current_connections = int(redis_client.get(profile_connections_key) or 0)
+        current_connections = int(
+            redis_client.get(M3URedisKeys.profile_connections(m3u_profile_id)) or 0
+        )
 
         # Calculate available connections
         connections_left = max(0, m3u_profile.max_streams - current_connections)

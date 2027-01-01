@@ -1,12 +1,14 @@
 """Stream connection management for TS proxy"""
 
+import functools
+import os
+import select
 import threading
 import time
-import socket
-import requests
 import subprocess
 import gevent
 import re
+from contextlib import contextmanager
 from django.db import connection, close_old_connections
 from apps.proxy.config import TSConfig as Config
 from apps.proxy.ts_psi import find_ts_sync
@@ -29,6 +31,7 @@ from ..constants import ChannelState, StreamType, ChannelMetadataField
 from ..config_helper import ConfigHelper
 from ..url_utils import get_alternate_streams, get_stream_info_for_switch, get_stream_object
 from ..utils import expand_random_user_agent, resolve_channel_display_name
+from core.utils import is_uuid
 
 logger = get_logger()
 
@@ -36,6 +39,15 @@ logger = get_logger()
 def _present(**fields):
     """Drop unset fields so system events do not persist (or display) null values."""
     return {key: value for key, value in fields.items() if value is not None}
+
+
+def _holds_switch_lock(method):
+    """Run a StreamManager method while no other switch on the channel is running."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._switch_lock:
+            return method(self, *args, **kwargs)
+    return wrapper
 
 
 class StreamManager:
@@ -77,11 +89,17 @@ class StreamManager:
         self._retry_window_seconds = ConfigHelper.retry_window_seconds()
         self._last_failure_time = None
         self._stable_connection_threshold = ConfigHelper.stable_connection_threshold()
-        self.current_response = None
-        self.current_session = None
         self.url_switching = False
         self.url_switch_start_time = 0
         self.url_switch_timeout = ConfigHelper.url_switch_timeout()
+        self.switch_refused = False
+        # One switch at a time, so the counted profile and the playing URL
+        # always come from the same switch.
+        self._switch_lock = threading.RLock()
+        # Guards taking and attaching the upstream connection. The stream
+        # thread, a stop, and a switch all do both.
+        self._close_lock = threading.Lock()
+        self._close_in_progress = False
         self.buffering = False
         self.buffering_timeout = ConfigHelper.buffering_timeout()
         self.buffering_speed = ConfigHelper.buffering_speed()
@@ -112,7 +130,7 @@ class StreamManager:
                 buffer.enable_media_index(True)
                 buffer.on_packets_received = self._on_packets_received
 
-        # Sockets used for transcode jobs
+        # Read end of the pipe the upstream source writes into
         self.socket = None
         self.transcode = transcode
         self.transcode_process = None
@@ -180,8 +198,6 @@ class StreamManager:
 
         logger.info(f"Initialized stream manager for channel {buffer.channel_id}")
 
-        self.transcode_process_active = False
-
         # Track stream command for efficient log parser routing
         self.stream_command = None
         self.parser_type = None  # Will be set when transcode process starts
@@ -217,30 +233,6 @@ class StreamManager:
         self._last_bitrate_db_save_time = 0
         self._bitrate_db_save_interval = 30  # seconds between DB writes
         self._bitrate_warmup_samples = 10   # discard first N samples while EMA stabilizes (~5s)
-
-    def _create_session(self):
-        """Create and configure requests session with optimal settings"""
-        session = requests.Session()
-
-        # Configure session headers
-        session.headers.update({
-            'User-Agent': self.user_agent,
-            'Connection': 'keep-alive'
-        })
-
-        # Set up connection pooling for better performance
-        adapter = requests.adapters.HTTPAdapter(
-            pool_connections=1,     # Single connection for this stream
-            pool_maxsize=1,         # Max size of connection pool
-            max_retries=3,          # Auto-retry for failed requests
-            pool_block=False        # Don't block when pool is full
-        )
-
-        # Apply adapter to both HTTP and HTTPS
-        session.mount('http://', adapter)
-        session.mount('https://', adapter)
-
-        return session
 
     def _record_connection_failure(self):
         """Record a failure; reset the counter if the last one was long ago."""
@@ -341,35 +333,18 @@ class StreamManager:
         return self._try_next_stream(reason=reason)
 
     def _wait_for_existing_processes_to_close(self, timeout=5.0):
-        """Wait for existing processes/connections to fully close before establishing new ones"""
-        start_time = time.time()
+        """Wait for a close another caller started, which may still be killing FFmpeg.
 
-        while time.time() - start_time < timeout:
-            # Check if transcode process is still running
-            if self.transcode_process and self.transcode_process.poll() is None:
-                logger.debug(f"Waiting for existing transcode process to terminate for channel {self.channel_id}")
-                gevent.sleep(0.1)
-                continue
-
-            # Check if HTTP connections are still active
-            if self.current_response or self.current_session:
-                logger.debug(f"Waiting for existing HTTP connections to close for channel {self.channel_id}")
-                gevent.sleep(0.1)
-                continue
-
-            # Check if socket is still active
-            if self.socket:
-                logger.debug(f"Waiting for existing socket to close for channel {self.channel_id}")
-                gevent.sleep(0.1)
-                continue
-
-            # All processes/connections are closed
-            logger.debug(f"All existing processes closed for channel {self.channel_id}")
-            return True
-
-        # Timeout reached
-        logger.warning(f"Timeout waiting for existing processes to close for channel {self.channel_id} after {timeout}s")
-        return False
+        _close_socket detaches the connection before it waits, so this flag is
+        the only sign that one is still running. Returns False on timeout.
+        """
+        deadline = time.time() + timeout
+        while self._close_in_progress:
+            if time.time() >= deadline:
+                logger.warning(f"Timeout waiting for existing processes to close for channel {self.channel_id} after {timeout}s")
+                return False
+            gevent.sleep(0.1)
+        return True
 
     def _invalidate_ownership_cache(self):
         self._ownership_cache_valid_until = 0.0
@@ -786,22 +761,14 @@ class StreamManager:
             self.connected = False
 
             # Explicitly cancel all timers
-            for timer in list(self._buffer_check_timers):
-                try:
-                    if timer and timer.is_alive():
-                        timer.cancel()
-                except Exception:
-                    pass
+            self._cancel_buffer_check_timers()
 
-            self._buffer_check_timers.clear()
-
-            # Make sure transcode process is terminated
-            if self.transcode_process_active:
-                logger.info(f"Ensuring transcode process is terminated in finally block for channel: {self.channel_id}")
+            # Close the upstream connection, including any FFmpeg process. A
+            # failure here must not skip the state update below.
+            try:
                 self._close_socket()
-
-            # Close all connections
-            self._close_all_connections()
+            except Exception as e:
+                logger.error(f"Error closing socket for channel {self.channel_id}: {e}")
 
             # Deliberate stops already coordinate cleanup through stop_channel;
             # do not recreate its stopping key or mark a clean shutdown as failed.
@@ -872,23 +839,14 @@ class StreamManager:
 
     def _establish_transcode_connection(self):
         """Establish a connection using transcoding"""
+        relay_sock = None
+        proc = None
+        published = False
         try:
             logger.debug(f"Building transcode command for channel {self.channel_id}")
 
-            # Check if we already have a running transcode process
-            if self.transcode_process and self.transcode_process.poll() is None:
-                logger.info(f"Existing transcode process found for channel {self.channel_id}, closing before establishing new connection")
-                self._close_socket()
-
-                # Wait for the process to fully terminate
-                if not self._wait_for_existing_processes_to_close():
-                    logger.error(f"Failed to close existing transcode process for channel {self.channel_id}")
-                    return False
-
-            # Also check for any lingering HTTP connections
-            if self.current_response or self.current_session:
-                logger.debug(f"Closing existing HTTP connections before establishing transcode connection for channel {self.channel_id}")
-                self._close_connection()
+            if not self._clear_previous_connection():
+                return False
 
             try:
                 channel = get_stream_object(self.channel_id)
@@ -960,7 +918,9 @@ class StreamManager:
             # cannot freeze the gevent hub if an fd is closed and reused mid-wait.
             _os.set_blocking(relay_read, False)
             _os.set_blocking(stderr_read, False)
-            self.socket = _os.fdopen(relay_read, 'rb', buffering=0)
+            # Keep the pipe and process local until spawn succeeds. Publishing
+            # them earlier lets a stop close the pipe and miss the new process.
+            relay_sock = _os.fdopen(relay_read, 'rb', buffering=0)
             _stderr_read_transferred = False
             try:
                 _t0 = _time.monotonic()
@@ -1049,7 +1009,7 @@ class StreamManager:
                     def terminate(self):
                         signal_process_tree(self.pid, _signal.SIGTERM)
 
-                self.transcode_process = _SpawnedProcess()
+                proc = _SpawnedProcess()
             except Exception:
                 if not _stderr_read_transferred:
                     _os.close(stderr_read)
@@ -1058,12 +1018,13 @@ class StreamManager:
                 _os.close(relay_write)
                 _os.close(stderr_write)
 
+            if not self._publish_connection(relay_sock, proc=proc):
+                return False
+            published = True
+
             # Reset probe state for this process, then start the stderr reader
             self._begin_probe()
             self._start_stderr_reader()
-
-            # Set flag that transcoding process is active
-            self.transcode_process_active = True
 
             # Every open, including a same-URL reconnect, gets its own startup clock.
             self._arm_startup_no_data_clock()
@@ -1080,6 +1041,9 @@ class StreamManager:
             logger.error(f"Error establishing transcode connection for channel: {self.channel_id}: {e}", exc_info=True)
             self._close_socket()
             return False
+        finally:
+            if not published:
+                self._kill_and_close(proc, relay_sock)
 
     def _start_stderr_reader(self):
         """Start a thread to read stderr from the transcode process"""
@@ -1777,7 +1741,7 @@ class StreamManager:
             self._evaluating_ingest = False
 
     def _reset_ingest_lag(self, publish=True):
-        """Forget ingest history after a stream switch, reconnect, or stop.
+        """Forget ingest history and end a buffering episode after a switch, reconnect, or stop.
 
         ``publish=False`` is for stop: it only drops local state. Channel
         teardown has already deleted the Redis metadata hash, so any write
@@ -1788,7 +1752,9 @@ class StreamManager:
         """
         tracker = self.ingest_lag
         if tracker is None:
-            # Feature off: no tracker, timers, or published speed to clear.
+            # Feature off: no tracker, timers, or published speed to clear, but
+            # FFmpeg speed may still have latched buffering.
+            self._end_buffering_episode(publish)
             return
         timer = self._ingest_timer
         if timer is not None:
@@ -1804,13 +1770,17 @@ class StreamManager:
         tracker.reset()
         if self.buffer is not None:
             self.buffer.clear_media_scores()
+        self._end_buffering_episode(publish)
+        if publish:
+            self._clear_published_ingest_stats()
+
+    def _end_buffering_episode(self, publish):
+        """Unlatch buffering so the next connection gets its own timeout."""
         if not publish:
             self.buffering = False
             self.buffering_start_time = None
-            return
-        if self.buffering:
+        elif self.buffering:
             self._update_buffering_state(False)
-        self._clear_published_ingest_stats()
 
     def _clear_published_ingest_stats(self):
         """Drop published ingest speed/budget so the card cannot show a prior timeline."""
@@ -1854,6 +1824,8 @@ class StreamManager:
                     if (
                         buffering_duration > self.buffering_timeout
                         and now >= getattr(self, "_buffering_failover_retry_at", 0)
+                        # A switch underway is already replacing this stream.
+                        and not self.url_switching
                     ):
                         if failover_async and self._buffering_failover_running:
                             # An attempt is already in flight. Do not log or
@@ -1882,18 +1854,14 @@ class StreamManager:
                                     previous_stream,
                                 )
                                 switched_after_buffering_timeout = True
-                            elif self._try_next_stream(
-                                reason="buffering_timeout",
-                                previous_stream_info=previous_stream,
-                            ):
-                                self._after_buffering_failover(
-                                    buffering_duration,
-                                    failed_stream_id,
-                                    previous_stream,
-                                )
-                                switched_after_buffering_timeout = True
                             else:
-                                self._buffering_timeout_no_stream(failed_stream_id)
+                                switched_after_buffering_timeout = (
+                                    self._attempt_buffering_failover(
+                                        buffering_duration,
+                                        failed_stream_id,
+                                        previous_stream,
+                                    )
+                                )
             else:
                 self.buffering = True
                 now = time.time()
@@ -2040,17 +2008,32 @@ class StreamManager:
                 logger.error(f"Could not log buffering timeout error event: {e}")
             self.buffering_timeout_error_stream_id = failed_stream_id
 
+    def _attempt_buffering_failover(self, buffering_duration, failed_stream_id, previous_stream):
+        """Fail over from a stream that buffered too long.
+
+        Returns False only when no other stream could be switched to.
+        """
+        switched = self._try_next_stream(
+            reason="buffering_timeout", previous_stream_info=previous_stream
+        )
+        if self.stopping or previous_stream.get("superseded"):
+            # No failover to report. A switch that replaced the stalled stream
+            # ended its episode, so any buffering now belongs to the new one.
+            return True
+        if switched:
+            self._after_buffering_failover(
+                buffering_duration, failed_stream_id, previous_stream
+            )
+        else:
+            self._buffering_timeout_no_stream(failed_stream_id)
+            return False
+        return True
+
     def _buffering_timeout_failover(self, buffering_duration, failed_stream_id, previous_stream):
         try:
-            if self._try_next_stream(
-                reason="buffering_timeout",
-                previous_stream_info=previous_stream,
-            ):
-                self._after_buffering_failover(
-                    buffering_duration, failed_stream_id, previous_stream
-                )
-            else:
-                self._buffering_timeout_no_stream(failed_stream_id)
+            self._attempt_buffering_failover(
+                buffering_duration, failed_stream_id, previous_stream
+            )
         finally:
             self._buffering_failover_running = False
 
@@ -2195,41 +2178,34 @@ class StreamManager:
 
     def _establish_http_connection(self):
         """Establish HTTP connection using thread-based reader (same as transcode path)"""
+        reader = None
+        sock = None
+        published = False
         try:
             logger.debug(f"Using HTTP streamer thread to connect to stream: {self.url}")
 
-            # Check if we already have active HTTP connections
-            if self.current_response or self.current_session:
-                logger.info(f"Existing HTTP connection found for channel {self.channel_id}, closing before establishing new connection")
-                self._close_connection()
-
-                # Wait for connections to fully close
-                if not self._wait_for_existing_processes_to_close():
-                    logger.error(f"Failed to close existing HTTP connections for channel {self.channel_id}")
-                    return False
-
-            # Also check for any lingering transcode processes
-            if self.transcode_process and self.transcode_process.poll() is None:
-                logger.debug(f"Closing existing transcode process before establishing HTTP connection for channel {self.channel_id}")
-                self._close_socket()
+            if not self._clear_previous_connection():
+                return False
 
             # Use HTTPStreamReader to fetch stream and pipe to a readable file descriptor
             # This allows us to use the same fetch_chunk() path as transcode
             from .http_streamer import HTTPStreamReader
 
-            # Create and start the HTTP stream reader
-            self.http_reader = HTTPStreamReader(
+            # Keep the reader and pipe local until they can be published together.
+            reader = HTTPStreamReader(
                 url=self.url,
                 user_agent=expand_random_user_agent(self.user_agent),
                 chunk_size=self.chunk_size
             )
 
             # Start the reader thread and get the read end of the pipe
-            pipe_fd = self.http_reader.start()
+            pipe_fd = reader.start()
 
             # Wrap the file descriptor in a file object (same as transcode stdout)
-            import os
-            self.socket = os.fdopen(pipe_fd, 'rb', buffering=0)
+            sock = os.fdopen(pipe_fd, 'rb', buffering=0)
+            if not self._publish_connection(sock, reader=reader):
+                return False
+            published = True
             self._arm_startup_no_data_clock()
             self.connected = True
             self.healthy = True
@@ -2248,6 +2224,18 @@ class StreamManager:
             logger.error(f"Error establishing HTTP connection for channel {self.channel_id}: {e}", exc_info=True)
             self._close_socket()
             return False
+        finally:
+            if not published:
+                if reader is not None:
+                    try:
+                        reader.stop()
+                    except Exception:
+                        pass
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
 
     def _update_bytes_processed(self, chunk_size):
         """Update the total bytes processed in Redis metadata"""
@@ -2300,32 +2288,6 @@ class StreamManager:
         # If we exit the loop, connection is closed or failed
         self.connected = False
 
-    def _close_all_connections(self):
-        """Close all connection resources"""
-        if self.socket or self.transcode_process:
-            try:
-                self._close_socket()
-            except Exception as e:
-                logger.debug(f"Error closing socket for channel {self.channel_id}: {e}")
-
-        if self.current_response:
-            try:
-                self.current_response.close()
-            except Exception as e:
-                logger.debug(f"Error closing response for channel {self.channel_id}: {e}")
-
-        if self.current_session:
-            try:
-                self.current_session.close()
-            except Exception as e:
-                logger.debug(f"Error closing session for channel {self.channel_id}: {e}")
-
-        # Clear references
-        self.socket = None
-        self.current_response = None
-        self.current_session = None
-        self.transcode_process = None
-
     def stop(self):
         """Stop the stream manager and cancel all timers"""
         logger.info(f"Stopping stream manager for channel {self.channel_id}")
@@ -2340,32 +2302,10 @@ class StreamManager:
 
         clear_depth_error_log(self.channel_id)
 
-        # Cancel all buffer check timers
-        for timer in list(self._buffer_check_timers):
-            try:
-                if timer and timer.is_alive():
-                    timer.cancel()
-            except Exception as e:
-                logger.error(f"Error canceling buffer check timer for channel {self.channel_id}: {e}")
-
-        self._buffer_check_timers.clear()
+        self._cancel_buffer_check_timers()
 
         # Set the flag first
         self.stop_requested = True
-
-        # Close any active response connection
-        if hasattr(self, 'current_response') and self.current_response:  # CORRECT NAME
-            try:
-                self.current_response.close()  # CORRECT NAME
-            except Exception:
-                pass
-
-        # Also close the session
-        if hasattr(self, 'current_session') and self.current_session:
-            try:
-                self.current_session.close()
-            except Exception:
-                pass
 
         # Explicitly close socket/transcode resources
         self._close_socket()
@@ -2387,8 +2327,77 @@ class StreamManager:
             except Exception as e:
                 logger.debug(f"Error flushing final bitrate to DB for channel {self.channel_id}: {e}")
 
+    @contextmanager
+    def claim_switch(self):
+        """Yield True while holding the switch lock, or False if a switch is running."""
+        claimed = self._switch_lock.acquire(blocking=False)
+        try:
+            yield claimed
+        finally:
+            if claimed:
+                self._switch_lock.release()
+
+    def _take_stream_slot(self, stream_id, m3u_profile_id, channel):
+        """Move the channel's connection slot to the profile a switch will use.
+
+        Returns False when it could not be moved. switch_refused is then True if
+        the profile had no free connection.
+        """
+        if not (stream_id and m3u_profile_id):
+            return True
+
+        from django.db import connection
+
+        try:
+            if channel is None:
+                channel = Channel.objects.get(uuid=self.channel_id)
+            if not channel.update_stream_profile(m3u_profile_id, stream_id=stream_id):
+                self.switch_refused = True
+                return False
+            return True
+        except Exception as e:
+            logger.error(f"Error updating stream profile for channel {self.channel_id}: {e}")
+            return False
+        finally:
+            # Always close database connection after profile update
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+    def _record_current_stream(self, stream_id):
+        """Make stream_id the current stream, if given. Returns the previous id."""
+        previous_stream_id = self.current_stream_id
+        if stream_id:
+            self.current_stream_id = stream_id
+            # Add stream ID to tried streams for proper tracking
+            self.tried_stream_ids.add(stream_id)
+            logger.info(
+                f"Updated stream ID from {previous_stream_id} to {stream_id} "
+                f"for channel {self.channel_id}"
+            )
+            # New stream gets its own buffering_timeout channel_error chance
+            if stream_id != previous_stream_id:
+                self.buffering_timeout_error_stream_id = self._NO_BUFFERING_TIMEOUT_ERROR
+        return previous_stream_id
+
+    @_holds_switch_lock
+    def reassign_stream(self, stream_id=None, m3u_profile_id=None, channel=None):
+        """Apply a switch that keeps the current URL, so the connection stays open.
+
+        The request can still name another stream or profile. Returns False,
+        changing nothing, when the profile's connection slot cannot be taken,
+        with switch_refused set as for update_url().
+        """
+        self.switch_refused = False
+        if not self._take_stream_slot(stream_id, m3u_profile_id, channel):
+            return False
+        self._record_current_stream(stream_id)
+        return True
+
+    @_holds_switch_lock
     def update_url(self, new_url, stream_id=None, m3u_profile_id=None, reason=None,
-                   previous_stream_name=None, previous_provider_name=None):
+                   previous_stream_name=None, previous_provider_name=None, channel=None):
         """Update stream URL and reconnect with proper cleanup for both HTTP and transcode sessions.
 
         reason (buffering_timeout, max_retries_exceeded, health_monitor or manual;
@@ -2397,7 +2406,15 @@ class StreamManager:
         previous_provider_name describe the stream being left; failover passes
         them from the alternate-stream lookup, while manual switches fall back
         to the stream_name still held in the channel metadata hash.
+
+        Returns False without touching the running connection when the new
+        profile's connection slot cannot be taken. switch_refused is then True
+        if the profile had no free connection. Read it before releasing a
+        claim_switch(), or a later switch may reset it. Also returns False,
+        after closing the current connection, when the channel stops during
+        the switch.
         """
+        self.switch_refused = False
         if new_url == self.url:
             logger.info(f"URL unchanged: {new_url}")
             return False
@@ -2415,47 +2432,23 @@ class StreamManager:
 
         logger.info(f"Switching stream URL from {self.url} to {new_url} for channel {self.channel_id}")
 
-        from django.db import connection
-
-        # Update stream profile if we're switching streams
-        if self.current_stream_id and stream_id and self.current_stream_id != stream_id:
-            try:
-                # Get the channel by UUID
-                channel = Channel.objects.get(uuid=self.channel_id)
-
-                # Get stream to find its profile
-                #new_stream = Stream.objects.get(pk=stream_id)
-
-                # Use the new method to update the profile and manage connection counts
-                if m3u_profile_id:
-                    success = channel.update_stream_profile(m3u_profile_id)
-                    if success:
-                        logger.debug(f"Updated m3u profile for channel {self.channel_id} to use profile from stream {stream_id}")
-                    else:
-                        logger.warning(f"Failed to update stream profile for channel {self.channel_id}")
-
-            except Exception as e:
-                logger.error(f"Error updating stream profile for channel {self.channel_id}: {e}")
-
-            finally:
-                # Always close database connection after profile update
-                try:
-                    connection.close()
-                except Exception:
-                    pass
+        # Take the new profile's slot before closing anything, so a refused
+        # switch leaves the current stream playing.
+        if not self._take_stream_slot(stream_id, m3u_profile_id, channel):
+            return False
 
         # CRITICAL: Set a flag to prevent immediate reconnection with old URL
         self.url_switching = True
         self.url_switch_start_time = time.time()
 
         try:
-            # Check which type of connection we're using and close it properly
-            if self.transcode or self.socket:
-                logger.debug(f"Closing transcode process before URL change for channel {self.channel_id}")
-                self._close_socket()
-            else:
-                logger.debug(f"Closing HTTP connection before URL change for channel {self.channel_id}")
-                self._close_connection()
+            logger.debug(f"Closing the current connection before URL change for channel {self.channel_id}")
+            self._close_socket()
+
+            # A stop does not wait for switches. Going on would write buffer keys
+            # back after its cleanup and log a switch for a stopped channel.
+            if self.stopping:
+                return False
 
             # Update URL and reset connection state
             old_url = self.url
@@ -2469,19 +2462,7 @@ class StreamManager:
             self._last_bitrate_db_save_time = 0
             self._bitrate_warmup_samples = 10
 
-            # Update stream ID if provided
-            previous_stream_id = self.current_stream_id
-            if stream_id:
-                self.current_stream_id = stream_id
-                # Add stream ID to tried streams for proper tracking
-                self.tried_stream_ids.add(stream_id)
-                logger.info(
-                    f"Updated stream ID from {previous_stream_id} to {stream_id} "
-                    f"for channel {self.channel_id}"
-                )
-                # New stream gets its own buffering_timeout channel_error chance
-                if stream_id != previous_stream_id:
-                    self.buffering_timeout_error_stream_id = self._NO_BUFFERING_TIMEOUT_ERROR
+            previous_stream_id = self._record_current_stream(stream_id)
 
             # Reset retry counter to allow immediate reconnect
             self._clear_connection_failure_history()
@@ -2500,6 +2481,10 @@ class StreamManager:
                 except Exception as e2:
                     logger.warning(f"Failed to reset buffer position: {e2}")
             self._reset_ingest_lag()
+
+            # The writes above yield, so a stop may have started since.
+            if self.stopping:
+                return False
 
             # Log stream switch event
             try:
@@ -2718,12 +2703,8 @@ class StreamManager:
 
             try:
                 # Close existing connection and wait for it to fully terminate
-                if self.transcode or self.socket:
-                    logger.debug(f"Closing transcode process before reconnect for channel {self.channel_id}")
-                    self._close_socket()
-                else:
-                    logger.debug(f"Closing HTTP connection before reconnect for channel {self.channel_id}")
-                    self._close_connection()
+                logger.debug(f"Closing the current connection before reconnect for channel {self.channel_id}")
+                self._close_socket()
 
                 # Wait for all processes to fully close before attempting reconnect
                 if not self._wait_for_existing_processes_to_close():
@@ -2776,45 +2757,54 @@ class StreamManager:
         self._failover_rotation_passes = 0
         self._rotation_cooldown_until = None
 
-    def _close_connection(self):
-        """Close HTTP connection resources"""
-        # Close response if it exists
-        if hasattr(self, 'current_response') and self.current_response:
-            try:
-                self.current_response.close()
-            except Exception as e:
-                logger.debug(f"Error closing response for channel {self.channel_id}: {e}")
-            self.current_response = None
+    def _publish_connection(self, sock, proc=None, reader=None):
+        """Attach a new pipe and its source, unless the channel can no longer take it.
 
-        # Close session if it exists
-        if hasattr(self, 'current_session') and self.current_session:
-            try:
-                self.current_session.close()
-            except Exception as e:
-                logger.debug(f"Error closing session for channel {self.channel_id}: {e}")
-            self.current_session = None
+        Refused while the channel is stopping, while a close is still running,
+        or while another connection is attached. The caller then owns the
+        cleanup.
+        """
+        with self._close_lock:
+            if (
+                self.stopping
+                or self.stop_requested
+                or self._close_in_progress
+                or self.transcode_process
+                or self.socket
+                or self.http_reader
+            ):
+                return False
+            self.socket = sock
+            self.http_reader = reader
+            self.transcode_process = proc
+            return True
 
-    def _close_socket(self):
-        """Close socket and transcode resources as needed"""
-        # First try to use _close_connection for HTTP resources
-        if self.current_response or self.current_session:
-            self._close_connection()
+    def _clear_previous_connection(self):
+        """Close whatever the last attempt left attached, running or not.
 
-        # Stop HTTP reader thread if it exists
-        if hasattr(self, 'http_reader') and self.http_reader:
-            try:
-                logger.debug(f"Stopping HTTP reader thread for channel {self.channel_id}")
-                self.http_reader.stop()
-                self.http_reader = None
-            except Exception as e:
-                logger.debug(f"Error stopping HTTP reader for channel {self.channel_id}: {e}")
+        Returns False when a new connection must not be opened: the channel is
+        stopping, or the previous one did not close in time.
+        """
+        if (
+            self._close_in_progress
+            or self.transcode_process
+            or self.socket
+            or self.http_reader
+        ):
+            logger.info(f"Closing the previous connection before opening a new one for channel {self.channel_id}")
+            self._close_socket()
+            if not self._wait_for_existing_processes_to_close():
+                logger.error(f"Failed to close the previous connection for channel {self.channel_id}")
+                return False
+        return not (self.stopping or self.stop_requested)
 
-        # Kill proc before closing self.socket. Closing relay_read while the stream
-        # OS thread is blocked in select() on it does not reliably wake that select()
-        # on Linux. Killing ffmpeg closes its relay_write, sending EOF to the stream
-        # thread naturally. We close self.socket afterward as cleanup only.
-        proc = self.transcode_process
-        self.transcode_process = None  # claim early so concurrent greenlets skip this block
+    def _kill_and_close(self, proc, sock):
+        """Kill a transcode process and close its pipes. The caller must own both."""
+        # Kill proc before closing the relay pipe. Closing relay_read while the
+        # stream OS thread is blocked in select() on it does not reliably wake
+        # that select() on Linux. Killing ffmpeg closes its relay_write, sending
+        # EOF to the stream thread naturally. We close the pipe afterward as
+        # cleanup only.
         if proc:
             try:
                 logger.debug(f"Killing transcode process for channel {self.channel_id}")
@@ -2834,10 +2824,9 @@ class StreamManager:
                 except Exception as e:
                     logger.error(f"Final kill attempt failed for channel {self.channel_id}: {e}")
 
-        # Close relay socket after proc death; stream thread has already unblocked via EOF.
-        if self.socket:
+        if sock:
             try:
-                self.socket.close()
+                sock.close()
             except Exception as e:
                 logger.debug(f"Error closing socket for channel {self.channel_id}: {e}")
 
@@ -2854,41 +2843,62 @@ class StreamManager:
             except Exception as e:
                 logger.debug(f"Error closing subprocess pipes for channel {self.channel_id}: {e}")
 
-            # Join stderr reader thread to ensure it's fully terminated
-            if hasattr(self, 'stderr_reader_thread') and self.stderr_reader_thread and self.stderr_reader_thread.is_alive():
-                try:
-                    logger.debug(f"Waiting for stderr reader thread to terminate for channel {self.channel_id}")
-                    stderr_join_timeout = 0.25 if self.stopping else 2.0
-                    self.stderr_reader_thread.join(timeout=stderr_join_timeout)
-                    if self.stderr_reader_thread.is_alive():
-                        logger.warning(f"Stderr reader thread did not terminate within timeout for channel {self.channel_id}")
-                except Exception as e:
-                    logger.debug(f"Error joining stderr reader thread for channel {self.channel_id}: {e}")
-                finally:
-                    self.stderr_reader_thread = None
+    def _close_socket(self):
+        """Close socket and transcode resources as needed.
 
-            self.transcode_process_active = False
+        The reader, process, and pipe are taken in one step before anything
+        yields. A second closer returns without touching them, so the pipe
+        stays open until the first has killed the process. No new connection
+        is attached until that close finishes.
+        """
+        with self._close_lock:
+            if self._close_in_progress:
+                return
+            self._close_in_progress = True
+            http_reader = self.http_reader
+            proc, sock = self.transcode_process, self.socket
+            stderr_thread = self.stderr_reader_thread
+            self.http_reader = self.transcode_process = self.socket = None
 
-            # Clear transcode active key in Redis if available
-            if hasattr(self.buffer, 'redis_client') and self.buffer.redis_client:
+        try:
+            # Stop HTTP reader thread if it exists
+            if http_reader:
                 try:
-                    transcode_key = RedisKeys.transcode_active(self.channel_id)
-                    self.buffer.redis_client.delete(transcode_key)
-                    logger.debug(f"Cleared transcode active flag for channel {self.channel_id}")
+                    logger.debug(f"Stopping HTTP reader thread for channel {self.channel_id}")
+                    http_reader.stop()
                 except Exception as e:
-                    logger.debug(f"Error clearing transcode flag for channel {self.channel_id}: {e}")
-        self.socket = None
-        self.connected = False
-        # Cancel any remaining buffer check timers
+                    logger.debug(f"Error stopping HTTP reader for channel {self.channel_id}: {e}")
+
+            self._kill_and_close(proc, sock)
+
+            if proc:
+                # Join stderr reader thread to ensure it's fully terminated
+                if stderr_thread and stderr_thread.is_alive():
+                    try:
+                        logger.debug(f"Waiting for stderr reader thread to terminate for channel {self.channel_id}")
+                        stderr_join_timeout = 0.25 if self.stopping else 2.0
+                        stderr_thread.join(timeout=stderr_join_timeout)
+                        if stderr_thread.is_alive():
+                            logger.warning(f"Stderr reader thread did not terminate within timeout for channel {self.channel_id}")
+                    except Exception as e:
+                        logger.debug(f"Error joining stderr reader thread for channel {self.channel_id}: {e}")
+                    finally:
+                        self.stderr_reader_thread = None
+
+            self.connected = False
+            self._cancel_buffer_check_timers()
+        finally:
+            self._close_in_progress = False
+
+    def _cancel_buffer_check_timers(self):
+        """Cancel any pending init buffer check timers."""
         for timer in list(self._buffer_check_timers):
             try:
                 if timer and timer.is_alive():
                     timer.cancel()
-                    logger.debug(f"Cancelled buffer check timer during socket close for channel {self.channel_id}")
             except Exception as e:
-                logger.debug(f"Error canceling timer during socket close for channel {self.channel_id}: {e}")
-
-        self._buffer_check_timers = []
+                logger.debug(f"Error canceling buffer check timer for channel {self.channel_id}: {e}")
+        self._buffer_check_timers.clear()
 
     def fetch_chunk(self):
         """Fetch data from socket with timeout handling"""
@@ -2910,61 +2920,43 @@ class StreamManager:
                 if remaining > 0:
                     chunk_timeout = min(chunk_timeout, remaining)
 
+            # Use the raw fd with os.read to stay cooperative under gevent.
+            #
+            # Critical: capture the FileIO identity before select yields. A
+            # concurrent stop can close this fd while another channel in the
+            # same worker gets the same number from os.pipe(). Reading without
+            # re-checking would either steal that channel's bytes or (on a
+            # blocking fd) hang the whole worker forever.
+            sock = self.socket
             try:
-                # Handle different socket types with timeout
-                if hasattr(self.socket, 'recv'):
-                    # Standard socket - set timeout
-                    original_timeout = self.socket.gettimeout()
-                    self.socket.settimeout(chunk_timeout)
-                    chunk = self.socket.recv(Config.CHUNK_SIZE)
-                    self.socket.settimeout(original_timeout)  # Restore original timeout
-                else:
-                    # Non-socket file object (io.FileIO from os.fdopen) - use raw
-                    # fd + os.read to stay cooperative under gevent.
-                    #
-                    # Critical: capture the FileIO identity before select yields.
-                    # A concurrent stop can close this fd while another channel in
-                    # the same worker gets the same number from os.pipe(). Reading
-                    # without re-checking would either steal that channel's bytes
-                    # or (on a blocking fd) hang the whole worker forever.
-                    import select as _select
-                    import os as _os
+                fd = sock.fileno()
+            except (ValueError, OSError):
+                self.connected = False
+                return False
 
-                    sock = self.socket
-                    try:
-                        fd = sock.fileno()
-                    except (ValueError, OSError):
-                        self.connected = False
-                        return False
+            try:
+                ready, _, _ = select.select([fd], [], [], chunk_timeout)
+            except (ValueError, OSError):
+                self.connected = False
+                return False
 
-                    try:
-                        ready, _, _ = _select.select([fd], [], [], chunk_timeout)
-                    except (ValueError, OSError):
-                        self.connected = False
-                        return False
+            # Stop closed or replaced the FileIO while we waited. The fd number
+            # may already belong to another channel's pipe.
+            if self.socket is not sock or sock.closed:
+                return False
 
-                    # Stop closed or replaced the FileIO while we waited. The
-                    # fd number may already belong to another channel's pipe.
-                    if self.socket is not sock or sock.closed:
-                        return False
+            if not ready:
+                logger.debug(f"Chunk read timeout ({chunk_timeout}s) for channel {self.channel_id}")
+                return False
 
-                    if not ready:
-                        logger.debug(f"Chunk read timeout ({chunk_timeout}s) for channel {self.channel_id}")
-                        return False
-
-                    try:
-                        chunk = _os.read(fd, Config.CHUNK_SIZE)
-                    except BlockingIOError:
-                        # Nonblocking pipe, select was stale or raced with a drain.
-                        return False
-                    except OSError as e:
-                        logger.warning(f"Read error for channel {self.channel_id}: {e}")
-                        self.connected = False
-                        return False
-
-            except socket.timeout:
-                # Socket timeout occurred
-                logger.debug(f"Socket timeout ({chunk_timeout}s) for channel {self.channel_id}")
+            try:
+                chunk = os.read(fd, Config.CHUNK_SIZE)
+            except BlockingIOError:
+                # Nonblocking pipe, select was stale or raced with a drain.
+                return False
+            except OSError as e:
+                logger.warning(f"Read error for channel {self.channel_id}: {e}")
+                self.connected = False
                 return False
 
             if not chunk:
@@ -3005,8 +2997,7 @@ class StreamManager:
 
             return True
 
-        except (socket.timeout, socket.error) as e:
-            # Socket error
+        except OSError as e:
             logger.error(f"Socket error: {e}")
             self._close_socket()
             self.connected = False
@@ -3229,19 +3220,41 @@ class StreamManager:
             reason: Why the switch is happening; recorded on the stream_switch
                 system event and in the channel metadata hash.
             previous_stream_info: Optional dict that receives the outgoing
-                stream's stream_name and provider_name for event attribution.
+                stream's stream_name and provider_name for event attribution,
+                and superseded=True when a stop or another switch got in before
+                this attempt started, so it tried nothing.
 
         Returns:
-            bool: True if successfully switched to a new stream, False otherwise
+            bool: True if the failing stream has been replaced, False otherwise
         """
+        failing_url = self.url
+        with self._switch_lock:
+            if self.stopping or self.url != failing_url:
+                if previous_stream_info is not None:
+                    previous_stream_info["superseded"] = True
+                return not self.stopping
+            return self._switch_to_alternate_stream(reason, previous_stream_info)
+
+    def _switch_to_alternate_stream(self, reason, previous_stream_info):
+        """The body of _try_next_stream, run while holding the switch lock."""
         if previous_stream_info is None:
             previous_stream_info = {}
         try:
             logger.info(f"Trying to find alternative stream for channel {self.channel_id}, current stream ID: {self.current_stream_id}")
 
+            # Loaded once and handed to each step. Stream previews have no channel.
+            channel = (
+                Channel.objects.filter(uuid=self.channel_id).first()
+                if is_uuid(self.channel_id)
+                else None
+            )
+
             # Get alternate streams excluding the current one
             alternate_streams = get_alternate_streams(
-                self.channel_id, self.current_stream_id, current_stream_info=previous_stream_info
+                self.channel_id,
+                self.current_stream_id,
+                current_stream_info=previous_stream_info,
+                channel=channel,
             )
             logger.info(f"Found {len(alternate_streams)} potential alternate streams for channel {self.channel_id}")
 
@@ -3322,7 +3335,9 @@ class StreamManager:
 
                 # Get stream info including URL using the profile_id we already have
                 logger.info(f"Trying next stream ID {stream_id} with profile ID {profile_id} for channel {self.channel_id}")
-                stream_info = get_stream_info_for_switch(self.channel_id, stream_id, profile_id)
+                stream_info = get_stream_info_for_switch(
+                    self.channel_id, stream_id, profile_id, channel=channel
+                )
 
                 if 'error' in stream_info or not stream_info.get('url'):
                     logger.error(f"Error getting info for stream {stream_id} for channel {self.channel_id}: {stream_info.get('error', 'No URL')}")
@@ -3347,7 +3362,12 @@ class StreamManager:
                     new_url, stream_id, profile_id, reason=reason,
                     previous_stream_name=previous_stream_info.get('stream_name'),
                     previous_provider_name=previous_stream_info.get('provider_name'),
+                    channel=channel,
                 )
+                # A stop can start at any point during a switch, and its cleanup
+                # removes this channel's keys. Write no more, try no other stream.
+                if self.stopping:
+                    return False
                 if not switch_result:
                     logger.error(f"Failed to update URL for stream ID {stream_id} for channel {self.channel_id}")
                     continue  # Try next stream

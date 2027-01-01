@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.channels.models import Stream
 from apps.proxy.live_proxy.constants import ChannelMetadataField
 from apps.proxy.live_proxy.redis_keys import RedisKeys
@@ -52,13 +53,13 @@ class MetadataSlotReleaseTests(SimpleTestCase):
         self.stream_id = 42
         self.profile_id = 7
         self.channel_pk = 3
-        self.bare_key = f"stream_profile:{self.stream_id}"
-        self.preview_key = Stream.preview_profile_key(self.stream_id)
-        self.scoped_key = f"stream_profile:{self.stream_id}:p{self.profile_id}"
-        self.channel_stream_key = f"channel_stream:{self.channel_pk}"
+        self.preview_key = M3URedisKeys.preview_profile(self.stream_id)
+        self.scoped_key = M3URedisKeys.pinned_preview_profile(self.stream_id, self.profile_id)
+        self.channel_stream_key = M3URedisKeys.channel_stream(self.channel_pk)
+        self.channel_profile_key = M3URedisKeys.channel_profile(self.channel_pk)
 
     def _seed_channel_keys(self):
-        self.redis.strings[self.bare_key] = self.profile_id
+        self.redis.strings[self.channel_profile_key] = self.profile_id
         self.redis.strings[self.preview_key] = self.profile_id
         self.redis.strings[self.scoped_key] = self.profile_id
         self.redis.strings[self.channel_stream_key] = self.stream_id
@@ -86,7 +87,7 @@ class MetadataSlotReleaseTests(SimpleTestCase):
 
         self.assertTrue(released)
         mock_release.assert_called_once_with(self.profile_id, self.redis)
-        self.assertNotIn(self.bare_key, self.redis.strings)
+        self.assertNotIn(self.channel_profile_key, self.redis.strings)
         self.assertNotIn(self.channel_stream_key, self.redis.strings)
         self.assertIn(self.preview_key, self.redis.strings)
         self.assertIn(self.scoped_key, self.redis.strings)
@@ -107,7 +108,7 @@ class MetadataSlotReleaseTests(SimpleTestCase):
         self.assertTrue(released)
         mock_release.assert_called_once_with(self.profile_id, self.redis)
         self.assertNotIn(self.preview_key, self.redis.strings)
-        self.assertIn(self.bare_key, self.redis.strings)
+        self.assertIn(self.channel_profile_key, self.redis.strings)
         self.assertIn(self.channel_stream_key, self.redis.strings)
         self.assertIn(self.scoped_key, self.redis.strings)
 
@@ -124,7 +125,7 @@ class MetadataSlotReleaseTests(SimpleTestCase):
         self.assertTrue(released)
         mock_release.assert_called_once_with(self.profile_id, self.redis)
         self.assertNotIn(self.scoped_key, self.redis.strings)
-        self.assertIn(self.bare_key, self.redis.strings)
+        self.assertIn(self.channel_profile_key, self.redis.strings)
         self.assertIn(self.preview_key, self.redis.strings)
         self.assertIn(self.channel_stream_key, self.redis.strings)
 
