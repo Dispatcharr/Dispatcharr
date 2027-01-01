@@ -149,13 +149,15 @@ vi.mock('lucide-react', () => ({
 
 // ── @mantine/core mock ─────────────────────────────────────────────────────────
 vi.mock('@mantine/core', async () => ({
-  ActionIcon: ({ children, onClick, disabled, title, style }) => (
+  ActionIcon: ({ children, onClick, disabled, title, style, ...props }) => (
     <button
       data-testid="action-icon"
       onClick={onClick}
       disabled={disabled}
       title={title}
       style={style}
+      aria-label={props['aria-label']}
+      data-autofocus={props['data-autofocus']}
     >
       {children}
     </button>
@@ -171,6 +173,7 @@ vi.mock('@mantine/core', async () => ({
     color,
     leftSection,
     title,
+    ...props
   }) => (
     <button
       onClick={onClick}
@@ -180,6 +183,8 @@ vi.mock('@mantine/core', async () => ({
       data-color={color}
       data-loading={String(loading)}
       title={title}
+      aria-label={props['aria-label']}
+      data-autofocus={props['data-autofocus']}
     >
       {leftSection}
       {children}
@@ -816,7 +821,10 @@ describe('ChannelForm', () => {
       fireEvent.click(screen.getByText('Use EPG Name'));
 
       await waitFor(() => {
-        expect(formMethods.setValue).toHaveBeenCalledWith('name', 'Alpha Sports');
+        expect(formMethods.setValue).toHaveBeenCalledWith(
+          'name',
+          'Alpha Sports'
+        );
         expect(showNotification).toHaveBeenCalledWith(
           expect.objectContaining({ color: 'green' })
         );
@@ -948,6 +956,33 @@ describe('ChannelForm', () => {
   // ── Logo modal ─────────────────────────────────────────────────────────────
 
   describe('logo modal', () => {
+    it('uses the latest child trigger for parent autofocus and resets it on close', () => {
+      setupMocks();
+      const { container, rerender } = render(
+        <ChannelForm {...defaultProps()} />
+      );
+      const group = screen.getByRole('button', {
+        name: 'Create channel group',
+        exact: true,
+      });
+      const logo = screen.getByRole('button', {
+        name: 'Create channel logo',
+        exact: true,
+      });
+      expect(container.querySelectorAll('[data-autofocus]')).toHaveLength(0);
+      fireEvent.click(group);
+      expect(group).toHaveAttribute('data-autofocus', 'true');
+      fireEvent.click(screen.getByTestId('channel-group-close'));
+      fireEvent.click(logo);
+      expect(group).not.toHaveAttribute('data-autofocus');
+      expect(logo).toHaveAttribute('data-autofocus', 'true');
+      expect(container.querySelectorAll('[data-autofocus]')).toHaveLength(1);
+      fireEvent.click(screen.getByTestId('logo-form-close'));
+      rerender(<ChannelForm {...defaultProps({ isOpen: false })} />);
+      rerender(<ChannelForm {...defaultProps()} />);
+      expect(container.querySelectorAll('[data-autofocus]')).toHaveLength(0);
+    });
+
     it('opens Logo form when "Upload or Create Logo" is clicked', async () => {
       setupMocks();
       render(<ChannelForm {...defaultProps()} />);

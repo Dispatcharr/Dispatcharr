@@ -9,7 +9,12 @@ import {
   updateChannelGroup,
 } from '../../utils/forms/ChannelGroupUtils.js';
 
-const ChannelGroup = ({ channelGroup = null, isOpen, onClose }) => {
+const ChannelGroup = ({
+  channelGroup = null,
+  isOpen,
+  onClose,
+  onExitTransitionEnd,
+}) => {
   const canEditChannelGroup = useChannelsStore((s) => s.canEditChannelGroup);
 
   // Check if editing is allowed
@@ -46,12 +51,14 @@ const ChannelGroup = ({ channelGroup = null, isOpen, onClose }) => {
     onClose(newGroup); // Pass the new/updated group back to parent
   };
 
-  if (!isOpen) {
-    return <></>;
-  }
-
   return (
-    <Modal opened={isOpen} onClose={onClose} title="Channel Group">
+    <Modal
+      opened={isOpen}
+      onClose={onClose}
+      onExitTransitionEnd={onExitTransitionEnd}
+      title="Channel Group"
+      zIndex={300}
+    >
       {channelGroup && !canEdit && (
         <Alert color="yellow" mb="md">
           This group cannot be edited because it has M3U account associations.
@@ -59,7 +66,6 @@ const ChannelGroup = ({ channelGroup = null, isOpen, onClose }) => {
       )}
       <form onSubmit={form.onSubmit(onSubmit)}>
         <TextInput
-          id="name"
           name="name"
           label="Name"
           disabled={channelGroup && !canEdit}

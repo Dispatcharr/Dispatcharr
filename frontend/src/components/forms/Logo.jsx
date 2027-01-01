@@ -34,7 +34,13 @@ import {
   validateFileSize,
 } from '../../utils/forms/LogoUtils.js';
 
-const LogoForm = ({ logo = null, isOpen, onClose, onSuccess }) => {
+const LogoForm = ({
+  logo = null,
+  isOpen,
+  onClose,
+  onSuccess,
+  onExitTransitionEnd,
+}) => {
   const [logoPreview, setLogoPreview] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null); // Store selected file
@@ -228,6 +234,7 @@ const LogoForm = ({ logo = null, isOpen, onClose, onSuccess }) => {
     <>
       <Modal
         opened={isOpen}
+        onExitTransitionEnd={onExitTransitionEnd}
         onClose={onClose}
         title={logo ? 'Edit Logo' : 'Add Logo'}
         size="md"

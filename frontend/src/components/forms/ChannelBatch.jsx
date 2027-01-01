@@ -534,7 +534,11 @@ const ChannelBatchForm = ({ channelIds, isOpen, onClose }) => {
           <Text size="xs" c="dimmed" mb="xs">
             {getSelectionSummary()}
           </Text>
-          <Group justify="space-between" align="top">
+          <Group
+            className="channel-editor-fields"
+            justify="space-between"
+            align="top"
+          >
             <Stack gap="5" style={{ flex: 1 }}>
               <Paper withBorder p="xs" radius="md">
                 <Group justify="space-between" align="center" mb={6}>

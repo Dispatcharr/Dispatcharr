@@ -63,6 +63,7 @@ const AssignChannelNumbers = ({ channelIds, isOpen, onClose }) => {
     >
       <form onSubmit={form.onSubmit(onSubmit)}>
         <NumberInput
+          aria-label="Starting channel number"
           placeholder="Starting #"
           mb="xs"
           size="xs"

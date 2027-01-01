@@ -19,11 +19,11 @@ import { USER_LEVELS } from '../../constants';
 
 const updateChannelProfile = (values) => {
   return API.updateChannelProfile(values);
-}
+};
 
 const duplicateChannelProfile = (profileId, newName) => {
   return API.duplicateChannelProfile(profileId, newName);
-}
+};
 
 const ProfileModal = ({ opened, onClose, mode, profile }) => {
   const [profileNameInput, setProfileNameInput] = useState('');
@@ -151,6 +151,7 @@ export const renderProfileOption = (
           <Group gap={4} wrap="nowrap">
             <Tooltip label="Rename profile">
               <ActionIcon
+                aria-label={`Rename profile ${option.label}`}
                 size="xs"
                 variant="transparent"
                 color={theme.tailwind.yellow[3]}
@@ -166,6 +167,7 @@ export const renderProfileOption = (
 
             <Tooltip label="Duplicate profile">
               <ActionIcon
+                aria-label={`Duplicate profile ${option.label}`}
                 size="xs"
                 variant="transparent"
                 color={theme.tailwind.green[5]}
@@ -180,6 +182,7 @@ export const renderProfileOption = (
             </Tooltip>
 
             <ActionIcon
+              aria-label={`Delete profile ${option.label}`}
               size="xs"
               variant="transparent"
               color={theme.tailwind.red[6]}

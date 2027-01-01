@@ -12,6 +12,7 @@ import { useEpgPreview } from '../../hooks/useEpgPreview';
 import useLogosStore from '../../store/logos';
 import LazyLogo from '../LazyLogo';
 import LogoForm from './Logo';
+import { restoreOverlayFocus } from '../../utils/overlayFocus';
 import {
   ActionIcon,
   Box,
@@ -132,6 +133,16 @@ const ChannelForm = ({ channel: channelProp = null, isOpen, onClose }) => {
   const [logoModalOpen, setLogoModalOpen] = useState(false);
   const [channelStreams, setChannelStreams] = useState([]);
   const [channelGroupModelOpen, setChannelGroupModalOpen] = useState(false);
+  const [childOverlayActive, setChildOverlayActive] = useState(false);
+  const [childFocusTarget, setChildFocusTarget] = useState(null);
+  const childTriggerRef = useRef(null);
+  const finishChildOverlay = () => {
+    setChildOverlayActive(false);
+    restoreOverlayFocus(childTriggerRef.current);
+  };
+  useEffect(() => {
+    if (!isOpen) setChildFocusTarget(null);
+  }, [isOpen]);
   const [epgPopoverOpened, setEpgPopoverOpened] = useState(false);
   const [logoPopoverOpened, setLogoPopoverOpened] = useState(false);
   const [selectedEPG, setSelectedEPG] = useState('');
@@ -570,6 +581,9 @@ const ChannelForm = ({ channel: channelProp = null, isOpen, onClose }) => {
       <Modal
         opened={isOpen}
         onClose={onClose}
+        closeOnEscape={!childOverlayActive}
+        closeOnClickOutside={!childOverlayActive}
+        trapFocus={!childOverlayActive}
         size={1000}
         title={
           <Group gap="5">
@@ -591,7 +605,11 @@ const ChannelForm = ({ channel: channelProp = null, isOpen, onClose }) => {
                 : ''}
             </Text>
           )}
-          <Group justify="space-between" align="top">
+          <Group
+            className="channel-editor-fields"
+            justify="space-between"
+            align="top"
+          >
             {/* Col 1: Identity - Channel Name, Number, Group, Logo */}
             <Stack gap="5" style={{ flex: 1, minWidth: 0 }}>
               <TextInput
@@ -701,7 +719,10 @@ const ChannelForm = ({ channel: channelProp = null, isOpen, onClose }) => {
                     />
                   </PopoverTarget>
 
-                  <PopoverDropdown onMouseDown={(e) => e.stopPropagation()}>
+                  <PopoverDropdown
+                    className="channel-editor-popover"
+                    onMouseDown={(e) => e.stopPropagation()}
+                  >
                     <Group>
                       <TextInput
                         placeholder="Filter"
@@ -762,7 +783,14 @@ const ChannelForm = ({ channel: channelProp = null, isOpen, onClose }) => {
                 <Flex align="flex-end">
                   <ActionIcon
                     color={theme.tailwind.green[5]}
-                    onClick={() => setChannelGroupModalOpen(true)}
+                    aria-label="Create channel group"
+                    data-autofocus={childFocusTarget === 'group' || undefined}
+                    onClick={(event) => {
+                      childTriggerRef.current = event.currentTarget;
+                      setChildFocusTarget('group');
+                      setChildOverlayActive(true);
+                      setChannelGroupModalOpen(true);
+                    }}
                     title="Create new group"
                     size="small"
                     variant="transparent"
@@ -840,7 +868,10 @@ const ChannelForm = ({ channel: channelProp = null, isOpen, onClose }) => {
                     />
                   </PopoverTarget>
 
-                  <PopoverDropdown onMouseDown={(e) => e.stopPropagation()}>
+                  <PopoverDropdown
+                    className="channel-editor-popover"
+                    onMouseDown={(e) => e.stopPropagation()}
+                  >
                     <Group>
                       <TextInput
                         placeholder="Filter"
@@ -943,7 +974,15 @@ const ChannelForm = ({ channel: channelProp = null, isOpen, onClose }) => {
               </Group>
 
               <Button
-                onClick={() => setLogoModalOpen(true)}
+                aria-label="Create channel logo"
+                // Reactivating the parent trap must use the same return target.
+                data-autofocus={childFocusTarget === 'logo' || undefined}
+                onClick={(event) => {
+                  childTriggerRef.current = event.currentTarget;
+                  setChildFocusTarget('logo');
+                  setChildOverlayActive(true);
+                  setLogoModalOpen(true);
+                }}
                 fullWidth
                 variant="default"
               >
@@ -1116,10 +1155,14 @@ const ChannelForm = ({ channel: channelProp = null, isOpen, onClose }) => {
                   />
                 </PopoverTarget>
 
-                <PopoverDropdown onMouseDown={(e) => e.stopPropagation()}>
+                <PopoverDropdown
+                  className="channel-editor-popover"
+                  onMouseDown={(e) => e.stopPropagation()}
+                >
                   <Group>
                     <Select
                       label="Source"
+                      comboboxProps={{ withinPortal: false }}
                       value={selectedEPG}
                       onChange={setSelectedEPG}
                       data={Object.values(epgs)
@@ -1363,12 +1406,14 @@ const ChannelForm = ({ channel: channelProp = null, isOpen, onClose }) => {
       <ChannelGroupForm
         isOpen={channelGroupModelOpen}
         onClose={handleChannelGroupModalClose}
+        onExitTransitionEnd={finishChildOverlay}
       />
 
       <LogoForm
         isOpen={logoModalOpen}
         onClose={() => setLogoModalOpen(false)}
         onSuccess={handleLogoSuccess}
+        onExitTransitionEnd={finishChildOverlay}
       />
     </>
   );

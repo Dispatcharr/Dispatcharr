@@ -76,7 +76,7 @@ const Stream = ({ stream = null, isOpen, onClose }) => {
   const streamProfileValue = watch('stream_profile_id');
 
   return (
-    <Modal opened={isOpen} onClose={onClose} title="Stream" zIndex={10}>
+    <Modal opened={isOpen} onClose={onClose} title="Stream">
       <form onSubmit={handleSubmit(onSubmit)}>
         <TextInput
           label="Stream Name"
