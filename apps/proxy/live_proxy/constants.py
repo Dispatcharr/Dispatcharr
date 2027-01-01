@@ -43,6 +43,14 @@ class EventType:
     ENSURE_OUTPUT_PROFILE = "ensure_output_profile"
     HLS_PLAYLIST_READY = "hls_playlist_ready"
 
+# Result of a requested stream switch. Also the value the channel owner reports
+# back to the worker that asked for it.
+class SwitchOutcome:
+    SWITCHED = "switched"
+    BUSY = "busy"  # another switch was already running
+    REFUSED = "refused"  # the destination profile had no free connection
+    FAILED = "failed"
+
 # Stream types
 class StreamType:
     HLS = "hls"

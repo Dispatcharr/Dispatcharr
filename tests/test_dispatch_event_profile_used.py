@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.channels.models import Channel, ChannelStream, Stream
 from apps.m3u.models import M3UAccount, M3UAccountProfile
 from apps.proxy.live_proxy.constants import ChannelMetadataField
@@ -112,10 +113,10 @@ class DispatchEventProfileUsedTests(TestCase):
 
     def test_channel_start_uses_channel_stream_profile_when_m3u_id_collides(self):
         """M3U assignment ids must not be looked up as Stream Profile ids."""
-        self.redis.set(f"channel_stream:{self.channel.id}", self.stream.id)
+        self.redis.set(M3URedisKeys.channel_stream(self.channel.id), self.stream.id)
         # Seed the assignment key with a Stream Profile id that is not the
         # profile playback selected. The old lookup would report this decoy.
-        self.redis.set(f"stream_profile:{self.stream.id}", self.decoy_profile.id)
+        self.redis.set(M3URedisKeys.channel_profile(self.channel.id), self.decoy_profile.id)
 
         payload = self._dispatch(stream_id=self.stream.id)
 
@@ -137,7 +138,7 @@ class DispatchEventProfileUsedTests(TestCase):
     def test_default_stream_profile_is_used_when_channel_has_none(self):
         self.channel.stream_profile = None
         self.channel.save(update_fields=["stream_profile"])
-        self.redis.set(f"stream_profile:{self.stream.id}", self.m3u_profile.id)
+        self.redis.set(M3URedisKeys.channel_profile(self.channel.id), self.m3u_profile.id)
 
         payload = self._dispatch(stream_id=self.stream.id)
 

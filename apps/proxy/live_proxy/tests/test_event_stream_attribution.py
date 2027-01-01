@@ -5,7 +5,8 @@ stream_switch are logged from the StreamManager, which already tracks
 current_stream_id. These tests pin the attribution fields on each event and
 the reason recorded for stream switches.
 """
-from unittest.mock import MagicMock, patch
+import threading
+from unittest.mock import ANY, MagicMock, patch
 
 from django.test import SimpleTestCase
 
@@ -249,6 +250,7 @@ def _make_switchable_manager(current_stream_id=100, url="http://current", redis_
     sm.channel_id = CHANNEL_ID
     sm.channel_name = "Test Channel"
     sm.url = url
+    sm._switch_lock = threading.RLock()
     sm.user_agent = "ua"
     sm.transcode = False
     sm.socket = None
@@ -339,12 +341,13 @@ class StreamSwitchEventAttributionTests(SimpleTestCase):
     @patch("apps.proxy.live_proxy.input.manager.get_stream_info_for_switch", return_value=STREAM_INFO)
     @patch("apps.proxy.live_proxy.input.manager.get_alternate_streams")
     @patch.object(StreamManager, "update_url", return_value=True)
+    @patch("apps.channels.models.Channel.objects")
     def test_try_next_stream_passes_skipped_stream_names_and_records_reason(
-        self, mock_update, mock_alts, _mock_info
+        self, _channel_objects, mock_update, mock_alts, _mock_info
     ):
         sm = _make_switchable_manager(current_stream_id=100)
 
-        def alternates(channel_id, current_stream_id, current_stream_info=None):
+        def alternates(channel_id, current_stream_id, current_stream_info=None, channel=None):
             current_stream_info.update(stream_name="Feed A", provider_name="Provider")
             return [{"stream_id": 200, "profile_id": 7}]
 
@@ -355,6 +358,7 @@ class StreamSwitchEventAttributionTests(SimpleTestCase):
         mock_update.assert_called_once_with(
             "http://next", 200, 7, reason="buffering_timeout",
             previous_stream_name="Feed A", previous_provider_name="Provider",
+            channel=ANY,
         )
         metadata = sm.buffer.redis_client.hashes[RedisKeys.channel_metadata(CHANNEL_ID)]
         self.assertEqual(metadata[ChannelMetadataField.STREAM_SWITCH_REASON], "buffering_timeout")
@@ -364,8 +368,9 @@ class StreamSwitchEventAttributionTests(SimpleTestCase):
     @patch("apps.proxy.live_proxy.input.manager.get_stream_info_for_switch", return_value=STREAM_INFO)
     @patch("apps.proxy.live_proxy.input.manager.get_alternate_streams")
     @patch.object(StreamManager, "update_url", return_value=True)
+    @patch("apps.channels.models.Channel.objects")
     def test_try_next_stream_records_unknown_when_reason_omitted(
-        self, mock_update, mock_alts, _mock_info
+        self, _channel_objects, mock_update, mock_alts, _mock_info
     ):
         sm = _make_switchable_manager(current_stream_id=100)
         mock_alts.return_value = [{"stream_id": 200, "profile_id": 7}]
@@ -463,10 +468,11 @@ class AlternateStreamSkipTests(SimpleTestCase):
         alternate.id = 200
         alternate.name = "Feed B"
         alternate.m3u_account.is_active = True
-        alternate.m3u_account.profiles.filter.return_value = [profile]
+        alternate.m3u_account.profiles.select_related.return_value.filter.return_value = [
+            profile
+        ]
 
         streams_qs = MagicMock()
-        streams_qs.values_list.return_value = [100, 200]
         streams_qs.__iter__ = lambda self: iter([current, alternate])
         channel = MagicMock()
         channel.streams.select_related.return_value.order_by.return_value = streams_qs

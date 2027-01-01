@@ -1,7 +1,7 @@
 """Single-winner release of an M3U profile slot from live-proxy Redis state.
 
 Overlapping teardowns (API stop plus CHANNEL_STOP, or release_stream plus the
-metadata fallback) must decrement profile_connections exactly once. The
+metadata fallback) must decrement the profile's connection count exactly once. The
 m3u_profile field on the worker metadata hash is the shared token: whoever
 removes it releases the slot. If release_profile_slot fails or abandons after
 the claim, the token is restored so another teardown can finish the release.

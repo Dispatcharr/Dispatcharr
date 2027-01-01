@@ -20,6 +20,7 @@ from dispatcharr.utils import get_client_ip, network_access_allowed
 from .redis_keys import RedisKeys
 from apps.channels.access import channels_queryset_for_user
 from apps.channels.models import Channel, Stream
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.accounts.models import User
 from apps.accounts.xc_auth import authorize_xc_client
 from core.models import CoreSettings, PROXY_PROFILE_NAME, StreamProfile
@@ -28,7 +29,7 @@ from rest_framework.permissions import AllowAny
 from apps.accounts.permissions import IsAdmin
 from .constants import ChannelState, ChannelMetadataField
 from .services.channel_service import ChannelService
-from core.utils import send_websocket_update
+from core.utils import is_uuid, send_websocket_update
 from .url_utils import (
     generate_stream_url,
     get_stream_info_for_switch,
@@ -424,18 +425,28 @@ def _handle_redirect_stream(channel, channel_id, client_id, user, allowed_m3u_pr
             logger.warning(f"[{client_id}] Primary stream URL failed validation: {message}")
 
             # Track tried streams to avoid loops. Use the stream actually chosen
-            # for this request (not Redis channel_stream), since Redirect
+            # for this request (not the channel's Redis assignment), since Redirect
             # allowlist selection does not write a shared assignment.
             tried_streams = {resolved_stream_id}
 
-            alternates = get_alternate_streams(channel_id, resolved_stream_id, allowed_m3u_profiles)
+            # A slot this request did not reserve belongs to a running channel
+            # worker, and this viewer's connection is in addition to it.
+            alternates = get_alternate_streams(
+                channel_id,
+                resolved_stream_id,
+                allowed_m3u_profiles,
+                owns_channel_slot=slot_reserved,
+                channel=channel,
+            )
 
             for alt in alternates:
                 if alt["stream_id"] in tried_streams:
                     continue
                 tried_streams.add(alt["stream_id"])
 
-                alt_info = get_stream_info_for_switch(channel_id, alt["stream_id"], alt["profile_id"])
+                alt_info = get_stream_info_for_switch(
+                    channel_id, alt["stream_id"], alt["profile_id"], channel=channel
+                )
                 if "error" in alt_info:
                     logger.warning(
                         f"[{client_id}] Error getting alternate stream info: {alt_info['error']}"
@@ -770,28 +781,28 @@ def stream_ts(
                         )  # 503 Service Unavailable is appropriate here
 
                     # generate_stream_url() called get_stream() which allocated a connection
-                    # slot (INCR'd profile_connections) - track this for cleanup on error
+                    # slot (INCR'd the profile's connection count), track it for cleanup on error
                     if needs_initialization and slot_reserved:
                         connection_allocated = True
 
                     # generate_stream_url already resolved the stream. Scoped previews
-                    # carry the M3U profile in the worker id; channels read the bare
-                    # assignment keys; default stream previews use :preview.
+                    # carry the M3U profile in the worker id; channels read their
+                    # assignment keys; default stream previews read the preview key.
                     stream_id = resolved_stream_id
                     _stream_key, m3u_profile_id = parse_preview_worker_id(channel_id)
                     if m3u_profile_id is None and proxy_server.redis_client:
                         if isinstance(channel, Channel):
                             stream_id_bytes = proxy_server.redis_client.get(
-                                f"channel_stream:{channel.id}"
+                                M3URedisKeys.channel_stream(channel.id)
                             )
                             if stream_id_bytes:
                                 stream_id = int(stream_id_bytes)
                             profile_id_bytes = proxy_server.redis_client.get(
-                                f"stream_profile:{stream_id}"
+                                M3URedisKeys.channel_profile(channel.id)
                             )
                         elif isinstance(channel, Stream) and stream_id is not None:
                             profile_id_bytes = proxy_server.redis_client.get(
-                                Stream.preview_profile_key(stream_id)
+                                M3URedisKeys.preview_profile(stream_id)
                             )
                         else:
                             profile_id_bytes = None
@@ -1193,13 +1204,18 @@ def change_stream(request, channel_id):
         stream_id = data.get("stream_id")
         m3u_profile_id = None
         stream_name = None
+        channel = None
 
         # If stream_id is provided, get the URL and user_agent from it
         if stream_id:
             logger.info(
                 f"Stream ID {stream_id} provided, looking up stream info for channel {channel_id}"
             )
-            stream_info = get_stream_info_for_switch(channel_id, stream_id)
+            # Loaded once for the lookup and the switch. The lookup rejects an
+            # id that is not a channel.
+            if is_uuid(channel_id):
+                channel = Channel.objects.filter(uuid=channel_id).first()
+            stream_info = get_stream_info_for_switch(channel_id, stream_id, channel=channel)
 
             if "error" in stream_info:
                 return JsonResponse(
@@ -1223,7 +1239,8 @@ def change_stream(request, channel_id):
         # Use the service layer instead of direct implementation
         # Pass stream_id to ensure proper connection tracking
         result = ChannelService.change_stream_url(
-            channel_id, new_url, user_agent, stream_id, m3u_profile_id, stream_name=stream_name
+            channel_id, new_url, user_agent, stream_id, m3u_profile_id, stream_name=stream_name,
+            channel=channel,
         )
 
         if result.get("status") == "error":
@@ -1232,7 +1249,7 @@ def change_stream(request, channel_id):
                     "error": result.get("message", "Unknown error"),
                     "diagnostics": result.get("diagnostics", {}),
                 },
-                status=404,
+                status=result.get("http_status", 404),
             )
 
         if result.get("success") is False:
@@ -1401,30 +1418,17 @@ def next_stream(request, channel_id):
 
         # First check if channel is active in Redis
         current_stream_id = None
-        profile_id = None
 
         if proxy_server.redis_client:
-            metadata_key = RedisKeys.channel_metadata(channel_id)
-            if proxy_server.redis_client.exists(metadata_key):
-                # Get current stream ID from Redis
-                stream_id_bytes = proxy_server.redis_client.hget(
-                    metadata_key, ChannelMetadataField.STREAM_ID
+            # Get current stream ID from Redis
+            stream_id_bytes = proxy_server.redis_client.hget(
+                RedisKeys.channel_metadata(channel_id), ChannelMetadataField.STREAM_ID
+            )
+            if stream_id_bytes:
+                current_stream_id = int(stream_id_bytes)
+                logger.info(
+                    f"Found current stream ID {current_stream_id} in Redis for channel {channel_id}"
                 )
-                if stream_id_bytes:
-                    current_stream_id = int(stream_id_bytes)
-                    logger.info(
-                        f"Found current stream ID {current_stream_id} in Redis for channel {channel_id}"
-                    )
-
-                    # Get M3U profile from Redis if available
-                    profile_id_bytes = proxy_server.redis_client.hget(
-                        metadata_key, ChannelMetadataField.M3U_PROFILE
-                    )
-                    if profile_id_bytes:
-                        profile_id = int(profile_id_bytes)
-                        logger.info(
-                            f"Found M3U profile ID {profile_id} in Redis for channel {channel_id}"
-                        )
 
         if not current_stream_id:
             # Channel is not running
@@ -1476,7 +1480,7 @@ def next_stream(request, channel_id):
         )
 
         # Get full stream info including URL for the next stream
-        stream_info = get_stream_info_for_switch(channel_id, next_stream_id)
+        stream_info = get_stream_info_for_switch(channel_id, next_stream_id, channel=channel)
 
         if "error" in stream_info:
             return JsonResponse(
@@ -1496,6 +1500,7 @@ def next_stream(request, channel_id):
             next_stream_id,
             stream_info.get("m3u_profile_id"),
             stream_name=stream_info.get("stream_name"),
+            channel=channel,
         )
 
         if result.get("status") == "error":
@@ -1506,7 +1511,7 @@ def next_stream(request, channel_id):
                     "current_stream_id": current_stream_id,
                     "next_stream_id": next_stream_id,
                 },
-                status=404,
+                status=result.get("http_status", 404),
             )
 
         if result.get("success") is False:

@@ -13,6 +13,7 @@ mean anything:
    ``max_retries`` / the retry window, so a URL that keeps dying eventually
    fails over instead of reconnecting forever.
 """
+import threading
 import time
 from unittest.mock import patch
 
@@ -31,6 +32,7 @@ def _make_manager(**overrides):
     sm.channel_id = "test-channel"
     sm.channel_name = "Test Channel"
     sm.url = "http://example.com/stream.ts"
+    sm._switch_lock = threading.RLock()
     sm.running = True
     sm.connected = True
     sm.stop_requested = False

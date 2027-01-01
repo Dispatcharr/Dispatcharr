@@ -18,13 +18,11 @@ from urllib.parse import unquote, urlparse
 
 from redis.exceptions import WatchError
 
+from apps.m3u.redis_keys import M3URedisKeys
+
 logger = logging.getLogger(__name__)
 
 ReserveFailureReason = Literal["profile_full", "credential_full"]
-
-PROFILE_CONNECTIONS_KEY = "profile_connections:{profile_id}"
-PROFILE_CREDENTIAL_RELEASE_KEY = "profile_credential_release:{profile_id}"
-SERVER_GROUP_CONNECTIONS_KEY = "server_group_connections:{group_id}:{fingerprint}"
 
 RELEASE_MAX_ATTEMPTS = 10
 
@@ -46,23 +44,6 @@ _XC_SHORT_FORM_RESERVED_FIRST_SEGMENTS = frozenset(
         "xmltv.php",
     }
 )
-
-
-def profile_connections_key(profile_id: int) -> str:
-    return PROFILE_CONNECTIONS_KEY.format(profile_id=profile_id)
-
-
-def profile_credential_release_key(profile_id: int) -> str:
-    """Redis key storing the credential counter to release when the profile row is gone."""
-    return PROFILE_CREDENTIAL_RELEASE_KEY.format(profile_id=profile_id)
-
-
-def server_group_connections_key(group_id: int, fingerprint: str) -> str:
-    """Redis key for per-credential usage within a ServerGroup."""
-    return SERVER_GROUP_CONNECTIONS_KEY.format(
-        group_id=group_id,
-        fingerprint=fingerprint[:16],
-    )
 
 
 def compute_credential_fingerprint(username: str, password: str) -> Optional[str]:
@@ -208,11 +189,11 @@ def _credential_counter_key(profile, group) -> Optional[str]:
     fingerprint = get_profile_credential_fingerprint(profile)
     if not fingerprint:
         return None
-    return server_group_connections_key(group.id, fingerprint)
+    return M3URedisKeys.server_group_connections(group.id, fingerprint)
 
 
 def get_profile_connection_count(profile, redis_client) -> int:
-    return int(redis_client.get(profile_connections_key(profile.id)) or 0)
+    return int(redis_client.get(M3URedisKeys.profile_connections(profile.id)) or 0)
 
 
 def get_credential_connection_count(profile, redis_client) -> int:
@@ -232,7 +213,7 @@ def profile_has_capacity_for_selection(profile, redis_client) -> bool:
     return get_profile_connection_count(profile, redis_client) < profile.max_streams
 
 
-def group_has_capacity_for_profile(profile, redis_client) -> bool:
+def group_has_capacity_for_profile(profile, redis_client, *, held_key=None) -> bool:
     # Profiles with max_streams=0 skip credential enforcement entirely. An unlimited
     # profile in a pooled group can still stream while other accounts share the login.
     group = get_enforced_server_group_for_profile(profile)
@@ -242,6 +223,9 @@ def group_has_capacity_for_profile(profile, redis_client) -> bool:
     if not cred_key:
         # Profile is in an enforced group but its login can't be fingerprinted
         return False
+    # held_key is a slot the caller already has, which it takes over.
+    if cred_key == held_key:
+        return True
     return int(redis_client.get(cred_key) or 0) < profile.max_streams
 
 
@@ -253,55 +237,108 @@ def pool_has_capacity_for_profile(profile, redis_client) -> bool:
 
 
 def profile_available_for_channel_switch(
-    profile, redis_client, *, channel_already_on_profile: bool
+    profile,
+    redis_client,
+    *,
+    current_profile_id: Optional[int],
+    held_key: Optional[str],
 ) -> bool:
     """
     Non-mutating capacity check when selecting a profile for an in-flight channel.
 
-    If the channel already holds this profile's slots, skip re-checking capacity.
+    current_profile_id is the profile the channel is counted on and held_key is
+    the shared login slot it holds. Neither counts against the channel: staying
+    needs nothing new, and a profile on the same login takes over the slot.
     """
-    if channel_already_on_profile:
+    if profile.id == current_profile_id:
         return True
-    return pool_has_capacity_for_profile(profile, redis_client)
+    return profile_has_capacity_for_selection(
+        profile, redis_client
+    ) and group_has_capacity_for_profile(profile, redis_client, held_key=held_key)
 
 
-def move_credential_slot_on_profile_switch(
-    old_profile, new_profile, redis_client
+def recorded_credential_key(profile_id: int, redis_client) -> Optional[str]:
+    """Credential counter key recorded for a profile's live reservations."""
+    key = redis_client.get(M3URedisKeys.profile_shared_login(profile_id))
+    return key.decode() if isinstance(key, bytes) else key
+
+
+def move_profile_slot(
+    old_profile_id: int, new_profile, redis_client, *, assignment_key: str
 ) -> bool:
     """
-    Move the shared credential counter when a stream switches profiles.
+    Move a live stream's reservation to another profile, or change nothing.
 
-    Profile counters are managed separately by Channel.update_stream_profile().
-    When both profiles hold a slot on the same credential counter, the slot stays
-    where it is and only the new profile's release key is armed, so ending the
-    stream on the new profile still frees it. Returns False when the new profile's
-    credential pool is full.
+    assignment_key holds the id of the profile the stream is counted on. The
+    destination is reserved before anything is released, so concurrent switches
+    cannot both take its last slot and a refused switch keeps the slot it has.
+
+    Returns False when the destination profile or its shared login is full, or
+    when the assignment was released or changed during the reservation.
     """
-    old_slot_key = _held_credential_slot_key(old_profile)
+    held_cred_key = recorded_credential_key(old_profile_id, redis_client)
     new_slot_key = _held_credential_slot_key(new_profile)
-    if old_slot_key == new_slot_key:
-        if new_slot_key:
-            _remember_credential_release_key(new_profile.id, new_slot_key, redis_client)
-        return True
+    # Profiles sharing a login share one counter, so that slot stays where it is.
+    keeps_cred_slot = new_slot_key is not None and new_slot_key == held_cred_key
 
-    _release_credential_slot_by_profile_id(old_profile.id, redis_client)
-
-    cred_reserved, cred_key = _reserve_server_group_slot_for_profile(
-        new_profile, redis_client
-    )
-    if not cred_reserved:
-        restore_reserved, restore_key = _reserve_server_group_slot_for_profile(
-            old_profile, redis_client
-        )
-        if restore_reserved and restore_key:
-            _remember_credential_release_key(
-                old_profile.id, restore_key, redis_client
-            )
+    new_profile_key = M3URedisKeys.profile_connections(new_profile.id)
+    new_count = redis_client.incr(new_profile_key)
+    if new_profile.max_streams > 0 and new_count > new_profile.max_streams:
+        redis_client.decr(new_profile_key)
         return False
 
-    if cred_key:
-        _remember_credential_release_key(new_profile.id, cred_key, redis_client)
+    cred_key = new_slot_key
+    if not keeps_cred_slot:
+        reserved, cred_key = _reserve_server_group_slot_for_profile(
+            new_profile, redis_client, cred_key=new_slot_key
+        )
+        if not reserved:
+            redis_client.decr(new_profile_key)
+            return False
+
+    if not _replace_assignment(
+        assignment_key, old_profile_id, new_profile.id, redis_client, cred_key=cred_key
+    ):
+        redis_client.decr(new_profile_key)
+        if cred_key and not keeps_cred_slot:
+            redis_client.decr(cred_key)
+        return False
+
+    old_profile_key = M3URedisKeys.profile_connections(old_profile_id)
+    if held_cred_key and held_cred_key != cred_key:
+        release_profile_slot(old_profile_id, redis_client)
+    elif int(redis_client.get(old_profile_key) or 0) > 0:
+        redis_client.decr(old_profile_key)
     return True
+
+
+def _replace_assignment(
+    assignment_key: str,
+    old_profile_id: int,
+    new_profile_id: int,
+    redis_client,
+    *,
+    cred_key: Optional[str],
+) -> bool:
+    """
+    Point an assignment at a new profile unless it was released or changed.
+
+    The new profile's release key is written in the same transaction, so a
+    teardown that sees the new assignment also frees its login slot.
+    """
+    with redis_client.pipeline() as pipe:
+        try:
+            pipe.watch(assignment_key)
+            if int(pipe.get(assignment_key) or 0) != old_profile_id:
+                return False
+            pipe.multi()
+            pipe.set(assignment_key, new_profile_id)
+            if cred_key:
+                pipe.set(M3URedisKeys.profile_shared_login(new_profile_id), cred_key)
+            pipe.execute()
+            return True
+        except WatchError:
+            return False
 
 
 def _held_credential_slot_key(profile) -> Optional[str]:
@@ -315,7 +352,7 @@ def _held_credential_slot_key(profile) -> Optional[str]:
 def _remember_credential_release_key(
     profile_id: int, cred_key: str, redis_client
 ) -> None:
-    redis_client.set(profile_credential_release_key(profile_id), cred_key)
+    redis_client.set(M3URedisKeys.profile_shared_login(profile_id), cred_key)
 
 
 def _release_credential_slot_by_profile_id(
@@ -332,8 +369,8 @@ def _release_credential_slot_by_profile_id(
     Returns True when the pipeline committed (including a no-op when counters
     were already zero). Returns False when every attempt hit WatchError.
     """
-    release_key = profile_credential_release_key(profile_id)
-    profile_key = profile_connections_key(profile_id)
+    release_key = M3URedisKeys.profile_shared_login(profile_id)
+    profile_key = M3URedisKeys.profile_connections(profile_id)
     for _ in range(RELEASE_MAX_ATTEMPTS):
         with redis_client.pipeline() as pipe:
             try:
@@ -370,13 +407,13 @@ def _release_credential_slot_by_profile_id(
 
 
 def _reserve_server_group_slot_for_profile(
-    profile, redis_client
+    profile, redis_client, *, cred_key: Optional[str] = None
 ) -> Tuple[bool, Optional[str]]:
     group = get_enforced_server_group_for_profile(profile)
     if not group or profile.max_streams == 0:
         return True, None
 
-    cred_key = _credential_counter_key(profile, group)
+    cred_key = cred_key or _credential_counter_key(profile, group)
     if not cred_key:
         return False, None
 
@@ -397,7 +434,7 @@ def reserve_profile_slot(
     Returns (reserved, profile_count_after_attempt, failure_reason).
     failure_reason is set when reserved is False.
     """
-    profile_key = profile_connections_key(profile.id)
+    profile_key = M3URedisKeys.profile_connections(profile.id)
     profile_count = 0
 
     if profile.max_streams > 0:

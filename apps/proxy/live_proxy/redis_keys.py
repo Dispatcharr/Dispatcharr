@@ -70,9 +70,12 @@ class RedisKeys:
         return f"live:channel:{channel_id}:last_data"
 
     @staticmethod
-    def switch_status(channel_id):
-        """Key for stream switch status"""
-        return f"live:channel:{channel_id}:switch_status"
+    def switch_status(channel_id, switch_id):
+        """Key for one switch request's outcome.
+
+        Per request, so refusing one request cannot overwrite another's result.
+        """
+        return f"live:channel:{channel_id}:switch_status:{switch_id}"
 
     @staticmethod
     def worker_heartbeat(worker_id):

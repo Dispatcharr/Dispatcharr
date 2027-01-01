@@ -1999,7 +1999,7 @@ class TimeshiftPoolLockQueryTests(TestCase):
 
 
 class TimeshiftHandoffSlotAccountingTests(TestCase):
-    """profile_connections stays accurate across catch-up reconnects.
+    """The profile connection count stays accurate across catch-up reconnects.
 
     A counter stands in for the profile slot accounting: one live stream
     already holds a slot, and the catch-up session reserves a second one.

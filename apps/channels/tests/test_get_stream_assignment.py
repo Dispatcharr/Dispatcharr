@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.channels.models import Channel, ChannelStream, Stream
 from apps.m3u.models import M3UAccount, M3UAccountProfile
 from apps.proxy.live_proxy.constants import ChannelMetadataField, ChannelState
@@ -11,7 +12,7 @@ from apps.proxy.live_proxy.redis_keys import RedisKeys
 
 
 class FakeAssignmentRedis:
-    """In-memory Redis for channel_stream assignment tests."""
+    """In-memory Redis for channel stream assignment tests."""
 
     def __init__(self):
         self._strings = {}
@@ -107,8 +108,8 @@ class ChannelGetStreamAssignmentTests(TestCase):
         self.metadata_key = RedisKeys.channel_metadata(str(self.channel.uuid))
 
     def _seed_assignment(self):
-        self.redis.set(f"channel_stream:{self.channel.id}", self.stream.id)
-        self.redis.set(f"stream_profile:{self.stream.id}", self.profile.id)
+        self.redis.set(M3URedisKeys.channel_stream(self.channel.id), self.stream.id)
+        self.redis.set(M3URedisKeys.channel_profile(self.channel.id), self.profile.id)
 
     @patch("apps.channels.models.RedisClient.get_client")
     @patch("apps.channels.models.reserve_profile_slot")
@@ -174,7 +175,7 @@ class ChannelGetStreamAssignmentTests(TestCase):
         self._seed_assignment()
 
         self.assertTrue(
-            self.channel._stream_assignment_is_reusable(self.redis, self.stream.id)
+            self.channel._stream_assignment_is_reusable(self.redis)
         )
 
     @patch("apps.channels.models.RedisClient.get_client")
@@ -187,7 +188,7 @@ class ChannelGetStreamAssignmentTests(TestCase):
         )
 
         self.assertFalse(
-            self.channel._stream_assignment_is_reusable(self.redis, self.stream.id)
+            self.channel._stream_assignment_is_reusable(self.redis)
         )
 
 
@@ -212,7 +213,7 @@ class StreamScopedPreviewAssignmentTests(TestCase):
             m3u_account=self.account,
             stream_hash="scopedhash",
         )
-        self.scoped_key = f"stream_profile:{self.stream.id}:p{self.profile.id}"
+        self.scoped_key = M3URedisKeys.pinned_preview_profile(self.stream.id, self.profile.id)
         self.metadata_key = RedisKeys.channel_metadata(
             f"scopedhash.p{self.profile.id}"
         )
@@ -229,8 +230,8 @@ class StreamScopedPreviewAssignmentTests(TestCase):
         self.assertEqual(result, (self.stream.id, self.profile.id, None, True))
         mock_reserve.assert_called_once()
         self.assertTrue(self.redis.exists(self.scoped_key))
-        self.assertFalse(self.redis.exists(f"stream_profile:{self.stream.id}"))
-        self.assertFalse(self.redis.exists(f"channel_stream:{self.stream.id}"))
+        self.assertFalse(self.redis.exists(M3URedisKeys.channel_profile(self.stream.id)))
+        self.assertFalse(self.redis.exists(M3URedisKeys.channel_stream(self.stream.id)))
 
     @patch("apps.channels.models.RedisClient.get_client")
     @patch("apps.channels.models.reserve_profile_slot")
@@ -301,14 +302,14 @@ class StreamScopedPreviewAssignmentTests(TestCase):
     ):
         mock_get_client.return_value = self.redis
         self.redis.set(self.scoped_key, self.profile.id)
-        self.redis.set(f"stream_profile:{self.stream.id}", self.profile.id)
+        self.redis.set(M3URedisKeys.channel_profile(99), self.profile.id)
 
         released = self.stream.release_stream(m3u_profile_id=self.profile.id)
 
         self.assertTrue(released)
         mock_release.assert_called_once_with(self.profile.id, self.redis)
         self.assertFalse(self.redis.exists(self.scoped_key))
-        self.assertTrue(self.redis.exists(f"stream_profile:{self.stream.id}"))
+        self.assertTrue(self.redis.exists(M3URedisKeys.channel_profile(99)))
 
     @patch("apps.channels.models.RedisClient.get_client")
     @patch("apps.proxy.live_proxy.slot_release.release_profile_slot")
@@ -364,8 +365,8 @@ class StreamDefaultPreviewAssignmentTests(TestCase):
             m3u_account=self.account,
             stream_hash="defaulthash",
         )
-        self.preview_key = Stream.preview_profile_key(self.stream.id)
-        self.channel_key = f"stream_profile:{self.stream.id}"
+        self.preview_key = M3URedisKeys.preview_profile(self.stream.id)
+        self.channel_key = M3URedisKeys.channel_profile(99)
         self.metadata_key = RedisKeys.channel_metadata(self.stream.stream_hash)
 
     @patch("apps.channels.models.RedisClient.get_client")
@@ -381,7 +382,7 @@ class StreamDefaultPreviewAssignmentTests(TestCase):
         mock_reserve.assert_called_once()
         self.assertTrue(self.redis.exists(self.preview_key))
         self.assertFalse(self.redis.exists(self.channel_key))
-        self.assertFalse(self.redis.exists(f"channel_stream:{self.stream.id}"))
+        self.assertFalse(self.redis.exists(M3URedisKeys.channel_stream(self.stream.id)))
 
     @patch("apps.channels.models.RedisClient.get_client")
     @patch("apps.channels.models.reserve_profile_slot", return_value=(True, 2, None))
@@ -391,7 +392,7 @@ class StreamDefaultPreviewAssignmentTests(TestCase):
         """Previewing a stream a channel started on must take its own slot."""
         mock_get_client.return_value = self.redis
         self.redis.set(self.channel_key, self.profile.id)
-        self.redis.set("channel_stream:99", self.stream.id)
+        self.redis.set(M3URedisKeys.channel_stream(99), self.stream.id)
 
         result = self.stream.get_stream()
 
@@ -399,7 +400,7 @@ class StreamDefaultPreviewAssignmentTests(TestCase):
         mock_reserve.assert_called_once()
         self.assertEqual(int(self.redis.get(self.preview_key)), self.profile.id)
         self.assertEqual(int(self.redis.get(self.channel_key)), self.profile.id)
-        self.assertEqual(int(self.redis.get("channel_stream:99")), self.stream.id)
+        self.assertEqual(int(self.redis.get(M3URedisKeys.channel_stream(99))), self.stream.id)
 
     @patch("apps.channels.models.RedisClient.get_client")
     @patch("apps.proxy.live_proxy.slot_release.release_profile_slot")

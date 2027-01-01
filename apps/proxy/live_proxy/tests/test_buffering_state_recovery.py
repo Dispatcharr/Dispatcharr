@@ -5,6 +5,7 @@ once the in-memory buffering flag is cleared. The switch path writes ACTIVE
 (same as normal buffering recovery) so mid-session clients are not forced
 through the connecting init-wait path.
 """
+import threading
 from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
@@ -47,6 +48,8 @@ def _make_stream_manager(redis_client, buffering_timeout=1.0):
     sm.buffering_start_time = 0.0
     sm.buffering_timeout_error_stream_id = StreamManager._NO_BUFFERING_TIMEOUT_ERROR
     sm.current_stream_id = None
+    sm.url = "http://current"
+    sm._switch_lock = threading.RLock()
     sm._buffering_state_written_at = 0.0
     sm._last_buffering_event_at = None
     sm._last_buffering_event_stream_id = None

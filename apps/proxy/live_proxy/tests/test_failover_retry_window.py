@@ -1,4 +1,5 @@
 """Tests for connection retry idle reset and stable-playback failover reset."""
+import threading
 import time
 from unittest.mock import patch
 
@@ -16,6 +17,8 @@ def _make_manager(**overrides):
     sm._last_failure_time = None
     sm.retry_count = 0
     sm.current_stream_id = 100
+    sm.url = "http://current"
+    sm._switch_lock = threading.RLock()
     sm.tried_stream_ids = {100, 200, 300}
     sm._failover_rotation_passes = 0
     sm._rotation_cooldown_until = None
@@ -52,7 +55,8 @@ class FailoverProfileSelectionTests(SimpleTestCase):
         }
 
         self.assertTrue(sm._try_next_stream())
-        mock_info.assert_called_once_with("test-channel", 200, 7)
+        # "test-channel" is not a channel id, so there is no channel to hand on.
+        mock_info.assert_called_once_with("test-channel", 200, 7, channel=None)
         self.assertEqual(mock_update.call_args.args[:3], ("http://second-login", 200, 7))
 
 

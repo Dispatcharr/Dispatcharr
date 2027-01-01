@@ -13,6 +13,7 @@ import time
 import os
 import json
 import gevent
+from apps.m3u.redis_keys import M3URedisKeys
 from apps.proxy.config import TSConfig as Config
 from core.utils import RedisClient, is_uuid
 from .utils import log_system_event
@@ -26,7 +27,13 @@ from .output.hls.manager import HLSOutputManager
 from .output.hls.waiters import notify_playlist_ready
 from .output.profile.manager import OutputProfileManager, PROFILE_STATE_ACTIVE
 from .redis_keys import RedisKeys
-from .constants import ChannelState, EventType, ChannelMetadataField, REDIS_TTL_DEFAULT
+from .constants import (
+    ChannelState,
+    EventType,
+    ChannelMetadataField,
+    SwitchOutcome,
+    REDIS_TTL_DEFAULT,
+)
 from .config_helper import ConfigHelper
 from .utils import get_logger
 
@@ -164,6 +171,46 @@ class ProxyServer:
         except Exception as e:
             logger.error(f"Failed to schedule {getattr(fn, '__name__', fn)} on hub: {e}")
 
+    def _handle_stream_switch(self, channel_id, data):
+        """Apply a switch another worker asked for and report its outcome."""
+        from .services.channel_service import ChannelService
+
+        new_url = data.get("url")
+        manager = self.stream_managers.get(channel_id)
+        if not new_url or manager is None:
+            return
+
+        try:
+            outcome = ChannelService.apply_manual_switch(
+                manager,
+                channel_id,
+                new_url,
+                data.get("user_agent"),
+                data.get("stream_id"),
+                data.get("m3u_profile_id"),
+                data.get("stream_name"),
+            )
+        except Exception as e:
+            logger.error(f"Error switching stream for channel {channel_id}: {e}", exc_info=True)
+            outcome = SwitchOutcome.FAILED
+        finally:
+            close_old_connections()
+
+        if self.redis_client:
+            self.redis_client.setex(
+                RedisKeys.switch_status(channel_id, data.get("switch_id")), 60, outcome
+            )
+            self.redis_client.publish(
+                f"live:events:{channel_id}",
+                json.dumps({
+                    "event": EventType.STREAM_SWITCHED,
+                    "channel_id": channel_id,
+                    "success": outcome == SwitchOutcome.SWITCHED,
+                    "url": new_url,
+                    "timestamp": time.time(),
+                }),
+            )
+
     def _start_event_listener(self):
         """Listen for events from other workers"""
         if not self.redis_client:
@@ -239,85 +286,9 @@ class ProxyServer:
 
                                     elif event_type == EventType.STREAM_SWITCH:
                                         logger.info(f"Owner received {EventType.STREAM_SWITCH} request for channel {channel_id}")
-                                        # Handle stream switch request
-                                        new_url = data.get("url")
-                                        user_agent = data.get("user_agent")
-                                        event_stream_id = data.get("stream_id")
-                                        event_m3u_profile_id = data.get("m3u_profile_id")
-                                        event_stream_name = data.get("stream_name")
-
-                                        if new_url and channel_id in self.stream_managers:
-                                            # Mark the switch as in-progress in Redis so other workers know to wait
-                                            status_key = RedisKeys.switch_status(channel_id)
-                                            if self.redis_client:
-                                                self.redis_client.setex(status_key, 60, "switching")
-
-                                            stream_manager = self.stream_managers[channel_id]
-                                            url_changed = new_url != stream_manager.url
-                                            if not url_changed:
-                                                # update_url() returns False for same URL; still success so metadata refreshes
-                                                logger.info(f"Channel {channel_id} already using requested URL, refreshing metadata only")
-                                                success = True
-                                            else:
-                                                success = stream_manager.update_url(new_url, event_stream_id, event_m3u_profile_id, reason='manual')
-
-                                            if success:
-                                                stream_manager.reset_failover_rotation_state()
-                                                logger.info(f"Stream switch initiated for channel {channel_id}")
-
-                                                if self.redis_client:
-                                                    try:
-                                                        from .services.channel_service import ChannelService
-                                                        ChannelService._update_channel_metadata(
-                                                            channel_id, new_url, user_agent,
-                                                            event_stream_id, event_m3u_profile_id,
-                                                            event_stream_name,
-                                                            switch_reason='manual' if url_changed else None,
-                                                        )
-                                                    except Exception as e:
-                                                        logger.error(f"Error updating switch metadata for channel {channel_id}: {e}", exc_info=True)
-
-                                                # Publish confirmation
-                                                switch_result = {
-                                                    "event": EventType.STREAM_SWITCHED,  # Use constant instead of string
-                                                    "channel_id": channel_id,
-                                                    "success": True,
-                                                    "url": new_url,
-                                                    "timestamp": time.time()
-                                                }
-                                                self.redis_client.publish(
-                                                    f"live:events:{channel_id}",
-                                                    json.dumps(switch_result)
-                                                )
-
-                                                if self.redis_client:
-                                                    self.redis_client.setex(status_key, 60, "switched")
-                                            else:
-                                                logger.error(f"Failed to switch stream for channel {channel_id}")
-
-                                                # Roll back the URL in metadata to what the manager will
-                                                # actually reconnect to. The non-owner may have pre-written
-                                                # the desired URL; use stream_manager.url (the ground truth)
-                                                # so Redis is consistent with the live stream.
-                                                if self.redis_client:
-                                                    metadata_key = RedisKeys.channel_metadata(channel_id)
-                                                    self.redis_client.hset(metadata_key, "url", stream_manager.url)
-
-                                                # Publish failure
-                                                switch_result = {
-                                                    "event": EventType.STREAM_SWITCHED,
-                                                    "channel_id": channel_id,
-                                                    "success": False,
-                                                    "url": new_url,
-                                                    "timestamp": time.time()
-                                                }
-                                                self.redis_client.publish(
-                                                    f"live:events:{channel_id}",
-                                                    json.dumps(switch_result)
-                                                )
-
-                                                if self.redis_client:
-                                                    self.redis_client.setex(status_key, 60, "failed")
+                                        # Spawn so a second request is received, and refused,
+                                        # while this one is still switching.
+                                        gevent.spawn(self._handle_stream_switch, channel_id, data)
                                     elif event_type == EventType.CHANNEL_STOP:
                                         requester_worker_id = data.get("requester_worker_id")
                                         logger.info(
@@ -2405,8 +2376,6 @@ class ProxyServer:
         if not self.redis_client:
             return False
 
-        from apps.channels.models import Stream
-
         from .slot_release import claim_and_release_profile_slot
         from .url_utils import parse_preview_worker_id
 
@@ -2443,21 +2412,19 @@ class ProxyServer:
                 stream_id = None
 
         if is_uuid(channel_id):
-            # Channel workers own bare stream_profile / channel_stream keys.
+            # Channel workers own the channel assignment keys.
             if meta_channel_id:
-                self.redis_client.delete(f"channel_stream:{meta_channel_id}")
-            if stream_id is not None:
-                self.redis_client.delete(f"stream_profile:{stream_id}")
+                self.redis_client.delete(M3URedisKeys.channel_stream(meta_channel_id))
+                self.redis_client.delete(M3URedisKeys.channel_profile(meta_channel_id))
         elif stream_id is not None:
-            # Stream preview workers own :preview or :p{id} keys only. Never
-            # delete a live channel's bare stream_profile assignment.
+            # Stream preview workers own preview keys only.
             _stream_key, scoped_profile_id = parse_preview_worker_id(channel_id)
             if scoped_profile_id is not None:
                 self.redis_client.delete(
-                    f"stream_profile:{stream_id}:p{scoped_profile_id}"
+                    M3URedisKeys.pinned_preview_profile(stream_id, scoped_profile_id)
                 )
             else:
-                self.redis_client.delete(Stream.preview_profile_key(stream_id))
+                self.redis_client.delete(M3URedisKeys.preview_profile(stream_id))
 
         released = claim_and_release_profile_slot(
             self.redis_client,
@@ -2499,9 +2466,9 @@ class ProxyServer:
         total_deleted = 0
 
         try:
-            # Release the M3U profile slot while channel_stream / metadata still exist.
-            # Scanning live:channel keys first deletes metadata and breaks release
-            # fallbacks, leaving profile_connections counters stuck.
+            # Release the M3U profile slot while the assignment keys and metadata
+            # still exist. Scanning live:channel keys first deletes metadata and
+            # breaks release fallbacks, leaving profile connection counts stuck.
             self._release_stream_resources(channel_id)
 
             if self.redis_client:

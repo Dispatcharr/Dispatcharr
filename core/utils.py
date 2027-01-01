@@ -930,9 +930,9 @@ def _connect_profile_used(channel_obj, channel_id):
     """Return the Stream Profile name Connect should report for a channel event.
 
     Stats reads the Stream Profile from live channel metadata. Playback stores
-    that same id when the channel starts. The Redis key
-    ``stream_profile:{stream_id}`` is the M3U account profile assignment and is
-    a different id space, so Connect must not treat it as a Stream Profile id.
+    that same id when the channel starts. ``M3URedisKeys.channel_profile`` holds
+    the M3U account profile assignment, which is a different id space, so Connect
+    must not treat it as a Stream Profile id.
     """
     from apps.proxy.live_proxy.constants import ChannelMetadataField
     from apps.proxy.live_proxy.redis_keys import RedisKeys
@@ -971,6 +971,7 @@ def dispatch_event_system(event_type, channel_id=None, channel_name=None, **deta
     try:
         from apps.connect.utils import trigger_event
         from apps.channels.models import Channel, Stream
+        from apps.m3u.redis_keys import M3URedisKeys
         from core.utils import RedisClient
 
         payload = dict(details)
@@ -992,7 +993,7 @@ def dispatch_event_system(event_type, channel_id=None, channel_name=None, **deta
         if not stream_id and channel_obj:
             try:
                 redis = RedisClient.get_client()
-                sid = redis.get(f"channel_stream:{channel_obj.id}")
+                sid = redis.get(M3URedisKeys.channel_stream(channel_obj.id))
                 if sid:
                     stream_id = int(sid)
             except Exception:

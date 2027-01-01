@@ -1,5 +1,6 @@
 """Stream connection management for TS proxy"""
 
+import functools
 import threading
 import time
 import socket
@@ -7,6 +8,7 @@ import requests
 import subprocess
 import gevent
 import re
+from contextlib import contextmanager
 from django.db import connection, close_old_connections
 from apps.proxy.config import TSConfig as Config
 from apps.proxy.ts_psi import find_ts_sync
@@ -29,6 +31,7 @@ from ..constants import ChannelState, StreamType, ChannelMetadataField
 from ..config_helper import ConfigHelper
 from ..url_utils import get_alternate_streams, get_stream_info_for_switch, get_stream_object
 from ..utils import expand_random_user_agent, resolve_channel_display_name
+from core.utils import is_uuid
 
 logger = get_logger()
 
@@ -36,6 +39,15 @@ logger = get_logger()
 def _present(**fields):
     """Drop unset fields so system events do not persist (or display) null values."""
     return {key: value for key, value in fields.items() if value is not None}
+
+
+def _holds_switch_lock(method):
+    """Run a StreamManager method while no other switch on the channel is running."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._switch_lock:
+            return method(self, *args, **kwargs)
+    return wrapper
 
 
 class StreamManager:
@@ -82,6 +94,10 @@ class StreamManager:
         self.url_switching = False
         self.url_switch_start_time = 0
         self.url_switch_timeout = ConfigHelper.url_switch_timeout()
+        self.switch_refused = False
+        # One switch at a time, so the counted profile and the playing URL
+        # always come from the same switch.
+        self._switch_lock = threading.RLock()
         self.buffering = False
         self.buffering_timeout = ConfigHelper.buffering_timeout()
         self.buffering_speed = ConfigHelper.buffering_speed()
@@ -2387,8 +2403,19 @@ class StreamManager:
             except Exception as e:
                 logger.debug(f"Error flushing final bitrate to DB for channel {self.channel_id}: {e}")
 
+    @contextmanager
+    def claim_switch(self):
+        """Yield True while holding the switch lock, or False if a switch is running."""
+        claimed = self._switch_lock.acquire(blocking=False)
+        try:
+            yield claimed
+        finally:
+            if claimed:
+                self._switch_lock.release()
+
+    @_holds_switch_lock
     def update_url(self, new_url, stream_id=None, m3u_profile_id=None, reason=None,
-                   previous_stream_name=None, previous_provider_name=None):
+                   previous_stream_name=None, previous_provider_name=None, channel=None):
         """Update stream URL and reconnect with proper cleanup for both HTTP and transcode sessions.
 
         reason (buffering_timeout, max_retries_exceeded, health_monitor or manual;
@@ -2397,7 +2424,13 @@ class StreamManager:
         previous_provider_name describe the stream being left; failover passes
         them from the alternate-stream lookup, while manual switches fall back
         to the stream_name still held in the channel metadata hash.
+
+        Returns False without touching the running connection when the new
+        profile's connection slot cannot be taken. switch_refused is then True
+        if the profile had no free connection. Read it before releasing a
+        claim_switch(), or a later switch may reset it.
         """
+        self.switch_refused = False
         if new_url == self.url:
             logger.info(f"URL unchanged: {new_url}")
             return False
@@ -2417,25 +2450,19 @@ class StreamManager:
 
         from django.db import connection
 
-        # Update stream profile if we're switching streams
-        if self.current_stream_id and stream_id and self.current_stream_id != stream_id:
+        # Take the new profile's slot before closing anything, so a refused
+        # switch leaves the current stream playing.
+        if stream_id and m3u_profile_id:
             try:
-                # Get the channel by UUID
-                channel = Channel.objects.get(uuid=self.channel_id)
-
-                # Get stream to find its profile
-                #new_stream = Stream.objects.get(pk=stream_id)
-
-                # Use the new method to update the profile and manage connection counts
-                if m3u_profile_id:
-                    success = channel.update_stream_profile(m3u_profile_id)
-                    if success:
-                        logger.debug(f"Updated m3u profile for channel {self.channel_id} to use profile from stream {stream_id}")
-                    else:
-                        logger.warning(f"Failed to update stream profile for channel {self.channel_id}")
+                if channel is None:
+                    channel = Channel.objects.get(uuid=self.channel_id)
+                if not channel.update_stream_profile(m3u_profile_id):
+                    self.switch_refused = True
+                    return False
 
             except Exception as e:
                 logger.error(f"Error updating stream profile for channel {self.channel_id}: {e}")
+                return False
 
             finally:
                 # Always close database connection after profile update
@@ -3234,14 +3261,33 @@ class StreamManager:
         Returns:
             bool: True if successfully switched to a new stream, False otherwise
         """
+        failing_url = self.url
+        with self._switch_lock:
+            if self.url != failing_url:
+                # Another switch replaced this URL while we waited for it.
+                return True
+            return self._switch_to_alternate_stream(reason, previous_stream_info)
+
+    def _switch_to_alternate_stream(self, reason, previous_stream_info):
+        """The body of _try_next_stream, run while holding the switch lock."""
         if previous_stream_info is None:
             previous_stream_info = {}
         try:
             logger.info(f"Trying to find alternative stream for channel {self.channel_id}, current stream ID: {self.current_stream_id}")
 
+            # Loaded once and handed to each step. Stream previews have no channel.
+            channel = (
+                Channel.objects.filter(uuid=self.channel_id).first()
+                if is_uuid(self.channel_id)
+                else None
+            )
+
             # Get alternate streams excluding the current one
             alternate_streams = get_alternate_streams(
-                self.channel_id, self.current_stream_id, current_stream_info=previous_stream_info
+                self.channel_id,
+                self.current_stream_id,
+                current_stream_info=previous_stream_info,
+                channel=channel,
             )
             logger.info(f"Found {len(alternate_streams)} potential alternate streams for channel {self.channel_id}")
 
@@ -3322,7 +3368,9 @@ class StreamManager:
 
                 # Get stream info including URL using the profile_id we already have
                 logger.info(f"Trying next stream ID {stream_id} with profile ID {profile_id} for channel {self.channel_id}")
-                stream_info = get_stream_info_for_switch(self.channel_id, stream_id, profile_id)
+                stream_info = get_stream_info_for_switch(
+                    self.channel_id, stream_id, profile_id, channel=channel
+                )
 
                 if 'error' in stream_info or not stream_info.get('url'):
                     logger.error(f"Error getting info for stream {stream_id} for channel {self.channel_id}: {stream_info.get('error', 'No URL')}")
@@ -3347,6 +3395,7 @@ class StreamManager:
                     new_url, stream_id, profile_id, reason=reason,
                     previous_stream_name=previous_stream_info.get('stream_name'),
                     previous_provider_name=previous_stream_info.get('provider_name'),
+                    channel=channel,
                 )
                 if not switch_result:
                     logger.error(f"Failed to update URL for stream ID {stream_id} for channel {self.channel_id}")

@@ -6,15 +6,27 @@ This separates business logic from HTTP handling in views.
 import logging
 import time
 import json
+import uuid
 import gevent
 from django.db import close_old_connections
 from apps.channels.models import Channel, Stream
+from apps.m3u.redis_keys import M3URedisKeys
 from core.utils import is_uuid
 from ..server import ProxyServer
 from ..redis_keys import RedisKeys
-from ..constants import EventType, ChannelState, ChannelMetadataField, REDIS_TTL_MEDIUM
+from ..constants import (
+    EventType,
+    ChannelState,
+    ChannelMetadataField,
+    SwitchOutcome,
+    REDIS_TTL_MEDIUM,
+)
 from ..config_helper import ConfigHelper
-from ..url_utils import get_stream_info_for_switch
+from ..url_utils import (
+    NO_CAPACITY_ERROR,
+    SWITCH_IN_PROGRESS_ERROR,
+    get_stream_info_for_switch,
+)
 from .log_parsers import (
     LogParserFactory,
     decode_audio_streams,
@@ -160,7 +172,7 @@ class ChannelService:
 
                 channel = Channel.objects.filter(uuid=channel_id).first()
                 if channel and not proxy_server.redis_client.get(
-                    f"channel_stream:{channel.id}"
+                    M3URedisKeys.channel_stream(channel.id)
                 ):
                     sid, pid, error, slot_reserved = channel.get_stream()
                     if error:
@@ -384,7 +396,70 @@ class ChannelService:
             close_old_connections()
 
     @staticmethod
-    def change_stream_url(channel_id, new_url=None, user_agent=None, target_stream_id=None, m3u_profile_id=None, stream_name=None):
+    def apply_manual_switch(manager, channel_id, new_url, user_agent=None, stream_id=None,
+                            m3u_profile_id=None, stream_name=None, channel=None):
+        """Apply a requested switch on the worker that runs the channel.
+
+        Refused while another switch is running. The switch lock is held until
+        the metadata is written, so metadata always describes the latest switch.
+
+        Returns a SwitchOutcome.
+        """
+        with manager.claim_switch() as claimed:
+            if not claimed:
+                logger.info(f"Stream switch already in progress for channel {channel_id}")
+                return SwitchOutcome.BUSY
+
+            old_url = manager.url
+            url_changed = new_url != old_url
+            if url_changed:
+                success = manager.update_url(
+                    new_url, stream_id, m3u_profile_id, reason='manual', channel=channel
+                )
+                # A refused switch changed nothing, so its metadata is left alone.
+                if not success and manager.switch_refused:
+                    return SwitchOutcome.REFUSED
+                logger.info(f"Stream URL changed from {old_url} to {new_url}, result: {success}")
+            else:
+                # update_url() returns False for the same URL. Treat it as success so
+                # the metadata is refreshed, without recording a new switch.
+                success = True
+                logger.info(f"Channel {channel_id} already using URL {new_url}, refreshing metadata only")
+
+            # A stop does not wait for switches. Writing metadata now would bring
+            # back keys its cleanup has already removed.
+            if manager.stopping:
+                return SwitchOutcome.FAILED
+
+            if success:
+                manager.reset_failover_rotation_state()
+
+            try:
+                if success:
+                    ChannelService._update_channel_metadata(
+                        channel_id, new_url, user_agent, stream_id, m3u_profile_id,
+                        stream_name,
+                        switch_reason='manual' if url_changed else None,
+                    )
+                else:
+                    # Describe whichever URL the manager will actually reconnect to.
+                    ChannelService._update_channel_metadata(channel_id, manager.url)
+            except Exception as e:
+                logger.error(f"Error updating Redis metadata: {e}", exc_info=True)
+
+            return SwitchOutcome.SWITCHED if success else SwitchOutcome.FAILED
+
+    @staticmethod
+    def _record_switch_outcome(result, outcome):
+        """Put a SwitchOutcome into a change_stream_url result."""
+        result['success'] = outcome == SwitchOutcome.SWITCHED
+        if outcome == SwitchOutcome.BUSY:
+            result.update(status='error', message=SWITCH_IN_PROGRESS_ERROR, http_status=409)
+        elif outcome == SwitchOutcome.REFUSED:
+            result.update(status='error', message=NO_CAPACITY_ERROR)
+
+    @staticmethod
+    def change_stream_url(channel_id, new_url=None, user_agent=None, target_stream_id=None, m3u_profile_id=None, stream_name=None, channel=None):
         """
         Change the URL of an existing stream.
 
@@ -394,6 +469,7 @@ class ChannelService:
             user_agent: Optional user agent to update
             target_stream_id: Optional target stream ID to switch to
             m3u_profile_id: Optional M3U profile ID to update
+            channel: The Channel for channel_id, when the caller already loaded it
 
         Returns:
             dict: Result information including success status and diagnostics
@@ -403,7 +479,7 @@ class ChannelService:
         # If no direct URL is provided but a target stream is, get URL from target stream
         stream_id = None
         if not new_url and target_stream_id:
-            stream_info = get_stream_info_for_switch(channel_id, target_stream_id)
+            stream_info = get_stream_info_for_switch(channel_id, target_stream_id, channel=channel)
             if 'error' in stream_info:
                 return {
                     'status': 'error',
@@ -425,11 +501,12 @@ class ChannelService:
         in_local_managers = channel_id in proxy_server.stream_managers
         in_local_buffers = channel_id in proxy_server.stream_buffers
 
-        # Check Redis for keys
+        # KEYS scans the whole keyspace and blocks Redis, so only run it when this
+        # worker does not hold the channel and the keys may be needed to recover it.
+        # It runs before the existence check, which can delete them.
         redis_keys = None
-        if proxy_server.redis_client:
+        if proxy_server.redis_client and not (in_local_managers or in_local_buffers):
             try:
-                # This is inefficient but used for diagnostics - in production would use more targeted checks
                 redis_keys = proxy_server.redis_client.keys(f"live:*:{channel_id}*")
                 redis_keys = [k for k in redis_keys] if redis_keys else []
             except Exception as e:
@@ -442,7 +519,7 @@ class ChannelService:
         logger.info(f"Channel {channel_id} diagnostics: "
                    f"in_local_managers={in_local_managers}, "
                    f"in_local_buffers={in_local_buffers}, "
-                   f"redis_keys_count={len(redis_keys) if redis_keys else 0}, "
+                   f"redis_keys_count={len(redis_keys) if redis_keys is not None else 'not checked'}, "
                    f"channel_exists={channel_exists}")
 
         if not channel_exists:
@@ -471,47 +548,12 @@ class ChannelService:
         # If we're the owner, update directly
         if proxy_server.am_i_owner(channel_id) and channel_id in proxy_server.stream_managers:
             logger.info(f"This worker is the owner, changing stream URL for channel {channel_id}")
-            manager = proxy_server.stream_managers[channel_id]
-            old_url = manager.url
-
-            if new_url == old_url:
-                # update_url() returns False for same URL; still success so metadata refreshes.
-                # Do not relabel stream_switch_reason: this is not a new switch.
-                success = True
-                logger.info(f"Channel {channel_id} already using URL {new_url}, refreshing metadata only")
-            else:
-                # Update the stream
-                success = manager.update_url(new_url, stream_id, m3u_profile_id, reason='manual')
-                logger.info(f"Stream URL changed from {old_url} to {new_url}, result: {success}")
-
-            if success:
-                manager.reset_failover_rotation_state()
-
-            # Update Redis metadata based on the actual outcome.
-            # On success, write the new values. On failure, restore whatever URL
-            # the manager will actually reconnect to (may be old_url if the
-            # exception happened before self.url was reassigned, or new_url if it
-            # happened after) so Redis never describes a URL that isn't in use.
-            if proxy_server.redis_client:
-                try:
-                    if success:
-                        ChannelService._update_channel_metadata(
-                            channel_id, new_url, user_agent, stream_id, m3u_profile_id,
-                            stream_name,
-                            switch_reason='manual' if new_url != old_url else None,
-                        )
-                    else:
-                        ChannelService._update_channel_metadata(channel_id, manager.url, user_agent)
-                    result['metadata_updated'] = True
-                except Exception as e:
-                    logger.error(f"Error updating Redis metadata: {e}", exc_info=True)
-                    result['metadata_updated'] = False
-
-            result.update({
-                'direct_update': True,
-                'success': success,
-                'worker_id': proxy_server.worker_id
-            })
+            outcome = ChannelService.apply_manual_switch(
+                proxy_server.stream_managers[channel_id], channel_id, new_url,
+                user_agent, stream_id, m3u_profile_id, stream_name, channel=channel,
+            )
+            result.update({'direct_update': True, 'worker_id': proxy_server.worker_id})
+            ChannelService._record_switch_outcome(result, outcome)
         else:
             # Not the owner: publish the switch event. The owner will update metadata
             # after the actual switch attempt succeeds (or roll back on failure).
@@ -519,27 +561,23 @@ class ChannelService:
             # in the pubsub message, so there is no reason to pre-write metadata here.
             logger.debug(f"This worker is not the owner, publishing stream switch event for channel {channel_id}")
             if proxy_server.redis_client:
-                status_key = RedisKeys.switch_status(channel_id)
-                try:
-                    # Clear stale status from a prior switch
-                    proxy_server.redis_client.delete(status_key)
-                except Exception as e:
-                    logger.warning(f"Could not clear switch status for channel {channel_id}: {e}")
+                switch_id = uuid.uuid4().hex
+                status_key = RedisKeys.switch_status(channel_id, switch_id)
 
                 ChannelService._publish_stream_switch_event(
-                    channel_id, new_url, user_agent, stream_id, m3u_profile_id, stream_name
+                    channel_id, new_url, user_agent, stream_id, m3u_profile_id,
+                    stream_name, switch_id,
                 )
 
-                switch_status = None
+                outcome = None
                 deadline = time.time() + STREAM_SWITCH_CONFIRM_TIMEOUT
                 while time.time() < deadline:
                     try:
-                        switch_status = proxy_server.redis_client.get(status_key)
+                        outcome = proxy_server.redis_client.get(status_key)
                     except Exception as e:
                         logger.warning(f"Error polling switch status for channel {channel_id}: {e}")
-                        switch_status = None
                         break
-                    if switch_status in ("switched", "failed"):
+                    if outcome:
                         break
                     gevent.sleep(STREAM_SWITCH_POLL_INTERVAL)
 
@@ -548,14 +586,11 @@ class ChannelService:
                     'event_published': True,
                     'worker_id': proxy_server.worker_id
                 })
+                ChannelService._record_switch_outcome(result, outcome)
 
-                if switch_status == "switched":
-                    result['success'] = True
-                elif switch_status == "failed":
-                    result['success'] = False
+                if outcome == SwitchOutcome.FAILED:
                     result['message'] = 'Owner worker failed to switch stream'
-                else:
-                    result['success'] = False
+                elif not outcome:
                     result['confirmed'] = False
                     result['message'] = (
                         f'Stream switch was not confirmed by the channel owner '
@@ -1139,7 +1174,7 @@ class ChannelService:
             close_old_connections()
 
     @staticmethod
-    def _publish_stream_switch_event(channel_id, new_url, user_agent=None, stream_id=None, m3u_profile_id=None, stream_name=None):
+    def _publish_stream_switch_event(channel_id, new_url, user_agent=None, stream_id=None, m3u_profile_id=None, stream_name=None, switch_id=None):
         """Publish a stream switch event to Redis pubsub"""
         proxy_server = ProxyServer.get_instance()
 
@@ -1154,6 +1189,7 @@ class ChannelService:
             "stream_id": stream_id,
             "m3u_profile_id": m3u_profile_id,
             "stream_name": stream_name,
+            "switch_id": switch_id,
             "requester": proxy_server.worker_id,
             "timestamp": time.time()
         }
