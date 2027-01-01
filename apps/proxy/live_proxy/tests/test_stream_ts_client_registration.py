@@ -98,6 +98,92 @@ class StreamTsClientRegistrationTests(SimpleTestCase):
     @patch("apps.proxy.live_proxy.views._resolve_output_profile", return_value=None)
     @patch(
         "apps.proxy.live_proxy.views.ChannelService.is_channel_unavailable_for_new_clients",
+    )
+    @patch("apps.proxy.live_proxy.views.get_stream_object")
+    @patch("apps.proxy.live_proxy.views.network_access_allowed", return_value=True)
+    @patch("apps.proxy.live_proxy.views.ProxyServer")
+    def test_follower_registers_client_before_post_setup_unavailable_check(
+        self,
+        mock_proxy_cls,
+        _network_ok,
+        mock_get_stream_object,
+        mock_unavailable,
+        _output_profile,
+        _output_format,
+        mock_create_generator,
+        _mock_close,
+    ):
+        proxy_server, client_manager = self._active_proxy_server(am_i_owner=False)
+        call_order = []
+
+        def _unavailable(_channel_id):
+            call_order.append("unavailable")
+            return False
+
+        def _add_client(*_args, **_kwargs):
+            call_order.append("add_client")
+            return 1
+
+        mock_unavailable.side_effect = _unavailable
+        client_manager.add_client.side_effect = _add_client
+        mock_proxy_cls.get_instance.return_value = proxy_server
+        mock_get_stream_object.return_value = self._channel()
+        mock_create_generator.return_value = lambda: iter([b"chunk"])
+
+        from apps.proxy.live_proxy.views import stream_ts
+
+        response = stream_ts(self._request(), self.channel_id)
+
+        self.assertIsInstance(response, StreamingHttpResponse)
+        self.assertIn("add_client", call_order)
+        self.assertLess(
+            call_order.index("add_client"),
+            max(i for i, step in enumerate(call_order) if step == "unavailable"),
+        )
+
+    @patch("apps.proxy.live_proxy.views.close_old_connections")
+    @patch("apps.proxy.live_proxy.views.create_stream_generator")
+    @patch("apps.proxy.live_proxy.views._resolve_output_format", return_value="mpegts")
+    @patch("apps.proxy.live_proxy.views._resolve_output_profile", return_value=None)
+    @patch(
+        "apps.proxy.live_proxy.views.ChannelService.is_channel_unavailable_for_new_clients",
+    )
+    @patch("apps.proxy.live_proxy.views.get_stream_object")
+    @patch("apps.proxy.live_proxy.views.network_access_allowed", return_value=True)
+    @patch("apps.proxy.live_proxy.views.ProxyServer")
+    def test_unavailable_after_follower_registration_drops_client(
+        self,
+        mock_proxy_cls,
+        _network_ok,
+        mock_get_stream_object,
+        mock_unavailable,
+        _output_profile,
+        _output_format,
+        mock_create_generator,
+        _mock_close,
+    ):
+        proxy_server, client_manager = self._active_proxy_server(am_i_owner=False)
+        mock_unavailable.side_effect = [False, True]
+        mock_proxy_cls.get_instance.return_value = proxy_server
+        mock_get_stream_object.return_value = self._channel()
+        mock_create_generator.return_value = lambda: iter([b"chunk"])
+
+        from apps.proxy.live_proxy.views import stream_ts
+
+        response = stream_ts(self._request(), self.channel_id)
+
+        self.assertIsInstance(response, JsonResponse)
+        self.assertEqual(response.status_code, 503)
+        client_manager.add_client.assert_called_once()
+        client_manager.remove_client.assert_called_once()
+        mock_create_generator.assert_not_called()
+
+    @patch("apps.proxy.live_proxy.views.close_old_connections")
+    @patch("apps.proxy.live_proxy.views.create_stream_generator")
+    @patch("apps.proxy.live_proxy.views._resolve_output_format", return_value="mpegts")
+    @patch("apps.proxy.live_proxy.views._resolve_output_profile", return_value=None)
+    @patch(
+        "apps.proxy.live_proxy.views.ChannelService.is_channel_unavailable_for_new_clients",
         return_value=False,
     )
     @patch("apps.proxy.live_proxy.views.get_stream_object")
