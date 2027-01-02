@@ -7,9 +7,10 @@ each process received are visible in the output buffer).
 
 import threading
 import time
+import uuid
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
 from apps.proxy.live_proxy import utils as live_utils
 from apps.proxy.live_proxy.constants import TS_PACKET_SIZE
@@ -20,6 +21,7 @@ from apps.proxy.live_proxy.output.pipe_restart import RestartOutcome
 from apps.proxy.live_proxy.output.profile.manager import OutputProfileManager
 from apps.proxy.live_proxy.psi_scan import PsiScanCache
 from apps.proxy.live_proxy.redis_keys import RedisKeys
+from apps.proxy.live_proxy.server import ProxyServer
 from apps.proxy.live_proxy.tests.test_buffer_discontinuity import _FakeRedis
 from apps.proxy.live_proxy.tests.test_ts_pmt_watcher import (
     AAC,
@@ -122,6 +124,39 @@ class ProfileOutputDiscontinuityKeyTests(SimpleTestCase):
             RedisKeys.output_buffer_discontinuities(CHANNEL_ID, _profile_fmt()),
             redis.delete.call_args[0],
         )
+
+
+class ProfileReaderTests(TestCase):
+    def test_rejoin_after_profile_restart(self):
+        channel = str(uuid.uuid4())
+        owner = OutputProfileManager(channel, PROFILE_ID, ["cat"], None, WORKER_ID)
+        self.addCleanup(owner._cleanup_redis)
+        server = ProxyServer.__new__(ProxyServer)
+        server.worker_id = "reader"
+        server.redis_client = owner._redis
+        server.profile_managers = {}
+        server.profile_buffers = {}
+        server.stream_buffers = {}
+
+        packet = PAT + PMT_AAC + FILLER
+        for head in (640, 27, 0):
+            owner._cleanup_redis()
+            self.assertTrue(owner._acquire_owner_lock())
+            owner._set_state(manager_module.PROFILE_STATE_ACTIVE)
+            writer = owner._make_buffer()
+            writer.target_chunk_size = len(packet)
+            if head:
+                writer.add_chunk(packet * head)
+
+            self.assertTrue(server.ensure_output_profile(channel, PROFILE_ID, ["cat"]))
+            reader = server.get_buffer(channel, PROFILE_ID)
+            with self.subTest(head=head):
+                self.assertEqual(reader.index, head)
+                writer.add_chunk(packet)
+                self.assertEqual(
+                    reader.get_optimized_client_data_indexed(head),
+                    ([(head + 1, packet)], head + 1),
+                )
 
 
 class ScriptedInput:

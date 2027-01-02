@@ -1445,10 +1445,13 @@ class ProxyServer:
                 # Non-owner reader buffer: verify the owner's state is still active.
                 if not self.redis_client:
                     return True
-                state = self.redis_client.get(
-                    RedisKeys.output_state(channel_id, f"mpegts:p{profile_id}")
+                reader = channel_profiles[profile_id]
+                state, head = self.redis_client.mget(
+                    RedisKeys.output_state(channel_id, f"mpegts:p{profile_id}"),
+                    reader.buffer_index_key,
                 )
                 if state == PROFILE_STATE_ACTIVE:
+                    reader.index = int(head or 0)
                     return True
                 logger.warning(
                     f"[Profile:{profile_id}:{channel_id[:8]}] "
