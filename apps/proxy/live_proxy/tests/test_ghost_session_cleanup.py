@@ -812,6 +812,38 @@ class CheckIfChannelExistsOwnerWithoutMetadataTests(SimpleTestCase):
         self.assertNotIn(CHANNEL_ID, server.stream_buffers)
         self.assertNotIn(CHANNEL_ID, server.client_managers)
 
+    def test_cleanup_keeps_follower_when_owner_read_fails(self):
+        # A failed read is not the same as a missing owner lock.
+        from redis.exceptions import ConnectionError as RedisConnectionError
+
+        server, redis = self._server()
+        redis.get.side_effect = RedisConnectionError("connection reset")
+        server._setup_redis_connection = MagicMock()
+        buffer, manager = self._attach_idle_follower(server)
+        manager.get_client_count.return_value = 1
+
+        self._run_one_cleanup_cycle(server)
+
+        self.assertIs(server.stream_buffers.get(CHANNEL_ID), buffer)
+        self.assertIs(server.client_managers.get(CHANNEL_ID), manager)
+
+    def test_cleanup_stops_local_upstream_after_losing_ownership(self):
+        # Only followers wait for metadata. A former owner must not keep pulling.
+        from apps.proxy.live_proxy.redis_keys import RedisKeys
+
+        server, _redis = self._server(
+            existing_keys={RedisKeys.worker_heartbeat(self.OTHER_WORKER)},
+            owner=self.OTHER_WORKER,
+        )
+        server._channel_unavailable_for_new_clients = MagicMock(return_value=False)
+        self._attach_idle_follower(server)
+        server.stream_managers[CHANNEL_ID] = upstream = MagicMock()
+
+        self._run_one_cleanup_cycle(server)
+
+        upstream.stop.assert_called_once()
+        self.assertNotIn(CHANNEL_ID, server.stream_managers)
+
     def test_owner_lock_of_live_worker_without_metadata_is_not_cleaned(self):
         from apps.proxy.live_proxy.redis_keys import RedisKeys
 

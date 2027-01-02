@@ -2133,6 +2133,8 @@ class ProxyServer:
                                     continue
 
                                 # Method 2: Check if owner still exists
+                                # Read directly so a Redis error raises. get_channel_owner
+                                # returns None on errors, which would look like no owner.
                                 owner = self.redis_client.get(RedisKeys.channel_owner(channel_id))
                                 if not owner:
                                     logger.debug(f"Non-owner cleanup: Channel {channel_id} has no owner in Redis, cleaning up local resources")
@@ -2145,8 +2147,10 @@ class ProxyServer:
                                     # A live owner can hold the lock before metadata is
                                     # written, while it is still fetching the stream URL.
                                     # Keep local follower resources until that worker
-                                    # publishes metadata or its heartbeat expires.
-                                    if self.redis_client.exists(RedisKeys.worker_heartbeat(owner)):
+                                    # publishes metadata or its heartbeat expires. A former
+                                    # owner that still has an upstream is not a follower.
+                                    if (not self._has_local_upstream_activity(channel_id)
+                                            and self.redis_client.exists(RedisKeys.worker_heartbeat(owner))):
                                         continue
                                     logger.debug(f"Non-owner cleanup: Channel {channel_id} has no metadata in Redis, cleaning up local resources")
                                     self._cleanup_local_resources(channel_id)
